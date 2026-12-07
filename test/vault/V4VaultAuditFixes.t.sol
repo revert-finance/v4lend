@@ -62,6 +62,8 @@ contract V4VaultAuditFixesTest is V4VaultLocalBase {
         (uint256 amount0, uint256 amount1) = _liquidateAs(liquidator, tokenId, liquidator);
         assertGt(amount0 + amount1, 0, "collateral paid out");
         assertEq(vault.loans(tokenId), 0, "debt cleared");
+        (uint256 debt, uint256 lent, uint256 cash,,,) = vault.vaultInfo();
+        assertLe(lent, cash + debt, "surviving lender claims are backed");
     }
 
     // ==================== V4LE-86: lend allowance after a socialized loss ====================
