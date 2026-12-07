@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity ^0.8.30;
 
+import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
@@ -290,8 +291,13 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
         uint256 autoLendAmount = state.autoLendAmount;
         if (shares > 0) {
             Currency lendCurrency = Currency.wrap(autoLendToken);
-            uint256 redeemedAmount = IERC4626(state.autoLendVault).redeem(shares, address(this), address(this));
-            (, uint256 protocolFee) = _processLendingGain(redeemedAmount, autoLendAmount);
+            IERC4626 vault = IERC4626(state.autoLendVault);
+            uint256 redeemable = vault.maxRedeem(address(this));
+            if (redeemable > shares) redeemable = shares;
+            uint256 redeemedAmount;
+            if (redeemable != 0) redeemedAmount = vault.redeem(redeemable, address(this), address(this));
+            (, uint256 protocolFee) = _processLendingGain(redeemedAmount, FullMath.mulDiv(autoLendAmount, redeemable, shares));
+            if (shares > redeemable) SafeERC20.safeTransfer(IERC20(address(vault)), owner, shares - redeemable);
             NativeAssetLib.unwrapIfNative(weth, lendCurrency, redeemedAmount);
             _resetAutoLendState(tokenId);
             _disablePosition(tokenId);
@@ -389,8 +395,13 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
         PositionState storage state = _positionStates[tokenId];
 
         if (_getOwner(tokenId, false) != _lendDepositors[tokenId]) return;
-        try IERC4626(state.autoLendVault).redeem(shares, address(this), address(this)) returns (uint256 amount) {
-            _processLendWithdraw(poolKey, tokenId, state.autoLendToken, amount, state.autoLendAmount);
+        IERC4626 vault = IERC4626(state.autoLendVault);
+        uint256 redeemable = vault.maxRedeem(address(this));
+        if (shares > redeemable) shares = redeemable;
+        if (shares == 0) return;
+        try vault.redeem(shares, address(this), address(this)) returns (uint256 amount) {
+            uint256 basis = FullMath.mulDiv(state.autoLendAmount, shares, state.autoLendShares);
+            _processLendWithdraw(poolKey, tokenId, state.autoLendToken, amount, basis, shares);
         } catch (bytes memory reason) {
             emit HookAutoLendFailed(state.autoLendVault, Currency.wrap(state.autoLendToken), reason);
             emit HookActionFailed(tokenId, Mode.AUTO_LEND);
@@ -403,7 +414,8 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
         uint256 tokenId,
         address tokenAddress,
         uint256 redeemedAmount,
-        uint256 originalLendAmount
+        uint256 originalLendAmount,
+        uint256 redeemedShares
     ) internal {
         address owner = _getOwner(tokenId, false);
         address beneficiary = _vaults[owner] ? IVault(owner).ownerOf(tokenId) : owner;
@@ -431,7 +443,15 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
         // _afterAddLiquidity, which re-arms position triggers from the current state; if shares
         // are still recorded here it would arm a stale withdraw trigger (against the pre-withdraw
         // "still lent" state) instead of the correct deposit triggers (M-1).
-        _resetAutoLendState(tokenId);
+        _removePositionTriggers(tokenId, poolKey);
+        PositionState storage state = _positionStates[tokenId];
+        if (redeemedShares == shares) {
+            _resetAutoLendState(tokenId);
+        } else {
+            _custodiedShares[state.autoLendVault] -= redeemedShares;
+            state.autoLendShares -= redeemedShares;
+            state.autoLendAmount -= originalLendAmount;
+        }
 
         if (addToExisting) {
             (uint256 restored0, uint256 restored1) = _increaseLiquidity(
@@ -458,8 +478,21 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
         }
 
         if (newTokenId > 0) {
+            if (state.autoLendShares != 0) {
+                PositionState storage target = _positionStates[newTokenId];
+                target.autoLendVault = state.autoLendVault;
+                target.autoLendToken = state.autoLendToken;
+                target.autoLendShares = state.autoLendShares;
+                target.autoLendAmount = state.autoLendAmount;
+                _lendDepositors[newTokenId] = _lendDepositors[tokenId];
+                delete _lendDepositors[tokenId];
+                delete state.autoLendVault;
+                delete state.autoLendToken;
+                delete state.autoLendShares;
+                delete state.autoLendAmount;
+            }
             _migrateRemintedPosition(tokenId, newTokenId);
-        } else if (restoredExistingPosition) {
+        } else if (restoredExistingPosition || state.autoLendShares != 0) {
             _addPositionTriggers(tokenId, poolKey);
         } else {
             _disablePosition(tokenId);
@@ -468,7 +501,7 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
         _sendLendingProtocolFee(tokenId, poolKey, lendCurrency, protocolFee);
         _sendLeftoverTokens(tokenId, poolKey.currency0, poolKey.currency1, beneficiary);
 
-        emit AutoLendWithdraw(tokenId, lendCurrency, redeemedAmount, shares);
+        emit AutoLendWithdraw(tokenId, lendCurrency, redeemedAmount, redeemedShares);
     }
 
     /// @notice Processes gain from lending (takes protocol fee on gain)

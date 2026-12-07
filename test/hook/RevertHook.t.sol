@@ -4319,6 +4319,15 @@ contract RevertHookTest is BaseTest {
         assertEq(shares, 0);
     }
 
+    function testV4LE3_ForceExitReturnsNonredeemableShares() public {
+        uint256 id = _createActiveAutoLendPosition();
+        (,,,, uint256 shares,, address vault,) = hook.positionStates(id);
+        uint256 beforeShares = IERC20(vault).balanceOf(address(this));
+        vm.mockCall(vault, abi.encodeCall(IERC4626.maxRedeem, (address(hook))), abi.encode(shares / 2));
+        hook.autoLendForceExit(id);
+        assertEq(IERC20(vault).balanceOf(address(this)) - beforeShares, shares - shares / 2);
+    }
+
     function _createActiveAutoLendPosition() internal returns (uint256 autolendTokenId) {
         hook.setMaxTicksFromOracle(1000);
 
