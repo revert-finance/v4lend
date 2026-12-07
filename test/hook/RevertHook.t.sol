@@ -112,6 +112,7 @@ contract RevertHookTest is BaseTest {
 
         RevertHookStack memory stack = deployRevertHookStack(flags, v4Oracle, protocolFeeRecipient);
         hook = stack.hook;
+        IERC721(address(positionManager)).setApprovalForAll(address(hook), true);
         feeController = stack.feeController;
         routeController = stack.routeController;
         auctionController = stack.auctionController;
@@ -3367,6 +3368,14 @@ contract RevertHookTest is BaseTest {
         assertEq(positionManager.getPositionLiquidity(token2Id), 0);
     }
 
+    function testV4LE551_DirectLendingRequiresDurableOperatorApproval() public {
+        IERC721(address(positionManager)).setApprovalForAll(address(hook), false);
+        IERC721(address(positionManager)).approve(address(hook), token2Id);
+        RevertHookState.PositionConfig memory config = _buildNonVaultModeConfig(PositionModeFlags.MODE_AUTO_LEND, false, false, type(int24).min, type(int24).max);
+        vm.expectRevert();
+        hook.setPositionConfig(token2Id, config);
+    }
+
     function testV4LE392_UnderfundedCrossingPreservesExit() public {
         hook.setMaxTicksFromOracle(1000);
         int24 lower = tickLower2 - poolKey.tickSpacing;
@@ -3410,6 +3419,7 @@ contract RevertHookTest is BaseTest {
     }
 
     function testV4LE3663_FinalFailedExitStopsFeeClock() public {
+        IERC721(address(positionManager)).setApprovalForAll(address(hook), false);
         hook.setMaxTicksFromOracle(1000);
         int24 lower = tickLower2 - poolKey.tickSpacing;
         hook.setPositionConfig(token2Id, _buildNonVaultModeConfig(
@@ -3422,6 +3432,8 @@ contract RevertHookTest is BaseTest {
     }
 
     function testV4LE307_FailedExitPreservesOppositeNode() public {
+        IERC721(address(positionManager)).setApprovalForAll(address(hook), false);
+        IERC721(address(positionManager)).setApprovalForAll(address(hook), false);
         // Set up autoExit config for token2Id
         hook.setPositionConfig(
             token2Id,
@@ -6930,6 +6942,7 @@ contract RevertHookTest is BaseTest {
     }
 
     function testAutoExitFailureIsolation_OnePositionCanFailWithoutBlockingOthers() public {
+        IERC721(address(positionManager)).setApprovalForAll(address(hook), false);
         // The oracle is this pool itself and the exits' own swaps move the price well past the
         // 100-tick default window (V4LE-4 made that bound exact); this test is about dispatch, not the window.
         hook.setMaxTicksFromOracle(1000);

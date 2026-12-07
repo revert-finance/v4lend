@@ -133,6 +133,10 @@ abstract contract RevertHookActionBase is RevertHookLookupBase {
 
     /// @notice Copies configuration from one position to a new position
     function _copyPositionConfig(uint256 newTokenId, PositionConfig storage oldConfig) internal {
+        if (!_hasRemintApproval(newTokenId)) {
+            emit AutomationDisarmed(newTokenId);
+            return;
+        }
         _positionConfigs[newTokenId] = oldConfig;
         if (_positionStates[newTokenId].lastActivated == 0) {
             _positionStates[newTokenId].lastActivated = uint32(block.timestamp);

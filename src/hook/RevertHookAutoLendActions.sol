@@ -61,6 +61,8 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
         _validateTickAlignedConfig(config, poolKey.tickSpacing);
         _validateModeFlags(config.modeFlags, tokenId, poolKey);
         _validateRangeConfig(poolKey.tickSpacing, positionInfo.tickLower(), positionInfo.tickUpper(), config);
+        if ((PositionModeFlags.hasAutoRange(config.modeFlags) || PositionModeFlags.hasAutoLend(config.modeFlags))
+            && !_hasRemintApproval(tokenId)) revert Unauthorized();
     }
 
     function _validateTickAlignedConfig(PositionConfig memory config, int24 tickSpacing) internal pure {

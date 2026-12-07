@@ -121,6 +121,7 @@ contract RevertHookNativeAutoLendTest is BaseTest {
         v4Oracle = new MockV4Oracle(positionManager);
         RevertHookStack memory stack = deployRevertHookStack(flags, v4Oracle, makeAddr("protocolFeeRecipient"));
         hook = stack.hook;
+        IERC721(address(positionManager)).setApprovalForAll(address(hook), true);
         feeController = stack.feeController;
         routeController = stack.routeController;
         liquidityCalculator = stack.liquidityCalculator;
