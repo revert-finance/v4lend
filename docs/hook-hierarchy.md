@@ -46,7 +46,7 @@ graph TD
 
 ## Delegatecall Action Targets
 
-The action contracts are not in the deployed hook runtime chain. They branch off from the shared storage and lookup base:
+The Cantina hook has seven delegatecall targets. DispatchActions selects and runs a mode, classifies the result and tracks deferrals. CollectActions executes fee collection. All targets run against hook storage and must match its storage layout.
 
 ```text
 Constants
@@ -54,7 +54,9 @@ Constants
    └─ RevertHookState
       └─ RevertHookTriggers
          └─ RevertHookLookupBase
+            ├─ RevertHookDispatchActions
             └─ RevertHookActionBase
+               ├─ RevertHookCollectActions
                ├─ RevertHookPositionActions
                ├─ RevertHookAutoLendActions
                ├─ RevertHookAutoLeverageActions
@@ -63,7 +65,7 @@ Constants
 Constants
 └─ RevertHookAccess
    └─ RevertHookState
-      └─ RevertHookSwapActions   (fifth delegatecall target; shares the spine only up to RevertHookState)
+      └─ RevertHookSwapActions   (shares the spine up to RevertHookState)
 ```
 
 Mermaid view:
@@ -75,7 +77,9 @@ graph TD
     S --> T["RevertHookTriggers"]
     T --> L["RevertHookLookupBase"]
 
+    L --> DA["RevertHookDispatchActions"]
     L --> AB["RevertHookActionBase"]
+    AB --> CA["RevertHookCollectActions"]
     AB --> PA["RevertHookPositionActions"]
     AB --> AL["RevertHookAutoLendActions"]
     AB --> AV["RevertHookAutoLeverageActions"]
