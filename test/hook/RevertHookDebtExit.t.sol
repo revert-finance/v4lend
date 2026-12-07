@@ -26,6 +26,10 @@ contract RevertHookDebtExitTest is RevertHookTest {
         _assertDebtExit(true, true, true, true);
     }
 
+    function testV4LE829_FullRepaymentClearsMinimumSizedLoan() public {
+        _assertDebtExit(false, false, true, true);
+    }
+
     function testDebtExitAllDirectionsAndLendAssets() public {
         for (uint256 i; i < 8; ++i) {
             uint256 snapshot = vm.snapshotState();

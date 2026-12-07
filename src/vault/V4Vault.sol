@@ -165,7 +165,7 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
     uint256 public globalLendLimit;
 
     // minimal size of loan (to protect from non-liquidatable positions because of gas-cost)
-    uint256 public minLoanSize;
+    uint256 public override minLoanSize;
 
     // daily lend increase limit handling
     uint256 public dailyLendIncreaseLimitMin;

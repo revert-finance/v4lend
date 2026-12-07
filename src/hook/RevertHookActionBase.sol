@@ -555,6 +555,13 @@ abstract contract RevertHookActionBase is RevertHookLookupBase {
     ) internal returns (uint256 repaidAmount) {
         if (availableAmount > 0 && currentDebt > 0) {
             repaidAmount = availableAmount > currentDebt ? currentDebt : availableAmount;
+            if (repaidAmount < currentDebt) {
+                uint256 minimum = vault.minLoanSize();
+                if (currentDebt >= minimum && currentDebt - repaidAmount < minimum) {
+                    repaidAmount = currentDebt - minimum;
+                    if (repaidAmount == 0) return 0;
+                }
+            }
             if (lendCurrency.isAddressZero()) {
                 weth.deposit{value: repaidAmount}();
             }
