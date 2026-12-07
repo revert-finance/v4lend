@@ -3,9 +3,11 @@ pragma solidity ^0.8.0;
 
 /**
  * @title TickLinkedList
- * @dev A library for managing a sorted single linked list of int24 tick values.
+ * @dev A library for managing a sorted doubly linked list of int24 tick values.
  */
 library TickLinkedList {
+    error TickLimitExceeded();
+
     struct List {
         bool increasing; // true for ascending order, false for descending order
         uint32 size; // number of initialized ticks
@@ -13,6 +15,7 @@ library TickLinkedList {
         mapping(int24 => int24) next; // Next initialized tick in order
         mapping(int24 => uint256) tokenIdStart; // First active token ID index for each tick
         mapping(int24 => uint256[]) tokenIds; // Token IDs for each tick
+        mapping(int24 => int24) prev;
     }
 
     /**
@@ -100,54 +103,27 @@ library TickLinkedList {
             return false;
         }
 
-        // if empty list, insert at head
-        if (self.size == 0) {
-            self.head = _tick;
-            self.size++;
-            return true;
-        }
+        if (self.tokenIds[_tick].length > 1) return true;
 
         int24 current = self.head;
-
-        // If the tick is before the current head, insert at the head
-        if (self.increasing && _tick < current || !self.increasing && _tick > current) {
-            self.next[_tick] = current;
+        int24 previous;
+        uint32 remaining = self.size;
+        while (remaining != 0 && (self.increasing ? current < _tick : current > _tick)) {
+            previous = current;
+            current = self.next[current];
+            unchecked { --remaining; }
+        }
+        if (remaining == self.size) {
             self.head = _tick;
-            self.size++;
-            return true;
-        }
-
-        // Find the correct position to insert (maintain sorted order based on increasing)
-        int24 insertAfter;
-        uint32 count = self.size;
-
-        // Traverse to find insertion point
-        if (self.increasing) {
-            // Ascending order: find first tick >= _tick
-            while (current < _tick && count > 0) {
-                insertAfter = current;
-                current = self.next[current];
-                count--;
-            }
         } else {
-            // Descending order: find first tick <= _tick
-            while (current > _tick && count > 0) {
-                insertAfter = current;
-                current = self.next[current];
-                count--;
-            }
+            self.next[previous] = _tick;
+            self.prev[_tick] = previous;
         }
-
-        // tick does not exist or end reached
-        if (current != _tick || count == 0) {
-            self.next[insertAfter] = _tick;
-            // insert inbetween
-            if (count > 0) {
-                self.next[_tick] = current;
-            }
-            self.size++;
+        if (remaining != 0) {
+            self.next[_tick] = current;
+            self.prev[current] = _tick;
         }
-
+        ++self.size;
         return true;
     }
 
@@ -218,11 +194,6 @@ library TickLinkedList {
         uint256 activeLength = length > startIndex ? length - startIndex : 0;
         if (activeLength == 0 || maxCount == 0) {
             tickDrained = activeLength == 0;
-            if (tickDrained) {
-                delete self.tokenIds[_tick];
-                delete self.tokenIdStart[_tick];
-                _unlinkTick(self, _tick);
-            }
             return (new uint256[](0), tickDrained);
         }
 
@@ -303,37 +274,14 @@ library TickLinkedList {
     /// @param _tick The tick value to unlink.
     /// @return bool True if success, false if tick doesn't exist.
     function _unlinkTick(List storage self, int24 _tick) private returns (bool) {
-        int24 nextTick = self.next[_tick];
-
-        // Removing head
-        if (self.head == _tick) {
-            if (self.size == 1) {
-                self.head = 0;
-            } else {
-                self.head = nextTick;
-                delete self.next[_tick];
-            }
-            self.size--;
-            return true;
-        }
-
-        // Find previous node
-        int24 prevTick;
-        int24 current = self.head;
-        uint32 count = self.size;
-        while (current != _tick && count > 0) {
-            prevTick = current;
-            current = self.next[current];
-            count--;
-        }
-
-        if (current != _tick) {
-            return false;
-        }
-
-        self.next[prevTick] = nextTick;
+        (bool hasNext, int24 nextTick) = getNext(self, _tick);
+        int24 previous = self.prev[_tick];
+        if (self.head == _tick) self.head = nextTick;
+        else self.next[previous] = nextTick;
+        if (hasNext) self.prev[nextTick] = previous;
         delete self.next[_tick];
-        self.size--;
+        delete self.prev[_tick];
+        --self.size;
         return true;
     }
 }

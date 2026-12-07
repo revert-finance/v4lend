@@ -15,6 +15,21 @@ contract TickLinkedListTest is Test {
         decreasingList.increasing = false;
     }
 
+    function testV4LE245_TailUnlinkGasIndependentOfDepth() public {
+        uint256 shallow = _tailRemovalGas(10);
+        uint256 deep = _tailRemovalGas(1000);
+        assertApproxEqAbs(deep, shallow, 2000);
+    }
+
+    function _tailRemovalGas(int24 depth) private returns (uint256) {
+        for (int24 i = depth; i > 0; --i) increasingList.insert(i, 1);
+        uint256 beforeGas = gasleft();
+        bool removed = increasingList.remove(depth, 1);
+        uint256 used = beforeGas - gasleft();
+        assertTrue(removed);
+        return used;
+    }
+
     // ============ getFirst Tests ============
 
     function test_getFirst_EmptyList() public {

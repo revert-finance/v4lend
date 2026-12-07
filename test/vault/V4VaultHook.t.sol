@@ -36,11 +36,28 @@ import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
 import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {CustomRevert} from "@uniswap/v4-core/src/libraries/CustomRevert.sol";
-import {PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
+import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {IUniversalRouter} from "src/shared/swap/IUniversalRouter.sol";
 import {IV4Router} from "@uniswap/v4-periphery/src/interfaces/IV4Router.sol";
 import {V4ForkTestBase} from "test/vault/support/V4ForkTestBase.sol";
+
+import {TickLinkedList} from "src/hook/lib/TickLinkedList.sol";
+import {IVault} from "src/vault/interfaces/IVault.sol";
+
+/// @dev Populate a synthetic list in the hook's storage layout for the liquidation gas test.
+contract VaultHookListFixture is RevertHookState {
+    using TickLinkedList for TickLinkedList.List;
+
+    function prependNodes(PoolId poolId, int24 count) external {
+        TickLinkedList.List storage list = _lowerTriggerAfterSwap[poolId];
+        require(list.size == 1);
+        int24 tail = list.head;
+        for (int24 i = 1; i <= count; ++i) {
+            list.insert(tail + i, type(uint256).max);
+        }
+    }
+}
 
 contract V4VaultHookTest is V4ForkTestBase {
     uint256 constant Q32 = 2 ** 32;
@@ -142,6 +159,67 @@ contract V4VaultHookTest is V4ForkTestBase {
         usdc.approve(address(vault), amount);
         vm.prank(account);
         vault.deposit(amount, account);
+    }
+
+    function _prependLowerNodes(PoolKey memory key, int24 count) internal {
+        VaultHookListFixture fixture = new VaultHookListFixture();
+        vm.copyStorage(address(revertHook), address(fixture));
+        fixture.prependNodes(PoolIdLibrary.toId(key), count);
+        vm.copyStorage(address(fixture), address(revertHook));
+    }
+
+    function testV4LE245_ExternalArmingAtCapAllowsOnlyExistingTicks() public {
+        PoolKey memory key = _createHookedPool();
+        uint256 first = _createPositionInHookedPool(key);
+        uint256 second = _createPositionInHookedPool(key);
+        (, int24 tick,,) = StateLibrary.getSlot0(poolManager, PoolIdLibrary.toId(key));
+        RevertHookState.PositionConfig memory config = _manualRangeMigrationConfig();
+        config.modeFlags = PositionModeFlags.MODE_AUTO_EXIT;
+        config.autoCollectMode = RevertHookState.AutoCollectMode.NONE;
+        config.autoLeverageTargetBps = 0;
+        config.autoExitTickLower = _getTickLower(tick, key.tickSpacing) - 10 * key.tickSpacing;
+        vm.startPrank(WHALE_ACCOUNT);
+        IERC721(address(positionManager)).setApprovalForAll(address(revertHook), true);
+        revertHook.setPositionConfig(first, config);
+        vm.stopPrank();
+        _prependLowerNodes(key, 255);
+        vm.startPrank(WHALE_ACCOUNT);
+        revertHook.setPositionConfig(second, config);
+        config.autoExitTickLower -= key.tickSpacing;
+        vm.expectRevert(TickLinkedList.TickLimitExceeded.selector);
+        revertHook.setPositionConfig(second, config);
+        vm.stopPrank();
+        (uint32 lowerSize,) = _getTriggerListSizes(key);
+        assertEq(lowerSize, 256);
+    }
+
+    function testV4LE245_LiquidationUnlinksLoanBehind500Nodes() public {
+        PoolKey memory key = _createHookedPool();
+        uint256 id = _createPositionInHookedPool(key);
+        _setupCollateralizedPositionForAutoLeverage(id);
+        _setPositionConfigAtTarget(id, _manualRangeMigrationConfig());
+
+        _prependLowerNodes(key, 500);
+        (uint32 lowerBefore,) = _getTriggerListSizes(key);
+        assertEq(lowerBefore, 501);
+
+        // Isolate hook cleanup from feed movement by quoting a full-collateral liquidation.
+        (uint256 debt,,,,) = vault.loanInfo(id);
+        uint256 value = debt / 2;
+        (uint128 liquidity, uint256 p0, uint256 p1, uint256 quote) =
+            v4Oracle.getLiquidityForValue(id, address(usdc), type(uint128).max);
+        assertEq(liquidity, positionManager.getPositionLiquidity(id));
+        vm.mockCall(address(v4Oracle), abi.encodeCall(v4Oracle.getValue, (id, address(usdc))),
+            abi.encode(value, 0, p0, p1));
+        vm.mockCall(address(v4Oracle), abi.encodeCall(v4Oracle.getLiquidityForValue, (id, address(usdc), value)),
+            abi.encode(liquidity, p0, p1, quote));
+        deal(address(usdc), address(this), debt);
+        usdc.approve(address(vault), debt);
+        vm.cool(address(revertHook)); // The list is cold at the start of a liquidation transaction.
+        vault.liquidate{gas: 900000}(IVault.LiquidateParams(id, 0, 0, address(this), block.timestamp, ""));
+        (uint32 lowerAfter,) = _getTriggerListSizes(key);
+        assertEq(lowerAfter, 500);
+        assertEq(positionManager.getPositionLiquidity(id), 0);
     }
 
     function test_CollateralizedPositionWithAutoCollect() public {

@@ -177,7 +177,8 @@ contract RevertHookMigrationActions is RevertHookActionBase {
                 // and the restore paths re-add liquidity right after the fired trigger emptied the
                 // position, so its condition is satisfied by construction and removed again by the
                 // caller.
-                if (IMsgSender(address(positionManager)).msgSender() != address(this)) {
+                bool externalArming = IMsgSender(address(positionManager)).msgSender() != address(this);
+                if (externalArming) {
                     _requireTriggerCursorFresh(key.toId(), key.tickSpacing);
                     // The position was deactivated by a removal (empty, or below the value minimum)
                     // and the price may have crossed its trigger since. A fresh cursor sits on the
@@ -200,7 +201,7 @@ contract RevertHookMigrationActions is RevertHookActionBase {
                         revert TriggerAlreadySatisfied();
                     }
                 }
-                _addPositionTriggers(tokenId, key);
+                _addPositionTriggers(tokenId, key, externalArming);
                 _activatePosition(tokenId);
             }
         }
@@ -341,7 +342,7 @@ contract RevertHookMigrationActions is RevertHookActionBase {
         (uint256 positionValueNative,,,) = v4Oracle.getValue(newTokenId, address(0));
         if (positionValueNative >= _minPositionValueNative) {
             _requireTriggerCursorFresh(newPoolKey.toId(), newPoolKey.tickSpacing);
-            _addPositionTriggers(newTokenId, newPoolKey);
+            _addPositionTriggers(newTokenId, newPoolKey, true);
             _activatePosition(newTokenId);
         }
         emit SetPositionConfig(newTokenId, config);
