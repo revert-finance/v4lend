@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity ^0.8.30;
 
+import {IVault} from "src/vault/interfaces/IVault.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
@@ -29,6 +30,20 @@ contract DrippingHook {
     function setDrip(uint256 _drip0, uint256 _drip1) external {
         drip0 = _drip0;
         drip1 = _drip1;
+    }
+
+    function drip(PoolKey calldata key) external returns (uint256) {
+        poolManager.unlock(abi.encode(key));
+        return drip0 + drip1;
+    }
+
+    function unlockCallback(bytes calldata encodedKey) external returns (bytes memory) {
+        require(msg.sender == address(poolManager));
+        PoolKey memory key = abi.decode(encodedKey, (PoolKey));
+        poolManager.donate(key, drip0, drip1, "");
+        _pay(key.currency0, drip0);
+        _pay(key.currency1, drip1);
+        return "";
     }
 
     function getHookPermissions() external pure returns (Hooks.Permissions memory permissions) {
@@ -80,6 +95,24 @@ contract V4VaultLiquidationDripTest is V4VaultOracleLiquidationBase {
     }
 
     /// @dev Partial liquidation through the liquidity path: 85% borrowed, collateral factor lowered to 80%.
+    function testV4LE1121_VestedFeesCanRestoreHealthBeforeLiquidation() public {
+        PoolKey memory key = hookedKey;
+        key.fee = 0x800000;
+        poolManager.initialize(key, V4Constants.SQRT_PRICE_1_1);
+        uint256 id = _createLoan(key, -600, 600, 1e20);
+        (, uint256 value,,,) = vault.loanInfo(id);
+        vm.prank(borrower);
+        vault.borrow(id, value * 85 / 100);
+        _setCollateralFactor(uint32(Q32 * 8 / 10));
+        (,,,, uint256 quoteBeforeDrip) = vault.loanInfo(id);
+        assertGt(quoteBeforeDrip, 0);
+        hook.setDrip(1e18, 1e18);
+        vault.setLiquidationDripper(address(hook), address(hook));
+        vm.prank(liquidator);
+        vm.expectRevert(abi.encodeWithSignature("NotLiquidatable()"));
+        vault.liquidate(IVault.LiquidateParams(id, 0, 0, liquidator, block.timestamp, ""));
+    }
+
     function testDripDuringLiquidationDoesNotRaiseTheLiquidatorPayout() public {
         uint256 tokenId = _createLoan(hookedKey, -600, 600, 1e22);
         (, uint256 fullValue,,,) = vault.loanInfo(tokenId);
