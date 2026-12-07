@@ -1088,7 +1088,7 @@ contract RevertHookTest is BaseTest {
         assertEq(duplicateExecutionCount, 0, "Already-exited positions must not execute again");
     }
 
-    function testAutoRangeRemintFailureRestoresOriginalNonVaultPosition() public {
+    function testV4LE6543_FailedRemintPreservesOriginalLiquidity() public {
         hook.setMaxTicksFromOracle(1000);
         // Configure a non-existent routed pool so swap-to-ratio fails and remint has no usable token1.
         _setBidirectionalRoute(
@@ -1146,7 +1146,7 @@ contract RevertHookTest is BaseTest {
             "Failed AUTO_RANGE should emit HookActionFailed"
         );
         assertEq(positionManager.nextTokenId(), nextTokenIdBefore, "Remint failure should not create a new token");
-        assertGt(positionManager.getPositionLiquidity(token3Id), 0, "Original position should be restored");
+        assertEq(positionManager.getPositionLiquidity(token3Id), liquidityBefore, "failed action must roll back");
 
         (uint8 modeFlags,,,,,,,,,,,,) = hook.positionConfigs(token3Id);
         assertEq(modeFlags, PositionModeFlags.MODE_AUTO_RANGE, "Position config should remain active after fallback");
