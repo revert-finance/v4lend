@@ -16,6 +16,7 @@ library TickLinkedList {
         mapping(int24 => uint256) tokenIdStart; // First active token ID index for each tick
         mapping(int24 => uint256[]) tokenIds; // Token IDs for each tick
         mapping(int24 => int24) prev;
+        mapping(int24 => mapping(uint256 => uint256)) slotOf; // Array index plus one, zero when absent
     }
 
     /**
@@ -98,12 +99,10 @@ library TickLinkedList {
      * @return bool True if success, false if tick already exists.
      */
     function insert(List storage self, int24 _tick, uint256 _tokenId) internal returns (bool) {
-        bool added = _addToTickMapping(self.tokenIds[_tick], self.tokenIdStart[_tick], _tokenId);
-        if (!added) {
-            return false;
-        }
-
-        if (self.tokenIds[_tick].length > 1) return true;
+        if (self.slotOf[_tick][_tokenId] != 0) return false;
+        self.tokenIds[_tick].push(_tokenId);
+        self.slotOf[_tick][_tokenId] = self.tokenIds[_tick].length;
+        if (self.tokenIds[_tick].length - self.tokenIdStart[_tick] > 1) return true;
 
         int24 current = self.head;
         int24 previous;
@@ -139,15 +138,15 @@ library TickLinkedList {
             return false;
         }
 
-        bool removed;
-        bool empty;
-        (removed, empty) = _removeFromTickMapping(self.tokenIds[_tick], self.tokenIdStart[_tick], _tokenId);
-        if (!removed) {
-            return false;
-        }
-
-        // If no more tokenIds at this tick, remove the tick node from the linked list.
-        if (empty) {
+        uint256 slot = self.slotOf[_tick][_tokenId];
+        if (slot == 0) return false;
+        uint256[] storage ids = self.tokenIds[_tick];
+        uint256 moved = ids[ids.length - 1];
+        ids[slot - 1] = moved;
+        self.slotOf[_tick][moved] = slot;
+        ids.pop();
+        delete self.slotOf[_tick][_tokenId];
+        if (ids.length == self.tokenIdStart[_tick]) {
             delete self.tokenIds[_tick];
             delete self.tokenIdStart[_tick];
             return _unlinkTick(self, _tick);
@@ -167,6 +166,9 @@ library TickLinkedList {
             return false;
         }
 
+        for (uint256 i = self.tokenIdStart[_tick]; i < self.tokenIds[_tick].length; ++i) {
+            delete self.slotOf[_tick][self.tokenIds[_tick][i]];
+        }
         delete self.tokenIds[_tick];
         delete self.tokenIdStart[_tick];
         return _unlinkTick(self, _tick);
@@ -201,6 +203,7 @@ library TickLinkedList {
         tokenIds = new uint256[](count);
         for (uint256 i; i < count;) {
             tokenIds[i] = self.tokenIds[_tick][startIndex + i];
+            delete self.slotOf[_tick][tokenIds[i]];
             unchecked {
                 ++i;
             }
@@ -215,58 +218,6 @@ library TickLinkedList {
         } else {
             self.tokenIdStart[_tick] = startIndex;
         }
-    }
-
-    /// @notice Adds a tokenId to a tick mapping array if not already present
-    /// @param tickPositions The storage array reference
-    /// @param startIndex First active index in tickPositions
-    /// @param tokenId The tokenId to add
-    /// @return bool True if tokenId was added, false if it was already present
-    function _addToTickMapping(uint256[] storage tickPositions, uint256 startIndex, uint256 tokenId)
-        internal
-        returns (bool)
-    {
-        uint256 length = tickPositions.length;
-        for (uint256 i = startIndex; i < length;) {
-            if (tickPositions[i] == tokenId) {
-                return false; // Already present
-            }
-            unchecked {
-                ++i;
-            }
-        }
-        // Add to array
-        tickPositions.push(tokenId);
-        return true;
-    }
-
-    /// @notice Removes a tokenId from a tick mapping array
-    /// @param tickPositions The storage array reference
-    /// @param startIndex First active index in tickPositions
-    /// @param tokenId The tokenId to remove
-    /// @return removed True if tokenId was removed, false if it was not present
-    /// @return empty True if the array is empty after removal, false otherwise
-    function _removeFromTickMapping(uint256[] storage tickPositions, uint256 startIndex, uint256 tokenId)
-        internal
-        returns (bool removed, bool empty)
-    {
-        uint256 length = tickPositions.length;
-        if (length <= startIndex) {
-            return (false, true);
-        }
-
-        for (uint256 i = startIndex; i < length;) {
-            if (tickPositions[i] == tokenId) {
-                // Swap with last element and pop
-                tickPositions[i] = tickPositions[length - 1];
-                tickPositions.pop();
-                return (true, length - 1 == startIndex);
-            }
-            unchecked {
-                ++i;
-            }
-        }
-        return (false, length <= startIndex);
     }
 
     /// @notice Removes a tick node from the linked list

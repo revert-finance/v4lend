@@ -30,6 +30,23 @@ contract TickLinkedListTest is Test {
         return used;
     }
 
+    function testV4LE401_MembershipCostIndependentOfTickOccupancy() public {
+        for (uint256 i = 1; i <= 1000; ++i) increasingList.insert(20, i);
+        increasingList.insert(10, 1);
+        uint256 small = _membershipGas(10);
+        uint256 large = _membershipGas(20);
+        assertApproxEqAbs(large, small, 2000);
+    }
+
+    function _membershipGas(int24 tick) private returns (uint256) {
+        uint256 beforeGas = gasleft();
+        bool added = increasingList.insert(tick, 1001);
+        bool removed = increasingList.remove(tick, 1001);
+        uint256 used = beforeGas - gasleft();
+        assertTrue(added && removed);
+        return used;
+    }
+
     // ============ getFirst Tests ============
 
     function test_getFirst_EmptyList() public {

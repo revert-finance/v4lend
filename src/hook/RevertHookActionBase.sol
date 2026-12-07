@@ -163,6 +163,8 @@ abstract contract RevertHookActionBase is RevertHookLookupBase {
         (PoolKey memory poolKey,) = positionManager.getPoolAndPositionInfo(newTokenId);
         _migratePendingProtocolFee(poolKey, tokenId, newTokenId);
         _copyPositionConfig(newTokenId, _positionConfigs[tokenId]);
+        // Shared ticks stay linked while ownership moves to the replacement.
+        _removePositionTriggers(tokenId, poolKey);
         _disablePosition(tokenId);
     }
 
