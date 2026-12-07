@@ -163,6 +163,10 @@ abstract contract RevertHookCallbacks is RevertHookExecution {
                 continue;
             }
 
+            if (gasleft() < DISPATCH_GAS_FLOOR) {
+                if (executedActions == 0) revert InsufficientGasForAutomation();
+                break;
+            }
             (uint256[] memory tokenIdsAtTick, bool tickDrained) =
                 list.popTokenIds(tick, _MAX_EXECUTIONS_PER_SWAP - executedActions);
 
@@ -173,7 +177,9 @@ abstract contract RevertHookCallbacks is RevertHookExecution {
             }
             bool directionReversed;
             for (uint256 i; i < length;) {
-                if (_dispatchAutomationAction(key, tokenIdsAtTick[i], increasing, tick, false) == DispatchStatus.DEFERRED) {
+                bool shortGas = gasleft() < DISPATCH_GAS_FLOOR;
+                if (shortGas && executedActions == 0) revert InsufficientGasForAutomation();
+                if (shortGas || _dispatchAutomationAction(key, tokenIdsAtTick[i], increasing, tick, false) == DispatchStatus.DEFERRED) {
                     _requeueTokenIdsAtTick(list, tick, tokenIdsAtTick, i);
                     tickDrained = false;
                     break;

@@ -109,19 +109,29 @@ contract RevertHookDispatchActions is RevertHookLookupBase {
         }
 
         bool success;
-        bytes memory reason;
+        bytes4 errorSelector;
+        uint256 budget = ACTION_GAS_BUDGET;
         if (_vaults[owner]) {
             if (IVault(owner).transformedTokenId() != 0) return DispatchStatus.DEFERRED;
             _setHookTransformToken(id);
-            try IVault(owner).transform(id, address(this), data) {
-                success = true;
-            } catch (bytes memory err) { reason = err; }
+            data = abi.encodeCall(IVault.transform, (id, address(this), data));
+            assembly ("memory-safe") {
+                success := call(budget, owner, 0, add(data, 32), mload(data), 0, 0)
+            }
             _setHookTransformToken(0);
         } else {
-            (success, reason) = target.delegatecall(data);
+            assembly ("memory-safe") {
+                success := delegatecall(budget, target, add(data, 32), mload(data), 0, 0)
+            }
         }
         if (success) return _dispatchStatus();
-        if (_isEnvironmental(bytes4(reason))) return DispatchStatus.DEFERRED;
+        assembly ("memory-safe") {
+            if iszero(lt(returndatasize(), 4)) {
+                returndatacopy(0, 0, 4)
+                errorSelector := mload(0)
+            }
+        }
+        if (_isEnvironmental(errorSelector)) return DispatchStatus.DEFERRED;
         if (mode == Mode.AUTO_LEVERAGE) autoLeverageNeedsAttention[id] = true;
         emit HookActionFailed(id, mode);
         return DispatchStatus.CONSUMED;
