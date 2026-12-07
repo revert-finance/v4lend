@@ -2923,6 +2923,7 @@ contract RevertHookTest is BaseTest {
     }
 
     function testAutoExitAndAutoRange() public {
+        hook.setMaxTicksFromOracle(1000);
         // Configure AUTO_EXIT_AND_AUTO_RANGE mode
         hook.setPositionConfig(
             token3Id,
@@ -2960,7 +2961,7 @@ contract RevertHookTest is BaseTest {
         console.log("=== Test 1: Trigger Auto Range ===");
 
         // Swap down to trigger auto range on lower side (but not hit exit tick)
-        uint256 amountIn = 2e17;
+        uint256 amountIn = 8e17;
         vm.roll(vm.getBlockNumber() + 1);
         BalanceDelta swapDelta1 = swapRouter.swapExactTokensForTokens({
             amountIn: amountIn,
@@ -3015,7 +3016,7 @@ contract RevertHookTest is BaseTest {
 
         // Swap up to hit the absolute exit tick on the upper side
         // We need to swap enough to reach the exit tick
-        uint256 exitAmountIn = 10e17;
+        uint256 exitAmountIn = 3e18;
         vm.roll(vm.getBlockNumber() + 1);
         BalanceDelta swapDelta2 = swapRouter.swapExactTokensForTokens({
             amountIn: exitAmountIn,
