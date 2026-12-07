@@ -26,6 +26,8 @@ contract RevertHookCollectActions is RevertHookActionBase {
     using PoolIdLibrary for PoolKey;
     using CurrencyLibrary for Currency;
 
+    address private immutable _selfAddress = address(this);
+
     constructor(
         IPermit2 _permit2,
         IV4Oracle _v4Oracle,
