@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.26;
+
+import {Test} from "forge-std/Test.sol";
+import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
+import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
+import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
+import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
+import {SwapMath} from "@uniswap/v4-core/src/libraries/SwapMath.sol";
+import {LiquidityCalculator, ILiquidityCalculator} from "src/shared/math/LiquidityCalculator.sol";
+
+/// Single constant-liquidity segment backed by the same slot encoding as the PoolManager.
+contract LiquidityCalculatorPropertiesTest is Test {
+    LiquidityCalculator internal calculator = new LiquidityCalculator();
+    ILiquidityCalculator.V4PoolInfo internal pool;
+    mapping(bytes32 => bytes32) internal slots;
+    uint160 internal constant Q96 = 1 << 96;
+
+    function setUp() public {
+        pool = ILiquidityCalculator.V4PoolInfo(IPoolManager(address(this)), PoolId.wrap(bytes32(0)), 60);
+    }
+
+    function extsload(bytes32 slot) external view returns (bytes32) {
+        return slots[slot];
+    }
+
+    function _pool(uint160 price, uint128 liquidity, uint24 fee) internal {
+        bytes32 base = keccak256(abi.encode(pool.poolIdentifier, StateLibrary.POOLS_SLOT));
+        int24 tick = TickMath.getTickAtSqrtPrice(price);
+        slots[base] = bytes32(uint256(price) | uint256(uint24(tick)) << 160 | uint256(fee) << 208);
+        slots[bytes32(uint256(base) + StateLibrary.LIQUIDITY_OFFSET)] = bytes32(uint256(liquidity));
+    }
+
+    function testV4LE470_ZeroInputBeforeTraversal(bool above, uint128 held) public {
+        uint160 price = above ? TickMath.getSqrtPriceAtTick(60) + 1 : TickMath.getSqrtPriceAtTick(-60) - 1;
+        _pool(price, 1e18, 3000);
+        (uint256 input, uint256 output,, uint160 end) =
+            calculator.calculateSamePool(pool, -60, 60, above ? 0 : held, above ? held : 0);
+        assertEq(input, 0);
+        assertEq(output, 0);
+        if (held != 0) assertEq(end, price);
+    }
+}

@@ -647,6 +647,7 @@ contract LiquidityCalculator is ILiquidityCalculator {
         if (state.feeRate >= MAX_FEE_PIPS) {
             revert Invalid_Fee();
         }
+        if ((swapDir0to1 ? amount0Target : amount1Target) == 0) return (0, 0, swapDir0to1, sqrtPrice);
         // Simulate optimal swap by crossing ticks until direction reverses
         _traverseTicks(TraverseTicksParams({pool: pool, state: state, sqrtPrice: sqrtPrice, swapDir0to1: swapDir0to1}));
         // Load final state after crossing ticks
@@ -859,6 +860,7 @@ contract LiquidityCalculator is ILiquidityCalculator {
         int16 wordPosition = type(int16).min;
         uint256 tickBitmap;
         do {
+            if ((params.swapDir0to1 ? params.state.amount0Target : params.state.amount1Target) == 0) break;
             // Find next initialized tick
             NextInitializedTickResult memory result = _locateNextTick(
                 NextInitializedTickParams({
@@ -897,6 +899,7 @@ contract LiquidityCalculator is ILiquidityCalculator {
                     );
                     amount1Target = inputAmount + feeAmt; // Total amount consumed
                     amount0Target = params.state.amount0Target + amount0Target;
+                    if (amount1Target > params.state.amount1Target) break;
                     amount1Target = params.state.amount1Target - amount1Target;
                 } else {
                     // Swapping token0 -> token1
@@ -910,6 +913,7 @@ contract LiquidityCalculator is ILiquidityCalculator {
                         uint24(params.state.feeRate)
                     );
                     amount0Target = inputAmount + feeAmt; // Total amount consumed
+                    if (amount0Target > params.state.amount0Target) break;
                     amount0Target = params.state.amount0Target - amount0Target;
                     amount1Target = params.state.amount1Target + amount1Target;
                 }
