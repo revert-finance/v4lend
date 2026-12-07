@@ -56,7 +56,7 @@ contract RevertHookDebtExitTest is RevertHookTest {
         uint32 collateralFactor = uint32((uint256(1) << 32) * 9 / 10);
         vault.setTokenConfig(Currency.unwrap(currency0), collateralFactor, type(uint32).max);
         vault.setTokenConfig(Currency.unwrap(currency1), collateralFactor, type(uint32).max);
-        vault.setLimits(0, 100 ether, 100 ether, 100 ether, 100 ether);
+        vault.setLimits(0.005 ether, 100 ether, 100 ether, 100 ether, 100 ether);
         vault.setHookAllowList(address(hook), true);
         vault.setTransformer(address(hook), true);
         hook.setVault(address(vault));
