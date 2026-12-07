@@ -26,6 +26,8 @@ import {IPositionManager} from "@uniswap/v4-periphery/src/interfaces/IPositionMa
 
 import {EasyPosm} from "test/utils/libraries/EasyPosm.sol";
 
+import {RevertHookState} from "src/hook/RevertHookState.sol";
+import {PositionModeFlags} from "src/hook/lib/PositionModeFlags.sol";
 import {RevertHook} from "src/RevertHook.sol";
 import {RevertHookPositionActions} from "src/hook/RevertHookPositionActions.sol";
 import {RevertHookAutoLeverageActions} from "src/hook/RevertHookAutoLeverageActions.sol";
@@ -287,6 +289,23 @@ contract HookAuctionControllerTest is BaseTest {
         (epoch, amount) = auctionController.nextBidQuote(auctionPoolId);
         vm.prank(bidderA);
         auctionController.bidNext(auctionPoolKey, address(winnerSwapper), epoch, amount);
+    }
+
+    function testV4LE783_HarvestCheckpointsDynamicPoolBeforeItsSwap() public {
+        v4Oracle.setPoolKey(Currency.unwrap(currency0), Currency.unwrap(currency1), auctionPoolKey);
+        IERC721(address(positionManager)).approve(address(hook), fullRangeTokenId);
+        RevertHookState.PositionConfig memory config;
+        config.modeFlags = PositionModeFlags.MODE_AUTO_COLLECT;
+        config.autoCollectMode = RevertHookState.AutoCollectMode.HARVEST_TOKEN_1;
+        hook.setPositionConfig(fullRangeTokenId, config);
+
+        otherSwapper.swapExactIn(auctionPoolKey, true, 1 ether);
+        uint256[] memory ids = new uint256[](1);
+        ids[0] = fullRangeTokenId;
+        // The fee-only liquidity touch and the ensuing harvest swap each checkpoint the lease.
+        vm.expectCall(address(auctionController),
+            abi.encodeCall(IHookAuctionController.beforeLiquidityChange, (auctionPoolKey)), 2);
+        hook.autoCollect(ids);
     }
 
     function testV4LE783_CheckpointIdempotentAtSameTimestamp() public {
