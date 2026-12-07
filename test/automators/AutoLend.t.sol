@@ -523,6 +523,33 @@ contract AutoLendTest is AutomatorTestBase {
         assertGt(positionManager.getPositionLiquidity(tokenId), 0, "existing position should regain liquidity");
     }
 
+    function testV4LE45_PartialRemintPreservesSourceClaim() public {
+        PoolKey memory poolKey = _createPool();
+        _createFullRangePosition(poolKey);
+        uint256 tokenId = _createNarrowPosition(poolKey);
+
+        _configureAndApprove(tokenId, _configWithWithdrawZones(10000, 0));
+
+        (, PositionInfo posInfo) = positionManager.getPoolAndPositionInfo(tokenId);
+        _pushTickToOrAbove(poolKey, posInfo.tickUpper());
+
+        LimitedRedeemERC4626Vault limited = new LimitedRedeemERC4626Vault(IERC20(address(weth)), "Limited WETH", "limWETH");
+        autoLend.setAutoLendVault(address(weth), IERC4626(address(limited)));
+        _deposit(operator, _depositParams(tokenId));
+
+        _pushTickBelow(poolKey, posInfo.tickUpper());
+
+        (,uint256 shares,,,) = autoLend.lendStates(tokenId);
+        limited.setRedeemLimit(shares / 2);
+        AutoLend.WithdrawParams memory params = _withdrawParams(tokenId);
+        params.hookData = abi.encodePacked(bytes4(keccak256("RevertHookRemintMigration(uint256)")), tokenId);
+        vm.prank(operator);
+        vm.expectRevert(AutoLend.PartialRemintClaim.selector);
+        autoLend.withdraw(params);
+        (,uint256 remaining,,,) = autoLend.lendStates(tokenId);
+        assertEq(remaining, shares);
+    }
+
     function test_WithdrawToken1LentMintsShiftedPositionWhenPriceReturnsBelowUpper() public {
         PoolKey memory poolKey = _createPool();
         _createFullRangePosition(poolKey);

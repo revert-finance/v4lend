@@ -53,6 +53,8 @@ contract AutoLend is Automator {
         uint64 maxRewardX64;
     }
 
+    error PartialRemintClaim();
+
     struct LendState {
         address lentToken;
         uint256 shares;
@@ -311,6 +313,9 @@ contract AutoLend is Automator {
                 revert InvalidConfig();
             }
             _handleApproval(permit2, isToken0Lent ? poolKey.currency0 : poolKey.currency1, redeemedAmount);
+            if (sharesToRedeem < state.shares && params.hookData.length == 36 && bytes4(params.hookData) == REMINT_MIGRATION_TAG) {
+                revert PartialRemintClaim();
+            }
             newTokenId = _mintOneSidedPosition(
                 poolKey,
                 newLower,
