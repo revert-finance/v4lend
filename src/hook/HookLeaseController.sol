@@ -1037,6 +1037,9 @@ contract HookLeaseController is HookExecutorRegistry, IHookAuctionController, IU
         if (pace > MAX_ESCROW_AMOUNT) {
             pace = MAX_ESCROW_AMOUNT; // releases are clamped to int128 range anyway
         }
+        // A new contribution can increase the bucket's pace by at most its own value.
+        uint256 contributionLimit = uint256(state.pendingReleasePerHorizon) + amount;
+        if (pace > contributionLimit) pace = contributionLimit;
         if (pace > state.pendingReleasePerHorizon) {
             state.pendingReleasePerHorizon = uint128(pace);
         }

@@ -204,6 +204,17 @@ contract HookLeaseControllerTest is BaseTest {
 
     // ==================== Lifecycle ====================
 
+    function testV4LE10_NewBucketPaceBoundedByContribution() public {
+        _startLease(lesseeA, address(lesseeSwapper), 1e18, 0.2e18);
+        vm.prank(lesseeA);
+        leaseController.setPrice(leasePoolKey, 2e18);
+        vm.prank(lesseeA);
+        leaseController.exitLease(leasePoolKey);
+        (,,,,,, uint256 pending) = leaseController.getPoolLeaseState(leasePoolId);
+        assertGt(pending, 0);
+        assertLe(leaseController.getPendingReleasePerHorizon(leasePoolId), pending);
+    }
+
     function testSameTransactionLeaseChargesMinimumRent() public {
         uint256 beforeBalance = token1.balanceOf(lesseeA);
         _startLease(lesseeA, address(lesseeSwapper), 1e18, 0.2e18);
