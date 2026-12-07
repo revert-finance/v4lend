@@ -1357,7 +1357,7 @@ contract V4VaultHookTest is V4ForkTestBase {
     function testModeMatrixSetup_AllValidVaultCombinations() public {
         _deposit(200e6, WHALE_ACCOUNT);
         PoolKey memory hookedPoolKey = _createHookedPool();
-        uint256 hookedTokenId = _createPositionInHookedPool(hookedPoolKey);
+        uint256 hookedTokenId = _createPositionInHookedPoolForAutoRange(hookedPoolKey);
 
         vm.prank(WHALE_ACCOUNT);
         IERC721(address(positionManager)).approve(address(vault), hookedTokenId);
@@ -3259,7 +3259,7 @@ contract V4VaultHookTest is V4ForkTestBase {
         PoolKey memory hookedPoolKey = _createHookedPool();
 
         // Create a position in the USDC/WETH pool
-        uint256 hookedTokenId = _createPositionInHookedPool(hookedPoolKey);
+        uint256 hookedTokenId = _createPositionInHookedPoolForAutoRange(hookedPoolKey);
 
         // Add position to vault
         vm.prank(WHALE_ACCOUNT);
