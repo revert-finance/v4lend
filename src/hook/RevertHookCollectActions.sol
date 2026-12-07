@@ -36,6 +36,7 @@ contract RevertHookCollectActions is RevertHookActionBase {
 
     /// @notice Exclude uncollected fees earned before this activation from the next protocol charge.
     function checkpointActivation(uint256 tokenId, PoolKey calldata key) external {
+        if (address(this) == _selfAddress) revert Unauthorized();
         (, PositionInfo info) = positionManager.getPoolAndPositionInfo(tokenId);
         (uint128 liquidity, uint256 last0, uint256 last1) = StateLibrary.getPositionInfo(
             poolManager, key.toId(), address(positionManager), info.tickLower(), info.tickUpper(), bytes32(tokenId));
@@ -51,6 +52,7 @@ contract RevertHookCollectActions is RevertHookActionBase {
 
     /// @notice Settle fees before an active position's owner disables automation.
     function settleOnDisable(uint256 tokenId, PoolKey calldata key) external {
+        if (address(this) == _selfAddress) revert Unauthorized();
         // A liquidity touch has already settled this interval if neither fee-growth
         // accumulator changed. No NFT approval is necessary in that case.
         (, PositionInfo info) = positionManager.getPoolAndPositionInfo(tokenId);
@@ -75,6 +77,8 @@ contract RevertHookCollectActions is RevertHookActionBase {
     }
 
     function _collectOnDisable(uint256 tokenId, PoolKey calldata key, address recipient) private {
+        uint256 before0 = key.currency0.balanceOfSelf();
+        uint256 before1 = key.currency1.balanceOfSelf();
         bytes memory actions = abi.encodePacked(uint8(Actions.INCREASE_LIQUIDITY), uint8(Actions.TAKE_PAIR));
         bytes memory primary = abi.encode(tokenId, uint256(0), type(uint128).max, type(uint128).max, bytes(""));
         if (TransientStateLibrary.isUnlocked(poolManager)) {
@@ -85,7 +89,11 @@ contract RevertHookCollectActions is RevertHookActionBase {
             params[1] = abi.encode(key.currency0, key.currency1, address(this));
             positionManager.modifyLiquidities(abi.encode(actions, params), block.timestamp);
         }
-        _sendLeftoverTokens(tokenId, key.currency0, key.currency1, recipient);
+        uint256 paid0 = key.currency0.balanceOfSelf() - before0;
+        uint256 paid1 = key.currency1.balanceOfSelf() - before1;
+        NativeAssetLib.payWrapped(weth, key.currency0, recipient, paid0);
+        NativeAssetLib.payWrapped(weth, key.currency1, recipient, paid1);
+        emit SendLeftoverTokens(tokenId, key.currency0, key.currency1, paid0, paid1, recipient);
     }
 
     // ==================== Auto Collect ====================
