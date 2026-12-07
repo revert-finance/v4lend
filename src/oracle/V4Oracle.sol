@@ -959,7 +959,15 @@ contract V4Oracle is IV4Oracle, Ownable2Step, Constants {
     ///      uint256: the result exceeds uint160 for price ratios above ~2^128, which callers decide
     ///      how to treat.
     function _sqrtPriceX96FromPriceX96(uint256 priceX96) internal pure returns (uint256) {
-        return Math.sqrt(priceX96) * (2 ** 48);
+        return _sqrtPriceFromRatio(priceX96, Q96);
+    }
+
+    /// @dev Scale before taking the square root. For ratios >= 2^64 retain as many
+    /// fractional bits as fit in the 256-bit radicand, then restore the even shift.
+    function _sqrtPriceFromRatio(uint256 numerator, uint256 denominator) internal pure returns (uint256) {
+        uint256 integerPart = numerator / denominator;
+        uint256 shift = integerPart < 1 << 64 ? 0 : (Math.log2(integerPart) - 62) / 2;
+        return Math.sqrt(Math.mulDiv(numerator, uint256(1) << (192 - 2 * shift), denominator)) << shift;
     }
 
     /// @notice Calculates token amounts of a position based on oracle-derived price

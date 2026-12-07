@@ -65,7 +65,7 @@ contract V4OracleChainlinkNormalizationTest is BaseTest {
         uint256 priceX96 = FullMath.mulDiv(2500 * 10 ** 6, Q96, 10 ** 18);
         assertEq(
             oracle.getPoolSqrtPriceX96(address(token), address(referenceToken)),
-            uint160(Math.sqrt(priceX96) * (2 ** 48)),
+            uint160(Math.sqrt(priceX96 * Q96)),
             "same floor as the checked formula"
         );
     }
