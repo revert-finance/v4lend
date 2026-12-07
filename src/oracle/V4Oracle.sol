@@ -245,15 +245,6 @@ contract V4Oracle is IV4Oracle, Ownable2Step, Constants {
         return (principal > principalCharge ? principal-principalCharge : 0, 0);
     }
 
-    function _netAmounts(PositionState memory state, uint256 amount0, uint256 amount1, uint128 fees0, uint128 fees1)
-        internal view returns (uint256,uint256,uint128,uint128)
-    {
-        (uint256 owed0,uint256 owed1) = _feeObligation(state,fees0,fees1);
-        (amount0,fees0) = _netCurrency(amount0,fees0,owed0);
-        (amount1,fees1) = _netCurrency(amount1,fees1,owed1);
-        return (amount0,amount1,fees0,fees1);
-    }
-
     /// @dev Values the position net of its fee obligations (fees first, then principal) in the quote
     ///      token. Each price-times-amount term is a 512-bit product (an extreme-tick price is ~2^224
     ///      in Q96), so it is divided by the quote price with full precision instead of as a checked
@@ -268,10 +259,15 @@ contract V4Oracle is IV4Oracle, Ownable2Step, Constants {
         uint256 owed1,
         uint256 priceTokenX96
     ) internal pure returns (uint256 value, uint256 feeValue) {
+        uint256 short0 = owed0 > amount0 + fees0 ? owed0 - amount0 - fees0 : 0;
+        uint256 short1 = owed1 > amount1 + fees1 ? owed1 - amount1 - fees1 : 0;
         (amount0, fees0) = _netCurrency(amount0, fees0, owed0);
         (amount1, fees1) = _netCurrency(amount1, fees1, owed1);
         value = FullMath.mulDiv(state.price0X96, amount0 + fees0, priceTokenX96)
             + FullMath.mulDiv(state.price1X96, amount1 + fees1, priceTokenX96);
+        uint256 shortfall = Math.mulDiv(short0, state.price0X96, priceTokenX96, Math.Rounding.Ceil)
+            + Math.mulDiv(short1, state.price1X96, priceTokenX96, Math.Rounding.Ceil);
+        value = shortfall >= value ? 0 : value - shortfall;
         feeValue = FullMath.mulDiv(state.price0X96, fees0, priceTokenX96)
             + FullMath.mulDiv(state.price1X96, fees1, priceTokenX96);
     }
@@ -452,13 +448,15 @@ contract V4Oracle is IV4Oracle, Ownable2Step, Constants {
             uint256 amount0,
             uint256 amount1,
             uint128 fees0,
-            uint128 fees1
+            uint128 fees1,
+            uint256 owed0,
+            uint256 owed1
         )
     {
         PositionState memory state = _loadPositionState(tokenId);
         (amount0, amount1) = _getAmounts(state);
         (fees0, fees1) = _getFees(state);
-        (amount0,amount1,fees0,fees1) = _netAmounts(state,amount0,amount1,fees0,fees1);
+        (owed0, owed1) = _feeObligation(state, fees0, fees1);
         liquidity = state.liquidity;
         // Extract basic position data
         currency0 = state.currency0;

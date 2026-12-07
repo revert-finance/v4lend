@@ -47,7 +47,7 @@ contract RevertHookNetCollateralTest is RevertHookTest {
         _collectFeesOnlyAndCarryProtocolFee();
         _collectNetFees(token2Id);
         V4Oracle oracle = _netOracle();
-        (,,,uint128 allLiquidity,uint256 principal0,uint256 principal1,,) = oracle.getPositionBreakdown(token2Id);
+        (,,,uint128 allLiquidity,uint256 principal0,uint256 principal1,,,,) = oracle.getPositionBreakdown(token2Id);
         _seedLegacyFees(token2Id,uint128(principal0/10),uint128(principal1/10));
         (uint256 value,,uint256 p0,uint256 p1) = oracle.getValue(token2Id,Currency.unwrap(currency1));
         uint256 target = value/5;

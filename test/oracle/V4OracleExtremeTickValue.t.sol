@@ -82,7 +82,7 @@ contract V4OracleExtremeTickValueTest is BaseTest {
     }
 
     function testExtremeTickPositionIsValuableInBothPoolTokens() public view {
-        (,,,, uint256 amount0, uint256 amount1,,) = oracle.getPositionBreakdown(tokenId);
+        (,,,, uint256 amount0, uint256 amount1,,,,) = oracle.getPositionBreakdown(tokenId);
         assertGt(amount0, 0, "position holds currency0");
         assertEq(amount1, 0, "position holds no currency1");
 

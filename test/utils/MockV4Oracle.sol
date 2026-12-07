@@ -104,9 +104,9 @@ contract MockV4Oracle is IV4Oracle {
     function getPositionBreakdown(uint256)
         external
         pure
-        returns (Currency currency0, Currency currency1, uint24 fee, uint128 liquidity, uint256 amount0, uint256 amount1, uint128 fees0, uint128 fees1)
+        returns (Currency currency0, Currency currency1, uint24 fee, uint128 liquidity, uint256 amount0, uint256 amount1, uint128 fees0, uint128 fees1, uint256 owed0, uint256 owed1)
     {
-        return (Currency.wrap(address(0)), Currency.wrap(address(0)), 0, 0, 0, 0, 0, 0);
+        return (Currency.wrap(address(0)), Currency.wrap(address(0)), 0, 0, 0, 0, 0, 0, 0, 0);
     }
 
     /// @notice Stub implementation - returns zero values

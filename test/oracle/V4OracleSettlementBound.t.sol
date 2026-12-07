@@ -158,7 +158,7 @@ contract V4OracleSettlementBoundTest is BaseTest {
         (uint256 value, uint256 feeValue,,) = oracle.getValue(tokenId, Currency.unwrap(currency1));
         assertEq(value, amount1, "valued at its token1 principal");
         assertEq(feeValue, 0);
-        (,,,,, uint256 breakdown1,,) = oracle.getPositionBreakdown(tokenId);
+        (,,,,, uint256 breakdown1,,,,) = oracle.getPositionBreakdown(tokenId);
         assertEq(breakdown1, amount1);
         (uint128 sized,,,) = oracle.getLiquidityForValue(tokenId, Currency.unwrap(currency1), value);
         assertEq(sized, liquidity, "sized whole");
@@ -176,7 +176,7 @@ contract V4OracleSettlementBoundTest is BaseTest {
         (uint256 value, uint256 feeValue,,) = oracle.getValue(tokenId, Currency.unwrap(currency1));
         assertEq(value, amount1, "valued at its token1 principal");
         assertEq(feeValue, 0);
-        (,,,, uint256 breakdown0, uint256 breakdown1,,) = oracle.getPositionBreakdown(tokenId);
+        (,,,, uint256 breakdown0, uint256 breakdown1,,,,) = oracle.getPositionBreakdown(tokenId);
         assertEq(breakdown0, 0);
         assertEq(breakdown1, amount1);
         (uint128 sized,,,) = oracle.getLiquidityForValue(tokenId, Currency.unwrap(currency1), value);

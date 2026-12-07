@@ -87,7 +87,7 @@ contract V4OracleFeeObligationTest is BaseTest {
         address quote = Currency.unwrap(currency0);
 
         // scenario: the token1 principal is real but its floored quote in token0 is zero
-        (,,,, uint256 amount0, uint256 amount1,,) = oracle.getPositionBreakdown(tokenId);
+        (,,,, uint256 amount0, uint256 amount1,,,,) = oracle.getPositionBreakdown(tokenId);
         assertEq(amount0, 0, "position holds no token0");
         assertGt(amount1, 0, "position holds token1");
         assertEq(FullMath.mulDiv(amount1, Q96, price0X96), 0, "scenario: principal quote floors to zero");
@@ -97,7 +97,7 @@ contract V4OracleFeeObligationTest is BaseTest {
         _writeUncollectedFees0(key, tokenId, SUB_Q96_TICK_LOWER, SUB_Q96_TICK_UPPER, liquidity, 1_000_000);
         hook.setObligation(0, FullMath.mulDiv(600_000, price0X96, Q96));
         (uint256 value, uint256 feeValue,,) = oracle.getValue(tokenId, quote);
-        assertEq(value, 1_000_000, "the obligation consumes the sub-Q96 principal, the fees remain");
+        assertApproxEqAbs(value, 400_000, 2, "cross-currency liability offsets fee collateral");
         assertEq(feeValue, 1_000_000);
 
         // target below the value, yet the charge means more than the fees is needed: the old code
@@ -134,6 +134,15 @@ contract V4OracleFeeObligationTest is BaseTest {
         oracle.getValue(tokenId, quote);
     }
 
+    function testV4LE1454_LegShortfallOffsetsOtherPrincipal() public {
+        (PoolKey memory key,) = _initializeHookedPool(0);
+        uint256 id = _mint(key, -600, 600, 2 ** 64);
+        (,,,, uint256 a0, uint256 a1,,,,) = oracle.getPositionBreakdown(id);
+        hook.setObligation(a0 + 100, 0);
+        (uint256 value,,,) = oracle.getValue(id, Currency.unwrap(currency1));
+        assertEq(value, a1 - 100);
+    }
+
     function testV4LE113_ObligationJustBelowSettlementBoundIsNetted() public {
         (PoolKey memory key,) = _initializeHookedPool(0);
         uint256 tokenId = _mint(key, -600, 600, 2 ** 64);
@@ -141,11 +150,11 @@ contract V4OracleFeeObligationTest is BaseTest {
 
         // the largest settleable obligation consumes the token0 principal; token1 remains collateral
         hook.setObligation(V4_SETTLEMENT_BOUND - 1, 0);
-        (,,,, uint256 amount0, uint256 amount1,,) = oracle.getPositionBreakdown(tokenId);
-        assertEq(amount0, 0, "token0 principal consumed by the obligation");
+        (,,,, uint256 amount0, uint256 amount1,,,,) = oracle.getPositionBreakdown(tokenId);
+        assertGt(amount0, 0, "breakdown reports gross principal");
         assertGt(amount1, 0, "token1 principal remains");
         (uint256 value, uint256 feeValue,,) = oracle.getValue(tokenId, quote);
-        assertEq(value, amount1, "valued at the remaining token1 principal (1:1 prices)");
+        assertEq(value, 0, "aggregate obligation exhausts both legs");
         assertEq(feeValue, 0);
     }
 
@@ -161,7 +170,7 @@ contract V4OracleFeeObligationTest is BaseTest {
         uint128 liquidity = 1e18;
         uint256 tokenId = _mint(key, 0, 60, liquidity);
         _writePoolTick(key.toId(), 60);
-        (,,,, uint256 derived0,,,) = oracle.getPositionBreakdown(tokenId);
+        (,,,, uint256 derived0,,,,,) = oracle.getPositionBreakdown(tokenId);
         assertGt(derived0, 0, "scenario: token0 principal at the derived price");
         (uint256 live0,) = LiquidityAmounts.getAmountsForLiquidity(
             TickMath.getSqrtPriceAtTick(60), TickMath.getSqrtPriceAtTick(0), TickMath.getSqrtPriceAtTick(60), liquidity
@@ -181,7 +190,7 @@ contract V4OracleFeeObligationTest is BaseTest {
         (PoolKey memory key,) = _initializeHookedPool(0);
         uint128 liquidity = 1e18;
         uint256 tokenId = _mint(key, 0, 60, liquidity);
-        (,,,, uint256 derived0,,,) = oracle.getPositionBreakdown(tokenId);
+        (,,,, uint256 derived0,,,,,) = oracle.getPositionBreakdown(tokenId);
         _writePoolTick(key.toId(), 30);
         (uint256 live0,) = LiquidityAmounts.getAmountsForLiquidity(
             TickMath.getSqrtPriceAtTick(30), TickMath.getSqrtPriceAtTick(0), TickMath.getSqrtPriceAtTick(60), liquidity

@@ -349,7 +349,7 @@ contract V4OracleTest is V4ForkTestBase {
         view
         returns (uint128 liquidity, uint128 fees0, uint128 fees1)
     {
-        (,,, liquidity,,, fees0, fees1) = v4Oracle.getPositionBreakdown(tokenId);
+        (,,, liquidity,,, fees0, fees1,,) = v4Oracle.getPositionBreakdown(tokenId);
     }
 
     function testGetPositionBreakdown() public {
@@ -381,7 +381,7 @@ contract V4OracleTest is V4ForkTestBase {
                 uint256 amount1,
                 uint128 fees0,
                 uint128 fees1
-            ) = v4Oracle.getPositionBreakdown(tokenId);
+            ,,) = v4Oracle.getPositionBreakdown(tokenId);
 
             uint256 balance0 = currency0.balanceOfSelf();
             uint256 balance1 = currency1.balanceOfSelf();
