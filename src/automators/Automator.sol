@@ -12,6 +12,8 @@ import {IPositionManager} from "@uniswap/v4-periphery/src/interfaces/IPositionMa
 import {IPermit2} from "@uniswap/v4-periphery/lib/permit2/src/interfaces/IPermit2.sol";
 
 import {Swapper} from "../shared/swap/Swapper.sol";
+import {NativeAssetLib} from "../shared/NativeAssetLib.sol";
+import {IVault} from "../vault/interfaces/IVault.sol";
 import {Transformer} from "../vault/transformers/Transformer.sol";
 import {IV4Oracle} from "../oracle/interfaces/IV4Oracle.sol";
 
@@ -92,6 +94,19 @@ abstract contract Automator is Transformer, Swapper, IERC721Receiver, Reentrancy
         (uint256 netAmount1, uint256 protocolFee1) = _calculateProtocolFee(totalAmount1, base1, rewardX64);
 
         return (netAmount0, netAmount1, protocolFee0, protocolFee1);
+    }
+
+    function _resolveLendCurrency(address asset, Currency token0, Currency token1) internal view returns (Currency) {
+        if (asset == address(weth) && token0.isAddressZero() && Currency.unwrap(token1) != asset) return token0;
+        return Currency.wrap(asset);
+    }
+
+    function _repayFromLeg(IVault vault, uint256 tokenId, Currency leg, uint256 amount) internal returns (uint256 paid) {
+        IERC20 asset = IERC20(NativeAssetLib.wrapIfNative(weth, leg, amount));
+        SafeERC20.forceApprove(asset, address(vault), amount);
+        (paid,) = vault.repay(tokenId, amount, false);
+        SafeERC20.forceApprove(asset, address(vault), 0);
+        NativeAssetLib.unwrapIfNative(weth, leg, amount - paid);
     }
 
     /// @notice Returns the whole current token balance net of any still-reserved protocol fee.

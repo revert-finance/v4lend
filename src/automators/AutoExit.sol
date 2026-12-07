@@ -176,7 +176,7 @@ contract AutoExit is Automator {
         if (isVaultCall) {
             IVault vault = IVault(msg.sender);
             state.owner = vault.ownerOf(params.tokenId);
-            state.lendToken = Currency.wrap(vault.asset());
+            state.lendToken = _resolveLendCurrency(vault.asset(), token0, token1);
 
             // The vault asset must be one of the pool tokens only when there is debt to repay: a
             // zero-debt loan in any accepted collateral pair exits with its tokens sent to the owner.
@@ -331,10 +331,7 @@ contract AutoExit is Automator {
             return;
         }
 
-        SafeERC20.forceApprove(IERC20(Currency.unwrap(state.lendToken)), address(vault), repayAmount);
-        (uint256 repaid,) = vault.repay(tokenId, repayAmount, false);
-        // reset any residual allowance (repay caps to outstanding debt, so a remainder can linger)
-        SafeERC20.forceApprove(IERC20(Currency.unwrap(state.lendToken)), address(vault), 0);
+        uint256 repaid = _repayFromLeg(vault, tokenId, state.lendToken, repayAmount);
 
         // the net proceeds pay first, the reserved reward covers the rest
         uint256 fromNet = repaid > lendAmount ? lendAmount : repaid;

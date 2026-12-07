@@ -157,7 +157,7 @@ contract AutoLeverage is Automator {
         (ctx.poolKey, ctx.positionInfo) = positionManager.getPoolAndPositionInfo(params.tokenId);
         ctx.token0 = ctx.poolKey.currency0;
         ctx.token1 = ctx.poolKey.currency1;
-        ctx.lendToken = Currency.wrap(vault.asset());
+        ctx.lendToken = _resolveLendCurrency(vault.asset(), ctx.token0, ctx.token1);
         ctx.currentDebt = currentDebt;
         ctx.fullValue = fullValue;
         ctx.collateralValue = collateralValue;
@@ -231,13 +231,14 @@ contract AutoLeverage is Automator {
 
             // Borrow from vault
             vault.borrow(params.tokenId, borrowAmount);
+            if (ctx.lendToken.isAddressZero()) weth.withdraw(borrowAmount);
 
             amount0 = _netBalanceAfterReserved(ctx.token0, state.protocolFee0);
             amount1 = _netBalanceAfterReserved(ctx.token1, state.protocolFee1);
         }
 
         // Swap borrowed lend token to position tokens
-        if (params.amountIn0 > 0) {
+        if (params.amountIn0 > 0 && !(ctx.lendToken == ctx.token0)) {
             (uint256 amountIn, uint256 amountOut) = _routerSwapWithSlippageCheck(
                 RouterSwapParams(ctx.lendToken, ctx.token0, params.amountIn0, params.amountOut0Min, params.swapData0),
                 config.maxSwapSlippageBps
@@ -245,7 +246,7 @@ contract AutoLeverage is Automator {
             if (ctx.lendToken == ctx.token1) amount1 -= amountIn;
             amount0 += amountOut;
         }
-        if (params.amountIn1 > 0) {
+        if (params.amountIn1 > 0 && !(ctx.lendToken == ctx.token1)) {
             (uint256 amountIn, uint256 amountOut) = _routerSwapWithSlippageCheck(
                 RouterSwapParams(ctx.lendToken, ctx.token1, params.amountIn1, params.amountOut1Min, params.swapData1),
                 config.maxSwapSlippageBps
@@ -315,7 +316,7 @@ contract AutoLeverage is Automator {
                 // the oracle's undiscounted position value here. Dividing by
                 // collateralValue would remove too much liquidity whenever
                 // the vault applies a collateral-factor haircut.
-                (uint256 positionValue,,,) = v4Oracle.getValue(params.tokenId, Currency.unwrap(ctx.lendToken));
+                (uint256 positionValue,,,) = v4Oracle.getValue(params.tokenId, vault.asset());
                 liquidityToRemove = AutoLeverageLib.liquidityToRemove(currentLiquidity, repayAmount, positionValue);
             }
             if (liquidityToRemove == 0 && netFeeLendValue == 0) revert NotReady();
@@ -359,10 +360,7 @@ contract AutoLeverage is Automator {
         // Repay debt
         if (lendAmount > 0) {
             if (lendAmount > ctx.currentDebt) lendAmount = ctx.currentDebt;
-            SafeERC20.forceApprove(IERC20(Currency.unwrap(ctx.lendToken)), address(vault), lendAmount);
-            vault.repay(params.tokenId, lendAmount, false);
-            // reset any residual allowance (repay caps to outstanding debt, so a remainder can linger)
-            SafeERC20.forceApprove(IERC20(Currency.unwrap(ctx.lendToken)), address(vault), 0);
+            _repayFromLeg(vault, params.tokenId, ctx.lendToken, lendAmount);
         }
 
     }
