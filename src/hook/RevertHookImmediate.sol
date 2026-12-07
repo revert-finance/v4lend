@@ -22,8 +22,11 @@ abstract contract RevertHookImmediate is RevertHookViews {
     function _dispatchAutomationAction(PoolKey memory key, uint256 id, bool upper, int24 tick, bool immediateLeverage)
         internal returns (DispatchStatus)
     {
+        bool previousScope = _inTriggerDispatch();
+        _setTriggerDispatch(true);
         bytes memory result = _delegatecallPassthrough(address(dispatchActions),
             abi.encodeCall(dispatchActions.dispatch, (key, id, upper, tick, immediateLeverage)));
+        _setTriggerDispatch(previousScope);
         return abi.decode(result, (DispatchStatus));
     }
 

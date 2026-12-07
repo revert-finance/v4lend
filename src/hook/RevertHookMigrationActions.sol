@@ -177,7 +177,7 @@ contract RevertHookMigrationActions is RevertHookActionBase {
                 // and the restore paths re-add liquidity right after the fired trigger emptied the
                 // position, so its condition is satisfied by construction and removed again by the
                 // caller.
-                bool externalArming = IMsgSender(address(positionManager)).msgSender() != address(this);
+                bool externalArming = !_inTriggerDispatch() || IMsgSender(address(positionManager)).msgSender() != address(this);
                 if (externalArming) {
                     _requireTriggerCursorFresh(key.toId(), key.tickSpacing);
                     // The position was deactivated by a removal (empty, or below the value minimum)
