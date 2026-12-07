@@ -172,7 +172,11 @@ abstract contract RevertHookCallbacks is RevertHookExecution {
             }
             bool directionReversed;
             for (uint256 i; i < length;) {
-                _dispatchAutomationAction(key, tokenIdsAtTick[i], increasing, tick, false);
+                if (_dispatchAutomationAction(key, tokenIdsAtTick[i], increasing, tick, false) == DispatchStatus.DEFERRED) {
+                    _requeueTokenIdsAtTick(list, tick, tokenIdsAtTick, i);
+                    tickDrained = false;
+                    break;
+                }
                 unchecked {
                     ++executedActions;
                     ++i;

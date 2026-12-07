@@ -113,12 +113,12 @@ abstract contract RevertHookImmediate is RevertHookViews {
         (PoolKey memory poolKey,) = positionManager.getPoolAndPositionInfo(tokenId);
         PoolId poolId = poolKey.toId();
         _consumeImmediateTrigger(tokenId, poolId, isUpperTrigger, tick);
-        _dispatchAutomationAction(poolKey, tokenId, isUpperTrigger, tick, false);
+        if (_dispatchAutomationAction(poolKey, tokenId, isUpperTrigger, tick, false) == DispatchStatus.DEFERRED) revert AutomationDeferred();
     }
 
     function _executeImmediateAutoLeverageUnlocked(uint256 tokenId, bool isUpperTrigger) internal {
         (PoolKey memory poolKey,) = positionManager.getPoolAndPositionInfo(tokenId);
-        _dispatchAutomationAction(poolKey, tokenId, isUpperTrigger, 0, true);
+        if (_dispatchAutomationAction(poolKey, tokenId, isUpperTrigger, 0, true) == DispatchStatus.DEFERRED) revert AutomationDeferred();
     }
 
     function _consumeImmediateTrigger(uint256 tokenId, PoolId poolId, bool isUpperTrigger, int24 tick) internal {

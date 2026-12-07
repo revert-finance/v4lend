@@ -15,6 +15,8 @@ import {RevertHookAccess} from "./RevertHookAccess.sol";
 abstract contract RevertHookState is RevertHookAccess {
     // ==================== Enums ====================
 
+    error AutomationDeferred();
+
     event AutomationDisarmed(uint256 indexed tokenId);
     event HookActionFailed(uint256 indexed tokenId, Mode mode, bool upper, int24 tick);
 
@@ -69,7 +71,8 @@ abstract contract RevertHookState is RevertHookAccess {
         uint256 autoLendShares;
         uint256 autoLendAmount;
         address autoLendVault;
-        int24 autoLeverageBaseTick; // Base tick for auto-leverage triggers (triggers at baseTick ± 10 * tickSpacing)
+        int24 autoLeverageBaseTick;
+        uint8 deferrals; // Base tick for auto-leverage triggers (triggers at baseTick ± 10 * tickSpacing)
     }
 
     /// @notice Carried fee accounting retained for valuation, migration and defensive recovery.

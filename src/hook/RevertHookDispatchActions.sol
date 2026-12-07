@@ -46,6 +46,12 @@ contract RevertHookDispatchActions is RevertHookLookupBase {
         _setDispatchStatus(DispatchStatus.EXECUTED);
         status = _run(key, id, upper, mode);
         _setDispatchStatus(DispatchStatus.EXECUTED);
+        if (status == DispatchStatus.DEFERRED) {
+            if (++_positionStates[id].deferrals < 4) return status;
+            status = DispatchStatus.CONSUMED;
+            emit HookActionFailed(id, mode);
+        }
+        delete _positionStates[id].deferrals;
         if (status == DispatchStatus.CONSUMED) {
             emit HookActionFailed(id, mode, upper, tick);
             if (_isActivated(id) && !_hasArmedTrigger(key, id)) {
@@ -92,6 +98,7 @@ contract RevertHookDispatchActions is RevertHookLookupBase {
 
         bool success;
         if (_vaults[owner]) {
+            if (IVault(owner).transformedTokenId() != 0) return DispatchStatus.DEFERRED;
             _setHookTransformToken(id);
             try IVault(owner).transform(id, address(this), data) {
                 success = true;
