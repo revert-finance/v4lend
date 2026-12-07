@@ -3346,6 +3346,24 @@ contract RevertHookTest is BaseTest {
         assertEq(positionManager.getPositionLiquidity(token2Id), 0);
     }
 
+    function testV4LE551_RevokedOperatorApprovalLeavesReplacementDisarmed() public {
+        hook.setMaxTicksFromOracle(1000);
+        hook.setPositionConfig(token3Id, _buildNonVaultModeConfig(
+            PositionModeFlags.MODE_AUTO_RANGE, true, false, type(int24).min, type(int24).max
+        ));
+        IERC721(address(positionManager)).setApprovalForAll(address(hook), false);
+        IERC721(address(positionManager)).approve(address(hook), token3Id);
+        uint256 replacementId = positionManager.nextTokenId();
+        vm.recordLogs();
+        _moveTickDownUntil(tickLower3 - poolKey.tickSpacing, 2e16, 160);
+        assertGt(positionManager.getPositionLiquidity(replacementId), 0);
+        assertTrue(_sawIndexedTokenEvent(vm.getRecordedLogs(), keccak256("AutomationDisarmed(uint256)"), replacementId));
+        (uint8 flags,,,,,,,,,,,,) = hook.positionConfigs(replacementId);
+        assertEq(flags, PositionModeFlags.MODE_NONE);
+        (,, uint32 activated,,,,,) = hook.positionStates(replacementId);
+        assertEq(activated, 0);
+    }
+
     function testV4LE551_DirectLendingRequiresDurableOperatorApproval() public {
         IERC721(address(positionManager)).setApprovalForAll(address(hook), false);
         IERC721(address(positionManager)).approve(address(hook), token2Id);
