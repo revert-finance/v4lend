@@ -100,7 +100,7 @@ abstract contract RevertHookCallbacks is RevertHookExecution {
         returns (bytes4, int128)
     {
         PoolId poolId = key.toId();
-        if (caller == address(this)) {
+        if (caller == address(this) || _actionActive()) {
             return (this.afterSwap.selector, 0);
         }
 
@@ -126,6 +126,7 @@ abstract contract RevertHookCallbacks is RevertHookExecution {
         if (!oracleOk) {
             return (this.afterSwap.selector, 0);
         }
+        _setActionActive(true);
         uint256 executedActions;
         while (executedActions < _MAX_EXECUTIONS_PER_SWAP) {
             liveTick = _getTickLower(_getTick(poolId), key.tickSpacing);
@@ -162,6 +163,10 @@ abstract contract RevertHookCallbacks is RevertHookExecution {
                 continue;
             }
 
+            if (gasleft() < DISPATCH_GAS_FLOOR) {
+                if (executedActions == 0) revert InsufficientGasForAutomation();
+                break;
+            }
             (uint256[] memory tokenIdsAtTick, bool tickDrained) =
                 list.popTokenIds(tick, _MAX_EXECUTIONS_PER_SWAP - executedActions);
 
@@ -172,7 +177,10 @@ abstract contract RevertHookCallbacks is RevertHookExecution {
             }
             bool directionReversed;
             for (uint256 i; i < length;) {
-                if (_dispatchAutomationAction(key, tokenIdsAtTick[i], increasing, tick, false) == DispatchStatus.DEFERRED) {
+                bool shortGas = gasleft() < DISPATCH_GAS_FLOOR;
+                if (shortGas && executedActions == 0) revert InsufficientGasForAutomation();
+                bool newlyArmed = _positionStates[tokenIdsAtTick[i]].lastArmedBlock == block.number;
+                if (shortGas || newlyArmed || _dispatchAutomationAction(key, tokenIdsAtTick[i], increasing, tick, false) == DispatchStatus.DEFERRED) {
                     _requeueTokenIdsAtTick(list, tick, tokenIdsAtTick, i);
                     tickDrained = false;
                     break;
@@ -230,6 +238,7 @@ abstract contract RevertHookCallbacks is RevertHookExecution {
             }
         }
 
+        _setActionActive(false);
         triggerCursor.tickLowerLast = cursor;
         triggerCursor.tickLowerOpposite = oppositeCursor;
         return (this.afterSwap.selector, 0);

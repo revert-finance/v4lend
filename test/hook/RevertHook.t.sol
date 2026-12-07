@@ -216,7 +216,7 @@ contract RevertHookTest is BaseTest {
         );
     }
 
-    function testBasicAutoRange() public {
+    function testV4LE875_AutoRangeRunsWithinActionBudget() public {
         hook.setPositionConfig(
             token3Id,
             RevertHookState.PositionConfig({
@@ -261,6 +261,7 @@ contract RevertHookTest is BaseTest {
             deadline: block.timestamp
         });
 
+        vm.snapshotGasLastCall("SwapGasProfile", "automation_autoRange");
         // Assert swap was successful
         assertEq(int256(swapDelta.amount0()), -int256(amountIn), "Swap should consume amountIn token0");
 
@@ -1086,6 +1087,59 @@ contract RevertHookTest is BaseTest {
             }
         }
         assertEq(duplicateExecutionCount, 0, "Already-exited positions must not execute again");
+    }
+
+    function _setWalkGuard(bool value) internal {
+        bytes memory saved = address(hook).code;
+        vm.etch(address(hook), type(WalkGuardFixture).runtimeCode);
+        WalkGuardFixture(address(hook)).setActive(value);
+        vm.etch(address(hook), saved);
+    }
+
+    function testV4LE2147_NestedWalkLeavesCursorInPlace() public {
+        int24 lower = tickLower2 - poolKey.tickSpacing;
+        hook.setPositionConfig(token2Id, _buildNonVaultModeConfig(PositionModeFlags.MODE_AUTO_EXIT, false, true, lower, type(int24).max));
+        int24 cursor = hook.tickLowerLasts(poolId);
+        _setWalkGuard(true);
+        _moveTickDownUntil(lower, 2e16, 160);
+        assertEq(hook.tickLowerLasts(poolId), cursor);
+        _setWalkGuard(false);
+    }
+
+    function testV4LE538_PermissionlessEntriesRejectActiveAction() public {
+        _setWalkGuard(true);
+        vm.expectRevert(RevertHookAccess.AutomationActionActive.selector);
+        hook.autoCollect(new uint256[](0));
+        vm.expectRevert(RevertHookAccess.AutomationActionActive.selector);
+        hook.autoLendForceExit(token2Id);
+        RevertHookState.PositionConfig memory config;
+        vm.expectRevert(RevertHookAccess.AutomationActionActive.selector);
+        hook.setPositionConfig(token2Id, config);
+        _setWalkGuard(false);
+    }
+
+    function testV4LE3810_SubscribedPositionCannotArm() public {
+        (, PositionInfo info) = positionManager.getPoolAndPositionInfo(token2Id);
+        PositionInfo subscribed = PositionInfo.wrap(PositionInfo.unwrap(info) | 1);
+        vm.mockCall(address(positionManager), abi.encodeCall(IPositionManager.getPoolAndPositionInfo, (token2Id)),
+            abi.encode(poolKey, subscribed));
+        RevertHookState.PositionConfig memory config = _buildNonVaultModeConfig(PositionModeFlags.MODE_AUTO_EXIT, false, true,
+            tickLower2 - poolKey.tickSpacing, type(int24).max);
+        vm.expectRevert(RevertHookState.SubscribedPosition.selector);
+        hook.setPositionConfig(token2Id, config);
+    }
+
+    function testV4LE4099_StaleTickDoesNotDispatch() public {
+        hook.setMaxTicksFromOracle(1000);
+        int24 lower = tickLower2 - poolKey.tickSpacing;
+        hook.setPositionConfig(token2Id, _buildNonVaultModeConfig(PositionModeFlags.MODE_AUTO_EXIT, false, true, lower, type(int24).max));
+        IERC721(address(positionManager)).approve(address(hook), token2Id);
+        bytes memory code = address(hook).code;
+        vm.etch(address(hook), type(StaleTickFixture).runtimeCode);
+        StaleTickFixture(address(hook)).moveConfig(token2Id, lower - 6 * poolKey.tickSpacing);
+        vm.etch(address(hook), code);
+        _moveTickDownUntil(lower, 2e16, 160);
+        assertGt(positionManager.getPositionLiquidity(token2Id), 0);
     }
 
     function testV4LE1424_FailedRemintKeepsCoarmedExit() public {
@@ -3311,7 +3365,7 @@ contract RevertHookTest is BaseTest {
         int24 lower = tickLower2 - poolKey.tickSpacing;
         hook.setPositionConfig(token2Id, _buildNonVaultModeConfig(PositionModeFlags.MODE_AUTO_EXIT, false, true, lower, type(int24).max));
         IERC721(address(positionManager)).approve(address(hook), token2Id);
-        _moveTickDownUntil(lower, 2e16, 160);
+        swapRouter.swapExactTokensForTokens(7e17, 0, true, poolKey, Constants.ZERO_BYTES, address(this), block.timestamp);
         assertGt(positionManager.getPositionLiquidity(token2Id), 0);
         _setBidirectionalRoute(nonHookedPoolKey);
         swapRouter.swapExactTokensForTokens(2e16, 0, true, poolKey, Constants.ZERO_BYTES, address(this), block.timestamp);
@@ -3361,7 +3415,7 @@ contract RevertHookTest is BaseTest {
         vm.mockCall(address(positionManager), abi.encodeCall(IERC721.ownerOf, (token2Id)), abi.encode(vault));
         vm.mockCall(vault, abi.encodeWithSignature("transformedTokenId()"), abi.encode(uint256(0)));
         vm.mockCallRevert(vault, abi.encodePacked(bytes4(keccak256("transform(uint256,address,bytes)"))), errorData);
-        _moveTickDownUntil(lower, 2e16, 160);
+        swapRouter.swapExactTokensForTokens(7e17, 0, true, poolKey, Constants.ZERO_BYTES, address(this), block.timestamp);
         assertGt(positionManager.getPositionLiquidity(token2Id), 0);
         vm.clearMockedCalls();
         swapRouter.swapExactTokensForTokens(2e16, 0, true, poolKey, Constants.ZERO_BYTES, address(this), block.timestamp);
@@ -3376,9 +3430,45 @@ contract RevertHookTest is BaseTest {
         bytes memory reason = abi.encodeWithSignature("WrappedError(address,bytes4,bytes,bytes)", Currency.unwrap(currency0),
             IERC20.transfer.selector, bytes(""), abi.encodePacked(bytes4(keccak256("ERC20TransferFailed()"))));
         vm.mockCallRevert(address(positionManager), abi.encodePacked(IPositionManager.modifyLiquiditiesWithoutUnlock.selector), reason);
-        _moveTickDownUntil(lower, 2e16, 160);
+        swapRouter.swapExactTokensForTokens(7e17, 0, true, poolKey, Constants.ZERO_BYTES, address(this), block.timestamp);
         assertGt(positionManager.getPositionLiquidity(token2Id), 0);
         vm.clearMockedCalls();
+        swapRouter.swapExactTokensForTokens(2e16, 0, true, poolKey, Constants.ZERO_BYTES, address(this), block.timestamp);
+        assertEq(positionManager.getPositionLiquidity(token2Id), 0);
+    }
+
+    function testV4LE6521_ExitRunsWithinActionBudget() public {
+        hook.setMaxTicksFromOracle(1000);
+        int24 lower = tickLower2 - poolKey.tickSpacing;
+        hook.setPositionConfig(token2Id, _buildNonVaultModeConfig(PositionModeFlags.MODE_AUTO_EXIT, false, true, lower, type(int24).max));
+        IERC721(address(positionManager)).approve(address(hook), token2Id);
+        vm.roll(block.number + 1);
+        swapRouter.swapExactTokensForTokens{gas: 4500000}(7e17, 0, true, poolKey, Constants.ZERO_BYTES, address(this), block.timestamp);
+        vm.snapshotGasLastCall("SwapGasProfile", "automation_autoExit");
+        assertEq(positionManager.getPositionLiquidity(token2Id), 0);
+    }
+
+    function testV4LE392_UnderfundedCrossingPreservesExit() public {
+        hook.setMaxTicksFromOracle(1000);
+        int24 lower = tickLower2 - poolKey.tickSpacing;
+        hook.setPositionConfig(token2Id, _buildNonVaultModeConfig(PositionModeFlags.MODE_AUTO_EXIT, false, true, lower, type(int24).max));
+        IERC721(address(positionManager)).approve(address(hook), token2Id);
+        uint128 liquidity = positionManager.getPositionLiquidity(token2Id);
+        vm.expectRevert();
+        swapRouter.swapExactTokensForTokens{gas: 2800000}(7e17, 0, true, poolKey, Constants.ZERO_BYTES, address(this), block.timestamp);
+        assertEq(positionManager.getPositionLiquidity(token2Id), liquidity);
+        swapRouter.swapExactTokensForTokens(7e17, 0, true, poolKey, Constants.ZERO_BYTES, address(this), block.timestamp);
+        assertEq(positionManager.getPositionLiquidity(token2Id), 0);
+    }
+
+    function testV4LE2347_NewlyArmedExitWaitsForNextBlock() public {
+        hook.setMaxTicksFromOracle(1000);
+        int24 lower = tickLower2 - poolKey.tickSpacing;
+        hook.setPositionConfig(token2Id, _buildNonVaultModeConfig(PositionModeFlags.MODE_AUTO_EXIT, false, true, lower, type(int24).max));
+        IERC721(address(positionManager)).approve(address(hook), token2Id);
+        swapRouter.swapExactTokensForTokens(7e17, 0, true, poolKey, Constants.ZERO_BYTES, address(this), block.timestamp);
+        assertGt(positionManager.getPositionLiquidity(token2Id), 0);
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens(2e16, 0, true, poolKey, Constants.ZERO_BYTES, address(this), block.timestamp);
         assertEq(positionManager.getPositionLiquidity(token2Id), 0);
     }
@@ -3392,7 +3482,7 @@ contract RevertHookTest is BaseTest {
         hook.setVault(busy);
         vm.mockCall(address(positionManager), abi.encodeCall(IERC721.ownerOf, (token2Id)), abi.encode(busy));
         vm.mockCall(busy, abi.encodeWithSignature("transformedTokenId()"), abi.encode(uint256(1)));
-        _moveTickDownUntil(lower, 2e16, 160);
+        swapRouter.swapExactTokensForTokens(7e17, 0, true, poolKey, Constants.ZERO_BYTES, address(this), block.timestamp);
         assertGt(positionManager.getPositionLiquidity(token2Id), 0);
         vm.clearMockedCalls();
         swapRouter.swapExactTokensForTokens(2e16, 0, true, poolKey, Constants.ZERO_BYTES, address(this), block.timestamp);
@@ -7510,4 +7600,12 @@ contract ConfigurableERC4626Vault is MockERC4626Vault {
         }
         return super.redeem(shares, receiver, owner);
     }
+}
+
+contract WalkGuardFixture is RevertHookAccess {
+    function setActive(bool active) external { _setActionActive(active); }
+}
+
+contract StaleTickFixture is RevertHookState {
+    function moveConfig(uint256 id, int24 lower) external { _positionConfigs[id].autoExitTickLower = lower; }
 }

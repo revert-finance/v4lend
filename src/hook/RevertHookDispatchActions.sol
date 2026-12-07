@@ -41,7 +41,19 @@ contract RevertHookDispatchActions is RevertHookLookupBase {
         external returns (DispatchStatus status)
     {
         if (address(this) == self) revert Unauthorized();
+        (, PositionInfo live) = positionManager.getPoolAndPositionInfo(id);
+        if (live.hasSubscriber()) {
+            _removePositionTriggers(id, key);
+            _disablePosition(id);
+            emit AutomationDisarmed(id);
+            return DispatchStatus.CONSUMED;
+        }
         PositionConfig storage config = _positionConfigs[id];
+        if (!immediateLeverage) {
+            int24[4] memory ticks = _computeTriggerTicks(id, key, config, live.tickLower(), live.tickUpper());
+            uint256 index = upper ? 2 : 0;
+            if (tick != ticks[index] && tick != ticks[index + 1]) return DispatchStatus.CONSUMED;
+        }
         Mode mode = immediateLeverage ? Mode.AUTO_LEVERAGE : _selectMode(key, id, upper, tick, config);
         _setDispatchStatus(DispatchStatus.EXECUTED);
         status = _run(key, id, upper, mode);
@@ -97,19 +109,29 @@ contract RevertHookDispatchActions is RevertHookLookupBase {
         }
 
         bool success;
-        bytes memory reason;
+        bytes4 errorSelector;
+        uint256 budget = ACTION_GAS_BUDGET;
         if (_vaults[owner]) {
             if (IVault(owner).transformedTokenId() != 0) return DispatchStatus.DEFERRED;
             _setHookTransformToken(id);
-            try IVault(owner).transform(id, address(this), data) {
-                success = true;
-            } catch (bytes memory err) { reason = err; }
+            data = abi.encodeCall(IVault.transform, (id, address(this), data));
+            assembly ("memory-safe") {
+                success := call(budget, owner, 0, add(data, 32), mload(data), 0, 0)
+            }
             _setHookTransformToken(0);
         } else {
-            (success, reason) = target.delegatecall(data);
+            assembly ("memory-safe") {
+                success := delegatecall(budget, target, add(data, 32), mload(data), 0, 0)
+            }
         }
         if (success) return _dispatchStatus();
-        if (_isEnvironmental(bytes4(reason))) return DispatchStatus.DEFERRED;
+        assembly ("memory-safe") {
+            if iszero(lt(returndatasize(), 4)) {
+                returndatacopy(0, 0, 4)
+                errorSelector := mload(0)
+            }
+        }
+        if (_isEnvironmental(errorSelector)) return DispatchStatus.DEFERRED;
         if (mode == Mode.AUTO_LEVERAGE) autoLeverageNeedsAttention[id] = true;
         emit HookActionFailed(id, mode);
         return DispatchStatus.CONSUMED;

@@ -66,6 +66,7 @@ abstract contract RevertHookConfig is RevertHookImmediate {
     }
 
     function setPositionConfig(uint256 tokenId, PositionConfig calldata positionConfig) external payable {
+        if (_actionActive()) revert AutomationActionActive();
         if (_getOwner(tokenId, true) != msg.sender) {
             revert Unauthorized();
         }

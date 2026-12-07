@@ -40,6 +40,19 @@ abstract contract RevertHookAccess is Constants {
         assembly ("memory-safe") { tstore(slot, active) }
     }
 
+    bytes32 private constant ACTION_ACTIVE_SLOT = keccak256("RevertHook.actionActive");
+    error AutomationActionActive();
+
+    function _actionActive() internal view returns (bool active) {
+        bytes32 slot = ACTION_ACTIVE_SLOT;
+        assembly ("memory-safe") { active := tload(slot) }
+    }
+
+    function _setActionActive(bool active) internal {
+        bytes32 slot = ACTION_ACTIVE_SLOT;
+        assembly ("memory-safe") { tstore(slot, active) }
+    }
+
     modifier onlyOwner() {
         _checkOwner();
         _;

@@ -45,10 +45,12 @@ abstract contract RevertHookExecution is RevertHookConfig {
     }
 
     function autoLendForceExit(uint256 tokenId) external payable {
+        if (_actionActive()) revert AutomationActionActive();
         _delegatecallPassthrough(address(autoLendActions), abi.encodeCall(autoLendActions.autoLendForceExit, (tokenId)));
     }
 
     function autoCollect(uint256[] calldata tokenIds) external payable {
+        if (_actionActive()) revert AutomationActionActive();
         _delegatecallPassthrough(address(collectActions), abi.encodeCall(collectActions.autoCollect, (tokenIds)));
     }
 
@@ -65,6 +67,8 @@ abstract contract RevertHookExecution is RevertHookConfig {
             revert Unauthorized();
         }
 
+        if (_actionActive()) revert AutomationActionActive();
+        _setActionActive(true);
         uint256 rawAction;
         assembly ("memory-safe") {
             rawAction := calldataload(data.offset)
@@ -85,6 +89,7 @@ abstract contract RevertHookExecution is RevertHookConfig {
                 abi.decode(data, (UnlockAction, uint256, bool, int24));
             _executeImmediateActionUnlocked(tokenId, isUpperTrigger, tick);
         }
+        _setActionActive(false);
         return bytes("");
     }
 

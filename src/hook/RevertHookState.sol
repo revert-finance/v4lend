@@ -15,7 +15,13 @@ import {RevertHookAccess} from "./RevertHookAccess.sol";
 abstract contract RevertHookState is RevertHookAccess {
     // ==================== Enums ====================
 
+    // A hook crossing may run a vault transform, including the position planner and mint.
+    uint256 internal constant ACTION_GAS_BUDGET = 3_000_000;
+    // Account for two EIP-150 boundaries (dispatcher, then action) and walk bookkeeping.
+    uint256 internal constant DISPATCH_GAS_FLOOR = ACTION_GAS_BUDGET * 64 * 64 / (63 * 63) + 350_000;
+    error InsufficientGasForAutomation();
     error AutomationDeferred();
+    error SubscribedPosition();
 
     event AutomationDisarmed(uint256 indexed tokenId);
     event HookActionFailed(uint256 indexed tokenId, Mode mode, bool upper, int24 tick);
@@ -79,7 +85,8 @@ abstract contract RevertHookState is RevertHookAccess {
         uint256 autoLendAmount;
         address autoLendVault;
         int24 autoLeverageBaseTick;
-        uint8 deferrals; // Base tick for auto-leverage triggers (triggers at baseTick ± 10 * tickSpacing)
+        uint8 deferrals;
+        uint48 lastArmedBlock;
     }
 
     /// @notice Carried fee accounting retained for valuation, migration and defensive recovery.

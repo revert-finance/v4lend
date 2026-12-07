@@ -62,6 +62,7 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
         if (PositionModeFlags.hasAutoCollect(config.modeFlags) != (config.autoCollectMode != AutoCollectMode.NONE)) {
             revert InvalidConfig();
         }
+        if (!PositionModeFlags.isNone(config.modeFlags) && positionInfo.hasSubscriber()) revert SubscribedPosition();
         _validateTickAlignedConfig(config, poolKey.tickSpacing);
         _validateModeFlags(config.modeFlags, tokenId, poolKey);
         _validateRangeConfig(poolKey.tickSpacing, positionInfo.tickLower(), positionInfo.tickUpper(), config);
