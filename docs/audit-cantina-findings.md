@@ -102,7 +102,7 @@ At production revision `92b3152`, all 87 contracts reported by the production si
 | `V4Oracle` | 17,830 | 6,746 | 18,725 |
 | `FlashloanLiquidator` | 7,150 | 17,426 | 7,652 |
 
-At `3253e71`, the README’s non-fork CI command passed 2,446 tests across 58 suites, including invariants. There were zero failures and zero skips.
+The unfiltered `forge build --sizes` succeeded at `3253e71` and confirmed the table above. At the same revision, the README’s non-fork CI command passed 2,446 tests across 58 suites, including invariants. There were zero failures and zero skips.
 
 BlastAPI fork verification passed all 441 tests. The oracle suite passed 19 of 19 at production revision `92b3152`. The other 14 suites passed 422 of 422 at `3253e71`, which incorporates the same production contracts.
 
