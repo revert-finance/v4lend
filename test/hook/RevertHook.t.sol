@@ -4307,6 +4307,18 @@ contract RevertHookTest is BaseTest {
         });
     }
 
+    function testV4LE2999_DepositorRetainsClaimAfterNftTransfer() public {
+        uint256 id = _createActiveAutoLendPosition();
+        address recipient = makeAddr("positionRecipient");
+        IERC721(address(positionManager)).transferFrom(address(this), recipient, id);
+        vm.prank(recipient);
+        vm.expectRevert(abi.encodeWithSignature("Unauthorized()"));
+        hook.autoLendForceExit(id);
+        hook.autoLendForceExit(id);
+        (,,,, uint256 shares,,,) = hook.positionStates(id);
+        assertEq(shares, 0);
+    }
+
     function _createActiveAutoLendPosition() internal returns (uint256 autolendTokenId) {
         hook.setMaxTicksFromOracle(1000);
 

@@ -277,7 +277,8 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
     /// @notice Forces exit from auto-lend position (called by position owner)
     /// @param tokenId The token ID of the position
     function autoLendForceExit(uint256 tokenId) external {
-        address owner = _getOwner(tokenId, true);
+        address owner = _lendDepositors[tokenId];
+        if (owner == address(0)) owner = _getOwner(tokenId, true);
         if (msg.sender != owner) revert Unauthorized();
 
         (PoolKey memory poolKey,) = positionManager.getPoolAndPositionInfo(tokenId);
@@ -355,6 +356,7 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
             }
 
             PositionState storage state = _positionStates[tokenId];
+            _lendDepositors[tokenId] = owner;
             state.autoLendShares = shares;
             _custodiedShares[address(lendVault)] += shares;
             state.autoLendToken = tokenAddress;
@@ -386,6 +388,7 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
     function autoLendWithdraw(PoolKey calldata poolKey, uint256 tokenId, uint256 shares) external {
         PositionState storage state = _positionStates[tokenId];
 
+        if (_getOwner(tokenId, false) != _lendDepositors[tokenId]) return;
         try IERC4626(state.autoLendVault).redeem(shares, address(this), address(this)) returns (uint256 amount) {
             _processLendWithdraw(poolKey, tokenId, state.autoLendToken, amount, state.autoLendAmount);
         } catch (bytes memory reason) {
@@ -514,6 +517,7 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
         uint256 custodied = _custodiedShares[state.autoLendVault];
         uint256 shares = state.autoLendShares;
         _custodiedShares[state.autoLendVault] = custodied > shares ? custodied - shares : 0;
+        delete _lendDepositors[tokenId];
         state.autoLendShares = 0;
         state.autoLendToken = address(0);
         state.autoLendAmount = 0;

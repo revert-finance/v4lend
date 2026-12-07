@@ -226,4 +226,5 @@ abstract contract RevertHookState is RevertHookAccess {
     /// @notice A failed leverage action needs owner attention. Retry once with setPositionConfig
     /// after repairing funds/debt or adjusting the target; failures are never requeued in a swap loop.
     mapping(uint256 tokenId => bool) public autoLeverageNeedsAttention;
+    mapping(uint256 tokenId => address depositor) internal _lendDepositors;
 }
