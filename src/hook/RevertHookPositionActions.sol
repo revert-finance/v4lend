@@ -8,6 +8,7 @@ import {Currency, CurrencyLibrary} from "@uniswap/v4-core/src/types/Currency.sol
 import {PositionInfo} from "@uniswap/v4-periphery/src/libraries/PositionInfoLibrary.sol";
 import {IPermit2} from "@uniswap/v4-periphery/lib/permit2/src/interfaces/IPermit2.sol";
 
+import {NativeAssetLib} from "../shared/NativeAssetLib.sol";
 import {ILiquidityCalculator} from "../shared/math/LiquidityCalculator.sol";
 import {IVault} from "../vault/interfaces/IVault.sol";
 import {IV4Oracle} from "../oracle/interfaces/IV4Oracle.sol";
@@ -290,36 +291,21 @@ contract RevertHookPositionActions is RevertHookActionBase {
         // HARVEST_TOKENS mode: no swap needed, fees are sent directly to owner
 
         // Pay rewards to caller
-        (fees0, fees1) = _payCollectRewards(tokenId, poolKey.currency0, poolKey.currency1, fees0, fees1, caller);
-
+        uint256 reward0 = fees0 * _AUTO_COLLECT_REWARD_BPS / 10000;
+        uint256 reward1 = fees1 * _AUTO_COLLECT_REWARD_BPS / 10000;
         if (collectMode == AutoCollectMode.AUTO_COLLECT) {
+            fees0 -= reward0;
+            fees1 -= reward1;
             _approvePair(poolKey.currency0, poolKey.currency1, fees0, fees1);
-            // forge-lint: disable-next-line(unsafe-typecast)
             _increaseLiquidity(tokenId, poolKey, positionInfo, uint128(fees0), uint128(fees1));
         }
 
+        NativeAssetLib.payWrapped(weth, poolKey.currency0, caller, reward0);
+        NativeAssetLib.payWrapped(weth, poolKey.currency1, caller, reward1);
+        emit SendRewards(tokenId, poolKey.currency0, poolKey.currency1, reward0, reward1, caller);
         // Send remaining tokens to owner
         _sendLeftoverTokens(tokenId, poolKey.currency0, poolKey.currency1, _getOwner(tokenId, true));
     }
 
-    // ==================== Internal Helpers ====================
 
-    /// @notice Pays collect rewards to the caller
-    function _payCollectRewards(
-        uint256 tokenId,
-        Currency currency0,
-        Currency currency1,
-        uint256 amount0,
-        uint256 amount1,
-        address recipient
-    ) internal returns (uint256, uint256) {
-        uint256 reward0 = amount0 * _AUTO_COLLECT_REWARD_BPS / 10000;
-        uint256 reward1 = amount1 * _AUTO_COLLECT_REWARD_BPS / 10000;
-
-        if (reward0 > 0) currency0.transfer(recipient, reward0);
-        if (reward1 > 0) currency1.transfer(recipient, reward1);
-
-        emit SendRewards(tokenId, currency0, currency1, reward0, reward1, recipient);
-        return (amount0 - reward0, amount1 - reward1);
-    }
 }

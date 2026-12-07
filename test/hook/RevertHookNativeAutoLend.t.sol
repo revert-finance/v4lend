@@ -268,7 +268,7 @@ contract RevertHookNativeAutoLendTest is BaseTest {
         );
     }
 
-    function testSwapFees_AutoCollectNativeOutputSendsWeth() public {
+    function testV4LE3410_AutoCollectPaysWethRewards() public {
         feeController.setLpFeeBps(0);
         feeController.setDefaultSwapFeeBps(uint8(RevertHookState.Mode.AUTO_COLLECT), 500);
 
@@ -300,7 +300,10 @@ contract RevertHookNativeAutoLendTest is BaseTest {
 
         uint256[] memory tokenIds = new uint256[](1);
         tokenIds[0] = tokenId;
+        address keeper = makeAddr("keeper");
+        vm.prank(keeper);
         hook.autoCollect(tokenIds);
+        assertGt(weth.balanceOf(keeper), 0);
 
         assertEq(address(feeRecipient).balance, 0);
         assertGt(feeRecipient.wethBalance(), 0);
