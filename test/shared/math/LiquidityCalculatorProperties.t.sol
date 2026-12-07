@@ -104,4 +104,14 @@ contract LiquidityCalculatorPropertiesTest is Test {
         assertEq(input, 0);
         assertEq(output, 0);
     }
+
+    function testV4LE875_EmptySegmentStopsAtTheRange() public {
+        pool.tickSpacing = 1;
+        _pool(Q96, 0, 3000);
+        uint256 beforeGas = gasleft();
+        (uint256 input, uint256 output,,) = calculator.calculateSamePool(pool, -10, 10, 0, 1 ether, 500);
+        assertLt(beforeGas - gasleft(), 260000);
+        assertEq(input, 0);
+        assertEq(output, 0);
+    }
 }
