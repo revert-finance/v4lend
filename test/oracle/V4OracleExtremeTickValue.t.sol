@@ -82,7 +82,7 @@ contract V4OracleExtremeTickValueTest is BaseTest {
     }
 
     function testExtremeTickPositionIsValuableInBothPoolTokens() public view {
-        (,,,, uint256 amount0, uint256 amount1,,) = oracle.getPositionBreakdown(tokenId);
+        (,,,, uint256 amount0, uint256 amount1,,,,) = oracle.getPositionBreakdown(tokenId);
         assertGt(amount0, 0, "position holds currency0");
         assertEq(amount1, 0, "position holds no currency1");
 
@@ -95,14 +95,14 @@ contract V4OracleExtremeTickValueTest is BaseTest {
         assertEq(valueIn0, amount0, "value in currency0 is the currency0 amount");
         assertEq(feeValueIn0, 0);
         assertEq(p0In0, Q96);
-        assertEq(p1In0, FullMath.mulDiv(Q96, Q96, price0X96));
+        assertEq(p1In0, oracle.getPoolSqrtPriceX96(Currency.unwrap(currency1), Currency.unwrap(currency0)));
 
         // quoted in the reference token it is amount0 * price0
         (uint256 valueIn1, uint256 feeValueIn1, uint256 p0In1, uint256 p1In1) =
             oracle.getValue(tokenId, Currency.unwrap(currency1));
-        assertEq(valueIn1, FullMath.mulDiv(price0X96, amount0, Q96), "value in currency1 is amount0 * price0");
+        assertApproxEqRel(valueIn1, FullMath.mulDiv(price0X96, amount0, Q96), 1, "value in currency1 is amount0 * price0");
         assertEq(feeValueIn1, 0);
-        assertEq(p0In1, price0X96);
+        assertEq(p0In1, oracle.getPoolSqrtPriceX96(Currency.unwrap(currency0), Currency.unwrap(currency1)));
         assertEq(p1In1, Q96);
     }
 
@@ -122,7 +122,7 @@ contract V4OracleExtremeTickValueTest is BaseTest {
             address(this),block.timestamp,"");
         (uint256 value,,,uint256 roundedUnitPrice) = oracle.getValue(id,Currency.unwrap(currency0));
         assertGt(value,0);
-        assertEq(roundedUnitPrice,0,"unit price loses precision although the position has value");
+        assertGt(roundedUnitPrice,0,"sqrt price retains sub-Q96 unit values");
         (uint128 removal,,,) = oracle.getLiquidityForValue(id,Currency.unwrap(currency0),value/2);
         assertGt(removal,0);
         assertLt(removal,liquidity);

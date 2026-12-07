@@ -395,6 +395,16 @@ contract HookAuctionControllerTest is BaseTest {
         assertApproxEqAbs(token1.balanceOf(address(auctionController)), 0, 5, "controller fully settled");
     }
 
+    function testV4LE4_NormalFeeBound() public {
+        HookAuctionController.PoolAuctionConfig memory config = _defaultConfig();
+        config.normalLpFee = 10_001;
+        vm.expectRevert(HookAuctionController.InvalidConfig.selector);
+        auctionController.configurePool(auctionPoolKey, config);
+        vm.expectRevert(HookAuctionController.InvalidConfig.selector);
+        auctionController.setNormalLpFee(auctionPoolKey, 10_001);
+        auctionController.setNormalLpFee(auctionPoolKey, 10_000);
+    }
+
     function testConfigureValidations() public {
         HookAuctionController.PoolAuctionConfig memory config = _defaultConfig();
 

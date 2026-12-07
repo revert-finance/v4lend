@@ -22,7 +22,7 @@ import {V4VaultPositionActions} from "./V4VaultPositionActions.sol";
 import {LiquidationEscrow} from "./LiquidationEscrow.sol";
 import {IVault} from "./interfaces/IVault.sol";
 import {IRemintMigrationHook} from "./interfaces/IRemintMigrationHook.sol";
-import {IV4Oracle} from "../oracle/interfaces/IV4Oracle.sol";
+import {IV4Oracle, SqrtPriceQuote} from "../oracle/interfaces/IV4Oracle.sol";
 import {IInterestRateModel} from "./interfaces/IInterestRateModel.sol";
 import {Constants} from "../shared/Constants.sol";
 
@@ -737,7 +737,7 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
 
         uint256 debt = _convertToAssets(loans[newTokenId].debtShares, newDebtExchangeRateX96, Math.Rounding.Ceil);
         _requireLoanIsHealthy(newTokenId, debt);
-        oracle.validateRiskChange(newTokenId, asset, loans[newTokenId].debtShares, riskBefore);
+        oracle.validateRiskChange(newTokenId, asset, loans[newTokenId].debtShares, riskBefore, newTokenId != tokenId);
 
         transformedTokenId = 0;
         assembly ("memory-safe") {
@@ -891,9 +891,9 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
         uint256 collateralValue;
         uint256 feeValue;
         // raw oracle prices in reference-token terms, as returned by getLiquidityForValue
-        uint256 price0X96;
-        uint256 price1X96;
-        uint256 quotePriceX96;
+        uint256 sqrtPrice0X96;
+        uint256 sqrtPrice1X96;
+        uint256 sqrtQuotePriceX96;
     }
 
     /// @notice Liquidates an unhealthy position by repaying debt and receiving collateral
@@ -1336,7 +1336,7 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
         // when the uncollected fees alone cover the liquidation value the oracle sizes no liquidity
         // and the collected fees are split between liquidator and owner by value share
         uint128 liquidity;
-        (liquidity, state.price0X96, state.price1X96, state.quotePriceX96) =
+        (liquidity, state.sqrtPrice0X96, state.sqrtPrice1X96, state.sqrtQuotePriceX96) =
             oracle.getLiquidityForValue(params.tokenId, asset, state.liquidationValue);
         bool feesOnly = liquidity == 0;
 
@@ -1358,8 +1358,8 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
         // one asset unit per raw unit, which would drop that leg from the cap and hand all of it to the
         // liquidator (V4LE-104).
         uint256 base = feesOnly ? state.feeValue : state.liquidationValue;
-        uint256 receivedValue = received0.mulDiv(state.price0X96, state.quotePriceX96)
-            + received1.mulDiv(state.price1X96, state.quotePriceX96);
+        uint256 receivedValue = SqrtPriceQuote.value(received0, state.sqrtPrice0X96, state.sqrtQuotePriceX96, false)
+            + SqrtPriceQuote.value(received1, state.sqrtPrice1X96, state.sqrtQuotePriceX96, false);
         if (receivedValue > base) {
             base = receivedValue;
         }
@@ -1676,11 +1676,11 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
             uint256 fullValue,
             uint256 collateralValue,
             uint256 feeValue,
-            uint256 price0X96,
-            uint256 price1X96
+            uint256 sqrtPrice0X96,
+            uint256 sqrtPrice1X96
         )
     {
-        (fullValue, feeValue, price0X96, price1X96) = oracle.getValue(tokenId, address(asset));
+        (fullValue, feeValue, sqrtPrice0X96, sqrtPrice1X96) = oracle.getValue(tokenId, address(asset));
         uint256 collateralFactorX32 = _calculateTokenCollateralFactorX32(tokenId);
         collateralValue = fullValue.mulDiv(collateralFactorX32, Q32);
         isHealthy = collateralValue >= debt;

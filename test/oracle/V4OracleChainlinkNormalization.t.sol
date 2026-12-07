@@ -62,10 +62,10 @@ contract V4OracleChainlinkNormalizationTest is BaseTest {
     function testV4LE135_OrdinaryRatioIsUnchanged() public {
         _configure(address(token), new MutableChainlinkFeed(2500 * int256(10 ** FEED_DECIMALS), FEED_DECIMALS));
         // 2500 reference per token in raw units: 2500 * 10^6 / 10^18
-        uint256 priceX96 = FullMath.mulDiv(2500 * 10 ** 6, Q96, 10 ** 18);
+        uint256 priceX96 = FullMath.mulDiv(2500 * 10 ** 6, Q96 * Q96, 10 ** 18);
         assertEq(
             oracle.getPoolSqrtPriceX96(address(token), address(referenceToken)),
-            uint160(Math.sqrt(priceX96) * (2 ** 48)),
+            uint160(Math.sqrt(priceX96)),
             "same floor as the checked formula"
         );
     }

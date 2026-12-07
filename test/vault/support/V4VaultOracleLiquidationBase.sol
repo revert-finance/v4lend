@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity ^0.8.30;
 
+import {SqrtPriceQuote} from "src/oracle/interfaces/IV4Oracle.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
@@ -158,7 +159,7 @@ abstract contract V4VaultOracleLiquidationBase is BaseTest {
         pure
         returns (uint256)
     {
-        return FullMath.mulDiv(amount0, price0X96, Q96) + FullMath.mulDiv(amount1, price1X96, Q96);
+        return SqrtPriceQuote.value(amount0, price0X96, Q96, false) + SqrtPriceQuote.value(amount1, price1X96, Q96, false);
     }
 
     /// @dev Borrower position covering the 1.8% right above the oracle price: entirely token0 at the oracle

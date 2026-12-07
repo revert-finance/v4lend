@@ -526,7 +526,7 @@ contract HookLeaseController is HookExecutorRegistry, IHookAuctionController, IU
             revert InvalidConfig();
         }
         if (
-            config.normalLpFee > LPFeeLibrary.MAX_LP_FEE || config.feeDiscountPpm > PPM
+            config.normalLpFee > 10_000 || config.feeDiscountPpm > PPM
                 || config.protocolFeeBps > MAX_PROTOCOL_FEE_BPS || config.protocolFeeRecipient == address(0)
                 // fees credit protocolFeesAccrued[currency][recipient] and are pulled by the recipient
                 // via claimProtocolFees; the controller can never call that as itself, so crediting
@@ -614,7 +614,7 @@ contract HookLeaseController is HookExecutorRegistry, IHookAuctionController, IU
     ///      advantage they are paying for.
     function setNormalLpFee(PoolKey calldata key, uint24 newNormalLpFee) external {
         _checkOwner();
-        if (newNormalLpFee > LPFeeLibrary.MAX_LP_FEE) {
+        if (newNormalLpFee > 10_000) {
             revert InvalidConfig();
         }
         PoolId poolId = key.toId();

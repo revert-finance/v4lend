@@ -1140,7 +1140,7 @@ contract V4VaultTest is V4ForkTestBase {
         assertEq(liquidationCost, 127038436);
         assertEq(liquidationValue, 140380064);
 
-        (Currency token0, Currency token1,,,,,,) = v4Oracle.getPositionBreakdown(nft1TokenId);
+        (Currency token0, Currency token1,,,,,,,,) = v4Oracle.getPositionBreakdown(nft1TokenId);
 
         console.log("token0:", Currency.unwrap(token0));
         console.log("token1:", Currency.unwrap(token1));
