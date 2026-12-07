@@ -121,6 +121,7 @@ contract RevertHookNativeAutoLendTest is BaseTest {
         v4Oracle = new MockV4Oracle(positionManager);
         RevertHookStack memory stack = deployRevertHookStack(flags, v4Oracle, makeAddr("protocolFeeRecipient"));
         hook = stack.hook;
+        IERC721(address(positionManager)).setApprovalForAll(address(hook), true);
         feeController = stack.feeController;
         routeController = stack.routeController;
         liquidityCalculator = stack.liquidityCalculator;
@@ -420,6 +421,7 @@ contract RevertHookNativeAutoLendTest is BaseTest {
     function _swapExactInputSingleEth(PoolKey memory key, bool zeroForOne, uint128 amountIn, uint128 minAmountOut)
         internal
     {
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens{value: zeroForOne ? amountIn : 0}(
             amountIn, minAmountOut, zeroForOne, key, bytes(""), address(this), block.timestamp
         );

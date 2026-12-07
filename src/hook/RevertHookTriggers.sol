@@ -65,16 +65,18 @@ abstract contract RevertHookTriggers is RevertHookState {
     /// @param tickUpper Position's upper tick
     /// @param autoRangeLowerLimit Lower limit config (type(int24).min means disabled)
     /// @param autoRangeUpperLimit Upper limit config (type(int24).max means disabled)
+    /// @param tickSpacing Pool tick spacing
     /// @return rangeLower Lower trigger tick (type(int24).min if disabled)
     /// @return rangeUpper Upper trigger tick (type(int24).max if disabled)
     function _calculateRangeTriggerTicks(
         int24 tickLower,
         int24 tickUpper,
         int24 autoRangeLowerLimit,
-        int24 autoRangeUpperLimit
+        int24 autoRangeUpperLimit,
+        int24 tickSpacing
     ) internal pure returns (int24 rangeLower, int24 rangeUpper) {
         rangeLower = autoRangeLowerLimit != type(int24).min
-            ? _offsetTick(tickLower, -int256(autoRangeLowerLimit))
+            ? _offsetTick(tickLower, -int256(autoRangeLowerLimit) - tickSpacing)
             : type(int24).min;
         rangeUpper = autoRangeUpperLimit != type(int24).max
             ? _offsetTick(tickUpper, int256(autoRangeUpperLimit))
@@ -153,7 +155,7 @@ abstract contract RevertHookTriggers is RevertHookState {
         // vault remint path re-checks the live tick because a manual range change is arbitrary;
         // the hook's own remint is fully determined here, so refuse the configuration up front.
         if (
-            (config.autoRangeLowerLimit != type(int24).min && config.autoRangeLowerDelta >= config.autoRangeLowerLimit)
+            (config.autoRangeLowerLimit != type(int24).min && config.autoRangeLowerDelta > config.autoRangeLowerLimit)
                 || (
                     config.autoRangeUpperLimit != type(int24).max
                         && int256(config.autoRangeUpperDelta) + int256(config.autoRangeUpperLimit) <= 0
@@ -163,7 +165,7 @@ abstract contract RevertHookTriggers is RevertHookState {
         }
         if (PositionModeFlags.hasAutoExit(config.modeFlags) && config.autoExitIsRelative) {
             if (
-                (config.autoExitTickLower != type(int24).min && config.autoExitTickLower <= config.autoRangeLowerDelta)
+                (config.autoExitTickLower != type(int24).min && config.autoExitTickLower < config.autoRangeLowerDelta)
                     || (
                         config.autoExitTickUpper != type(int24).max
                             && int256(config.autoExitTickUpper) + int256(config.autoRangeUpperDelta) <= 0
@@ -174,7 +176,7 @@ abstract contract RevertHookTriggers is RevertHookState {
         }
 
         (int24 rangeLower, int24 rangeUpper) = _calculateRangeTriggerTicks(
-            positionTickLower, positionTickUpper, config.autoRangeLowerLimit, config.autoRangeUpperLimit
+            positionTickLower, positionTickUpper, config.autoRangeLowerLimit, config.autoRangeUpperLimit, tickSpacing
         );
 
         if (
@@ -564,7 +566,7 @@ abstract contract RevertHookTriggers is RevertHookState {
         int24 rangeUpper = type(int24).max;
         if (hasAutoRange) {
             (rangeLower, rangeUpper) =
-                _calculateRangeTriggerTicks(tickLower, tickUpper, autoRangeLowerLimit, autoRangeUpperLimit);
+                _calculateRangeTriggerTicks(tickLower, tickUpper, autoRangeLowerLimit, autoRangeUpperLimit, poolKey.tickSpacing);
         }
 
         // Compute AUTO_LEVERAGE trigger ticks
@@ -597,7 +599,7 @@ abstract contract RevertHookTriggers is RevertHookState {
             int24 exitUpper;
             if (autoExitIsRelative) {
                 exitLower = autoExitTickLower != type(int24).min
-                    ? _offsetTick(tickLower, -int256(autoExitTickLower))
+                    ? _offsetTick(tickLower, -int256(autoExitTickLower) - poolKey.tickSpacing)
                     : type(int24).min;
                 exitUpper = autoExitTickUpper != type(int24).max
                     ? _offsetTick(tickUpper, int256(autoExitTickUpper))

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.26;
 
+import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
 import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
@@ -110,6 +111,7 @@ contract SwapGasProfileTest is BaseTest {
         v4Oracle = new MockV4Oracle(positionManager);
         RevertHookStack memory stack = deployRevertHookStack(flags, v4Oracle, makeAddr("feeRecipient"));
         hook = stack.hook;
+        IERC721(address(positionManager)).setApprovalForAll(address(hook), true);
         auctionController = stack.auctionController;
 
         hooklessKey = PoolKey(currency0, currency1, 3000, 60, IHooks(address(0)));

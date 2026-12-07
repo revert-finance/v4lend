@@ -132,15 +132,19 @@ abstract contract RevertHookActionBase is RevertHookLookupBase {
     // ==================== Position Config Helpers ====================
 
     /// @notice Copies configuration from one position to a new position
-    function _copyPositionConfig(uint256 newTokenId, PositionConfig storage oldConfig) internal {
+    function _copyPositionConfig(uint256 tokenId, uint256 newTokenId) internal {
+        PositionConfig storage oldConfig = _positionConfigs[tokenId];
+        if (!_hasRemintApproval(newTokenId)) {
+            emit AutomationDisarmed(newTokenId);
+            return;
+        }
         _positionConfigs[newTokenId] = oldConfig;
         if (_positionStates[newTokenId].lastActivated == 0) {
             _positionStates[newTokenId].lastActivated = uint32(block.timestamp);
         }
         (PoolKey memory poolKey,) = positionManager.getPoolAndPositionInfo(newTokenId);
         if (PositionModeFlags.hasAutoLeverage(oldConfig.modeFlags)) {
-            int24 currentTick = _getTickLower(_getCurrentTick(poolKey.toId()), poolKey.tickSpacing);
-            _positionStates[newTokenId].autoLeverageBaseTick = currentTick;
+            _positionStates[newTokenId].autoLeverageBaseTick = _positionStates[tokenId].autoLeverageBaseTick;
         }
         _addPositionTriggers(newTokenId, poolKey);
         emit SetPositionConfig(newTokenId, _positionConfigs[newTokenId]);
@@ -162,7 +166,7 @@ abstract contract RevertHookActionBase is RevertHookLookupBase {
         _swapProtectionConfigs[newTokenId] = _swapProtectionConfigs[tokenId];
         (PoolKey memory poolKey,) = positionManager.getPoolAndPositionInfo(newTokenId);
         _migratePendingProtocolFee(poolKey, tokenId, newTokenId);
-        _copyPositionConfig(newTokenId, _positionConfigs[tokenId]);
+        _copyPositionConfig(tokenId, newTokenId);
         // Shared ticks stay linked while ownership moves to the replacement.
         _removePositionTriggers(tokenId, poolKey);
         _disablePosition(tokenId);
