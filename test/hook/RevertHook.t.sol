@@ -216,7 +216,7 @@ contract RevertHookTest is BaseTest {
         );
     }
 
-    function testBasicAutoRange() public {
+    function testV4LE875_AutoRangeRunsWithinActionBudget() public {
         hook.setPositionConfig(
             token3Id,
             RevertHookState.PositionConfig({
@@ -261,6 +261,7 @@ contract RevertHookTest is BaseTest {
             deadline: block.timestamp
         });
 
+        vm.snapshotGasLastCall("SwapGasProfile", "automation_autoRange");
         // Assert swap was successful
         assertEq(int256(swapDelta.amount0()), -int256(amountIn), "Swap should consume amountIn token0");
 
