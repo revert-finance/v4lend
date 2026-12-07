@@ -62,6 +62,7 @@ contract RevertHookPositionActions is RevertHookActionBase {
                 if (!lendInPool) {
                     emit AutoExitIncompatibleVaultAsset(tokenId, owner, lendAsset);
                     emit HookActionFailed(tokenId, Mode.AUTO_EXIT);
+                    _removePositionTriggers(tokenId, poolKey);
                     _disablePosition(tokenId);
                     return;
                 }
@@ -91,17 +92,19 @@ contract RevertHookPositionActions is RevertHookActionBase {
             (amount0, amount1) = _applyBalanceDelta(swapDelta, amount0, amount1);
         }
 
-        _finishAutoExit(tokenId, currency0, currency1, amount0, amount1, beneficiary);
+        _finishAutoExit(tokenId, poolKey, currency0, currency1, amount0, amount1, beneficiary);
     }
 
     function _finishAutoExit(
         uint256 tokenId,
+        PoolKey memory poolKey,
         Currency currency0,
         Currency currency1,
         uint256 amount0,
         uint256 amount1,
         address beneficiary
     ) internal {
+        _removePositionTriggers(tokenId, poolKey);
         _sendLeftoverTokens(tokenId, currency0, currency1, beneficiary);
         _disablePosition(tokenId);
 
@@ -144,7 +147,7 @@ contract RevertHookPositionActions is RevertHookActionBase {
             }
         }
 
-        _finishAutoExit(tokenId, currency0, currency1, amount0, amount1, beneficiary);
+        _finishAutoExit(tokenId, poolKey, currency0, currency1, amount0, amount1, beneficiary);
     }
 
     function _shouldSwapOnAutoExit(uint256 tokenId, bool isUpperTrigger) internal view returns (bool) {

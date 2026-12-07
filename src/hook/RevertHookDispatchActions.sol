@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: BUSL-1.1
+pragma solidity ^0.8.30;
+
+import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
+import {IPositionManager} from "@uniswap/v4-periphery/src/interfaces/IPositionManager.sol";
+import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
+import {PositionInfo} from "@uniswap/v4-periphery/src/libraries/PositionInfoLibrary.sol";
+import {IV4Oracle} from "../oracle/interfaces/IV4Oracle.sol";
+import {IVault} from "../vault/interfaces/IVault.sol";
+import {PositionModeFlags} from "./lib/PositionModeFlags.sol";
+import {RevertHookLookupBase} from "./RevertHookLookupBase.sol";
+import {RevertHookPositionActions} from "./RevertHookPositionActions.sol";
+import {RevertHookAutoLeverageActions} from "./RevertHookAutoLeverageActions.sol";
+import {RevertHookAutoLendActions} from "./RevertHookAutoLendActions.sol";
+
+/// @notice Chooses and runs automation actions against the hook's storage.
+contract RevertHookDispatchActions is RevertHookLookupBase {
+    address private immutable self = address(this);
+    IPositionManager internal immutable positionManager;
+    IPoolManager internal immutable poolManager;
+    RevertHookPositionActions private immutable positionActions;
+    RevertHookAutoLeverageActions private immutable autoLeverageActions;
+    RevertHookAutoLendActions private immutable autoLendActions;
+
+    constructor(
+        IV4Oracle oracle, RevertHookPositionActions positions, RevertHookAutoLeverageActions leverage,
+        RevertHookAutoLendActions lending
+    ) {
+        positionManager = oracle.positionManager();
+        poolManager = oracle.poolManager();
+        positionActions = positions;
+        autoLeverageActions = leverage;
+        autoLendActions = lending;
+    }
+
+    function _positionManagerRef() internal view override returns (IPositionManager) { return positionManager; }
+    function _poolManagerRef() internal view override returns (IPoolManager) { return poolManager; }
+
+    function dispatch(PoolKey calldata key, uint256 id, bool upper, int24 tick, bool immediateLeverage)
+        external returns (DispatchStatus status)
+    {
+        if (address(this) == self) revert Unauthorized();
+        PositionConfig storage config = _positionConfigs[id];
+        Mode mode = immediateLeverage ? Mode.AUTO_LEVERAGE : _selectMode(key, id, upper, tick, config);
+        (address owner, bool exists) = _tryGetOwner(id, false);
+        if (!exists || (mode == Mode.AUTO_LEVERAGE && !_vaults[owner]) || (mode == Mode.AUTO_LEND && _vaults[owner])) {
+            return DispatchStatus.CONSUMED;
+        }
+        address target;
+        bytes memory data;
+        if (mode == Mode.AUTO_EXIT) {
+            target = address(positionActions);
+            data = abi.encodeCall(positionActions.autoExit, (key, id, upper));
+        } else if (mode == Mode.AUTO_RANGE) {
+            target = address(positionActions);
+            data = abi.encodeCall(positionActions.autoRange, (key, id));
+        } else if (mode == Mode.AUTO_LEVERAGE) {
+            target = address(autoLeverageActions);
+            data = abi.encodeCall(autoLeverageActions.autoLeverage, (key, id, upper));
+        } else if (mode == Mode.AUTO_LEND) {
+            target = address(autoLendActions);
+            uint256 shares = _positionStates[id].autoLendShares;
+            data = shares == 0 ? abi.encodeCall(autoLendActions.autoLendDeposit, (key, id, upper))
+                : abi.encodeCall(autoLendActions.autoLendWithdraw, (key, id, shares));
+        } else {
+            return DispatchStatus.CONSUMED;
+        }
+
+        bool success;
+        if (_vaults[owner]) {
+            _setHookTransformToken(id);
+            try IVault(owner).transform(id, address(this), data) {
+                success = true;
+            } catch {}
+            _setHookTransformToken(0);
+        } else {
+            (success,) = target.delegatecall(data);
+        }
+        if (success) return DispatchStatus.EXECUTED;
+        if (mode == Mode.AUTO_LEVERAGE) autoLeverageNeedsAttention[id] = true;
+        emit HookActionFailed(id, mode);
+        return DispatchStatus.CONSUMED;
+    }
+
+    function _selectMode(PoolKey calldata key, uint256 id, bool upper, int24 tick, PositionConfig storage config)
+        private view returns (Mode)
+    {
+        uint8 flags = config.modeFlags;
+        if (PositionModeFlags.hasAutoExit(flags)
+            && tick == _calculateExitTick(id, upper, config.autoExitIsRelative, config.autoExitTickLower, config.autoExitTickUpper)) {
+            return Mode.AUTO_EXIT;
+        }
+        if (PositionModeFlags.hasAutoRange(flags)) {
+            if (!PositionModeFlags.hasAutoLeverage(flags)) return Mode.AUTO_RANGE;
+            (, PositionInfo info) = positionManager.getPoolAndPositionInfo(id);
+            (int24 rl, int24 ru) = _calculateRangeTriggerTicks(info.tickLower(), info.tickUpper(), config.autoRangeLowerLimit, config.autoRangeUpperLimit);
+            (int24 ll, int24 lu) = _calculateLeverageTriggerTicks(_positionStates[id].autoLeverageBaseTick, key.tickSpacing);
+            return (upper ? ru <= lu : rl >= ll) ? Mode.AUTO_RANGE : Mode.AUTO_LEVERAGE;
+        }
+        if (PositionModeFlags.hasAutoLeverage(flags)) return Mode.AUTO_LEVERAGE;
+        if (PositionModeFlags.hasAutoLend(flags)) return Mode.AUTO_LEND;
+        return Mode.AUTO_COLLECT; // No actionable trigger mode.
+    }
+
+    function _calculateExitTick(
+        uint256 tokenId,
+        bool isUpperTrigger,
+        bool autoExitIsRelative,
+        int24 autoExitTickLower,
+        int24 autoExitTickUpper
+    ) internal view returns (int24 exitTick) {
+        if (autoExitIsRelative) {
+            (, PositionInfo posInfo) = positionManager.getPoolAndPositionInfo(tokenId);
+            // same saturating arithmetic as _computeTriggerTicksCore, so the fired node and the exit
+            // tick recomputed here always agree (V4LE-130)
+            if (isUpperTrigger) {
+                exitTick = autoExitTickUpper != type(int24).max
+                    ? _offsetTick(posInfo.tickUpper(), int256(autoExitTickUpper))
+                    : type(int24).max;
+            } else {
+                exitTick = autoExitTickLower != type(int24).min
+                    ? _offsetTick(posInfo.tickLower(), -int256(autoExitTickLower))
+                    : type(int24).min;
+            }
+        } else {
+            exitTick = isUpperTrigger ? autoExitTickUpper : autoExitTickLower;
+        }
+    }
+
+}

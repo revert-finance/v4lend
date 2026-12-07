@@ -172,17 +172,7 @@ abstract contract RevertHookCallbacks is RevertHookExecution {
             }
             bool directionReversed;
             for (uint256 i; i < length;) {
-                PositionConfig storage config = _positionConfigs[tokenIdsAtTick[i]];
-                _dispatchAutomationAction(
-                    key,
-                    tokenIdsAtTick[i],
-                    config.modeFlags,
-                    increasing,
-                    tick,
-                    config.autoExitIsRelative,
-                    config.autoExitTickLower,
-                    config.autoExitTickUpper
-                );
+                _dispatchAutomationAction(key, tokenIdsAtTick[i], increasing, tick, false);
                 unchecked {
                     ++executedActions;
                     ++i;

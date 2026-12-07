@@ -3153,7 +3153,7 @@ contract RevertHookTest is BaseTest {
         _verifyNoLeftoverBalances("asymmetric auto-exit routing");
     }
 
-    function testAutoExit_NotApproved() public {
+    function testV4LE307_FailedExitPreservesOppositeNode() public {
         // Set up autoExit config for token2Id
         hook.setPositionConfig(
             token2Id,
@@ -3174,6 +3174,7 @@ contract RevertHookTest is BaseTest {
             })
         );
 
+        (, uint32 upperArmed) = _getTriggerListSizes();
         // DO NOT approve the position to the hook - this is the key difference
         // IERC721(address(positionManager)).approve(address(hook), token2Id); // COMMENTED OUT
 
@@ -3209,6 +3210,8 @@ contract RevertHookTest is BaseTest {
         );
         assertEq(token2LiquidityAfter, token2LiquidityBefore, "Liquidity should remain unchanged since autoExit failed");
 
+        (, uint32 upperAfter) = _getTriggerListSizes();
+        assertEq(upperAfter, upperArmed, "opposite stop remains armed");
         // Verify hook contract has no leftover token balances (since autoExit didn't execute)
         assertEq(currency0.balanceOf(address(hook)), 0, "Hook should have 0 balance of currency0");
         assertEq(currency1.balanceOf(address(hook)), 0, "Hook should have 0 balance of currency1");

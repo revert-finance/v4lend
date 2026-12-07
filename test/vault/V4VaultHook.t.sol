@@ -26,6 +26,7 @@ import {RevertHookPositionActions} from "src/hook/RevertHookPositionActions.sol"
 import {RevertHookAutoLeverageActions} from "src/hook/RevertHookAutoLeverageActions.sol";
 import {RevertHookAutoLendActions} from "src/hook/RevertHookAutoLendActions.sol";
 import {RevertHookMigrationActions} from "src/hook/RevertHookMigrationActions.sol";
+import {RevertHookDispatchActions} from "src/hook/RevertHookDispatchActions.sol";
 import {RevertHookSwapActions} from "src/hook/RevertHookSwapActions.sol";
 import {HookFeeController} from "src/hook/HookFeeController.sol";
 import {HookRouteController} from "src/hook/HookRouteController.sol";
@@ -127,6 +128,7 @@ contract V4VaultHookTest is V4ForkTestBase {
         RevertHookMigrationActions migrationActions =
             new RevertHookMigrationActions(permit2, v4Oracle, liquidityCalculator, routeController, swapActions);
 
+        RevertHookDispatchActions dispatchActions = new RevertHookDispatchActions(v4Oracle, positionActions, autoLeverageActions, autoLendActions);
         bytes memory constructorArgs = abi.encode(
             address(this),
             v4Oracle,
@@ -135,7 +137,8 @@ contract V4VaultHookTest is V4ForkTestBase {
             positionActions,
             autoLeverageActions,
             autoLendActions,
-            migrationActions
+            migrationActions,
+            dispatchActions
         );
         deployCodeTo("RevertHook.sol:RevertHook", constructorArgs, hookFlags);
         revertHook = RevertHook(payable(hookFlags));

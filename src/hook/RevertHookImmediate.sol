@@ -19,18 +19,13 @@ abstract contract RevertHookImmediate is RevertHookViews {
     using PoolIdLibrary for PoolKey;
     using TickLinkedList for TickLinkedList.List;
 
-    function _dispatchAutomationAction(
-        PoolKey memory poolKey,
-        uint256 tokenId,
-        uint8 modeFlags,
-        bool isUpperTrigger,
-        int24 tick,
-        bool autoExitIsRelative,
-        int24 autoExitTickLower,
-        int24 autoExitTickUpper
-    ) internal virtual;
-
-    function _handleAutoLeverage(PoolKey memory poolKey, uint256 tokenId, bool isUpperTrigger) internal virtual;
+    function _dispatchAutomationAction(PoolKey memory key, uint256 id, bool upper, int24 tick, bool immediateLeverage)
+        internal returns (DispatchStatus)
+    {
+        bytes memory result = _delegatecallPassthrough(address(dispatchActions),
+            abi.encodeCall(dispatchActions.dispatch, (key, id, upper, tick, immediateLeverage)));
+        return abi.decode(result, (DispatchStatus));
+    }
 
     function _checkAndExecuteImmediate(uint256 tokenId, PoolKey memory poolKey, PositionConfig memory config) internal {
         if (!PositionModeFlags.hasTriggers(config.modeFlags)) {
@@ -116,24 +111,14 @@ abstract contract RevertHookImmediate is RevertHookViews {
 
     function _executeImmediateActionUnlocked(uint256 tokenId, bool isUpperTrigger, int24 tick) internal {
         (PoolKey memory poolKey,) = positionManager.getPoolAndPositionInfo(tokenId);
-        PositionConfig storage config = _positionConfigs[tokenId];
         PoolId poolId = poolKey.toId();
         _consumeImmediateTrigger(tokenId, poolId, isUpperTrigger, tick);
-        _dispatchAutomationAction(
-            poolKey,
-            tokenId,
-            config.modeFlags,
-            isUpperTrigger,
-            tick,
-            config.autoExitIsRelative,
-            config.autoExitTickLower,
-            config.autoExitTickUpper
-        );
+        _dispatchAutomationAction(poolKey, tokenId, isUpperTrigger, tick, false);
     }
 
     function _executeImmediateAutoLeverageUnlocked(uint256 tokenId, bool isUpperTrigger) internal {
         (PoolKey memory poolKey,) = positionManager.getPoolAndPositionInfo(tokenId);
-        _handleAutoLeverage(poolKey, tokenId, isUpperTrigger);
+        _dispatchAutomationAction(poolKey, tokenId, isUpperTrigger, 0, true);
     }
 
     function _consumeImmediateTrigger(uint256 tokenId, PoolId poolId, bool isUpperTrigger, int24 tick) internal {

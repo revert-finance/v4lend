@@ -15,6 +15,8 @@ import {RevertHookAccess} from "./RevertHookAccess.sol";
 abstract contract RevertHookState is RevertHookAccess {
     // ==================== Enums ====================
 
+    enum DispatchStatus { EXECUTED, CONSUMED, DEFERRED }
+
     enum Mode {
         AUTO_COLLECT,
         AUTO_RANGE,
