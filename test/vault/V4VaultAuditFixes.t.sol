@@ -7,6 +7,18 @@ import {V4VaultLocalBase} from "test/vault/support/V4VaultLocalBase.sol";
 /// @notice Regression tests for the external-audit V4Vault findings that need no oracle price model
 ///         (the mock oracle's position value is set directly).
 contract V4VaultAuditFixesTest is V4VaultLocalBase {
+    function testV4LE94_RateModelUsesAccountedCash() public {
+        _deposit(lender, 1000e18);
+        oracle.setMockPositionValue(1000e18);
+        uint256 id = _createLoan(10e18);
+        _borrow(id, 400e18);
+        asset.mint(address(vault), 100e18);
+        vm.warp(block.timestamp + 1 days);
+        vm.expectCall(address(vault.interestRateModel()), abi.encodeWithSignature(
+            "getRatesPerSecondX64(uint256,uint256)", 600e18, 400e18));
+        vault.vaultInfo();
+    }
+
     // ==================== V4LE-18: no self-liquidation ====================
 
     /// @dev Reserve-backed band: debt <= fullValue < debt * 1.10, so the liquidator pays fullValue - 10% of

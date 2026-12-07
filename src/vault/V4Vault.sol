@@ -1562,9 +1562,9 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
         uint256 timeElapsed = (block.timestamp - lastRateUpdate);
 
         if (timeElapsed > 0 && lastRateUpdate != 0) {
-            (uint256 balance,) = _getBalanceAndReserves(oldDebtExchangeRateX96, oldLendExchangeRateX96);
+            uint256 lent = _convertToAssets(totalSupply(), oldLendExchangeRateX96, Math.Rounding.Floor);
             uint256 debt = _convertToAssets(debtSharesTotal, oldDebtExchangeRateX96, Math.Rounding.Ceil);
-            (uint256 borrowRateX64, uint256 supplyRateX64) = interestRateModel.getRatesPerSecondX64(balance, debt);
+            (uint256 borrowRateX64, uint256 supplyRateX64) = interestRateModel.getRatesPerSecondX64(lent > debt ? lent - debt : 0, debt);
             supplyRateX64 = supplyRateX64.mulDiv(Q32 - reserveFactorX32, Q32);
 
             newDebtExchangeRateX96 = oldDebtExchangeRateX96 + oldDebtExchangeRateX96 * timeElapsed * borrowRateX64 / Q64;
