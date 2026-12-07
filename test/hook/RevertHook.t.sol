@@ -1275,6 +1275,14 @@ contract RevertHookTest is BaseTest {
         hook.setPositionConfig(token3Id, config);
     }
 
+    function testV4LE2201_RefusesAutomationOnForeignPool() public {
+        (uint256 foreignId,) = positionManager.mint(nonHookedPoolKey, tickLower2, tickUpper2, 1e12,
+            type(uint256).max, type(uint256).max, address(this), block.timestamp, Constants.ZERO_BYTES);
+        RevertHookState.PositionConfig memory config = _relativeExitConfig();
+        vm.expectRevert(abi.encodeWithSignature("InvalidConfig()"));
+        hook.setPositionConfig(foreignId, config);
+    }
+
     function testBasicAutoCollect() public {
         uint128 token2Liquidity = _setupAutoCollectTest(RevertHookState.AutoCollectMode.AUTO_COLLECT);
         BalanceSnapshot memory before = _recordBalancesBeforeAutoCollect();
