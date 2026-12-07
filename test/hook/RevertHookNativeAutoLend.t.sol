@@ -174,6 +174,11 @@ contract RevertHookNativeAutoLendTest is BaseTest {
         assertEq(address(hook.autoLendVaults(address(0))), address(wethVault), "native auto-lend vault should use WETH");
     }
 
+    function testV4LE194_NativeReinvestmentAccountsForPositionManagerRefund() public {
+        vm.deal(address(positionManager), address(positionManager).balance + 1 ether);
+        testAutoLend_DepositAndWithdrawNativePosition();
+    }
+
     function testAutoLend_DepositAndWithdrawNativePosition() public {
         uint256 wethVaultAssetsBefore = wethVault.totalAssets();
 

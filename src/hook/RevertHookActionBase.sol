@@ -334,6 +334,7 @@ abstract contract RevertHookActionBase is RevertHookLookupBase {
         uint256 balance1Before = _sweepableBalance(poolKey.currency1);
         uint256 nativeValue = NativeAssetLib.nativeValue(poolKey.currency0, poolKey.currency1, amount0Max, amount1Max);
 
+        if (nativeValue != 0) balance0Before += address(positionManager).balance;
         bytes memory actions = abi.encodePacked(uint8(Actions.INCREASE_LIQUIDITY), uint8(Actions.SETTLE_PAIR));
         if (_modifyLiquiditiesWithPair(
                 actions,
@@ -369,6 +370,7 @@ abstract contract RevertHookActionBase is RevertHookLookupBase {
         }
 
         uint256 nativeValue = NativeAssetLib.nativeValue(poolKey.currency0, poolKey.currency1, amount0Max, amount1Max);
+        if (nativeValue != 0) amount0Used += address(positionManager).balance;
         bytes memory actions = abi.encodePacked(uint8(Actions.MINT_POSITION), uint8(Actions.SETTLE_PAIR));
         if (_modifyLiquiditiesWithPair(
                 actions,
