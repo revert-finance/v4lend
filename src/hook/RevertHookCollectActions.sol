@@ -68,7 +68,7 @@ contract RevertHookCollectActions is RevertHookActionBase {
         AutoCollectMode collectMode = config.autoCollectMode;
 
         // Skip if collect is disabled or position is not active
-        if (collectMode == AutoCollectMode.NONE || !PositionModeFlags.hasAutoCollect(config.modeFlags)) {
+        if (collectMode == AutoCollectMode.NONE || !PositionModeFlags.hasAutoCollect(config.modeFlags) || !_isActivated(tokenId)) {
             return;
         }
 

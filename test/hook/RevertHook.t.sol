@@ -1299,6 +1299,17 @@ contract RevertHookTest is BaseTest {
         assertEq(positionManager.getPositionLiquidity(token2Id), beforeLiquidity);
     }
 
+    function testV4LE740_InactiveCollectRemainsInactive() public {
+        _setupAutoCollectTest(RevertHookState.AutoCollectMode.AUTO_COLLECT);
+        positionManager.decreaseLiquidity(token2Id, positionManager.getPositionLiquidity(token2Id), 0, 0,
+            address(this), block.timestamp, Constants.ZERO_BYTES);
+        uint256[] memory ids = new uint256[](1);
+        ids[0] = token2Id;
+        hook.autoCollect(ids);
+        (,, uint32 activated,,,,,) = hook.positionStates(token2Id);
+        assertEq(activated, 0);
+    }
+
     function testBasicAutoCollect() public {
         uint128 token2Liquidity = _setupAutoCollectTest(RevertHookState.AutoCollectMode.AUTO_COLLECT);
         BalanceSnapshot memory before = _recordBalancesBeforeAutoCollect();
