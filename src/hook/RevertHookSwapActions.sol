@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity ^0.8.30;
 
+import {CustomRevert} from "@uniswap/v4-core/src/libraries/CustomRevert.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
@@ -63,10 +64,28 @@ contract RevertHookSwapActions is RevertHookState {
         try positionManager.modifyLiquiditiesWithoutUnlock{value: nativeValue}(actionsWithSweep, params) {
             return true;
         } catch (bytes memory reason) {
+            if (_isTakeTransferFailure(reason)) revert AutomationDeferred();
             emit HookModifyLiquiditiesFailed(actionsWithSweep, params, reason);
             return false;
         }
     }
+    /// @dev CurrencyLibrary wraps a failed take as WrappedError(address,bytes4,bytes,bytes).
+    /// Validate the final bytes argument before reading its four-byte transfer context.
+    function _isTakeTransferFailure(bytes memory reason) private pure returns (bool) {
+        if (reason.length < 228 || bytes4(reason) != CustomRevert.WrappedError.selector) return false;
+        uint256 offset;
+        uint256 length;
+        bytes4 context;
+        assembly ("memory-safe") { offset := mload(add(reason, 132)) }
+        if (offset != reason.length - 68) return false;
+        assembly ("memory-safe") {
+            length := mload(add(add(reason, 36), offset))
+            context := mload(add(add(reason, 68), offset))
+        }
+        return length == 4 && (context == CurrencyLibrary.ERC20TransferFailed.selector
+            || context == CurrencyLibrary.NativeTransferFailed.selector);
+    }
+
     /// @notice Plans an exact-input swap through a configured external route for a liquidity action
     /// @dev Plain view (staticcalled by the action sidecars, which have no bytecode room for it):
     ///      hands the planner the route pool (price, liquidity and fee are read there and its
