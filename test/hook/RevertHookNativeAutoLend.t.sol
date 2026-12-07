@@ -9,6 +9,7 @@ import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 
 import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
+import {TransientStateLibrary} from "@uniswap/v4-core/src/libraries/TransientStateLibrary.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {Currency, CurrencyLibrary} from "@uniswap/v4-core/src/types/Currency.sol";
@@ -174,7 +175,7 @@ contract RevertHookNativeAutoLendTest is BaseTest {
         assertEq(address(hook.autoLendVaults(address(0))), address(wethVault), "native auto-lend vault should use WETH");
     }
 
-    function testAutoLend_DepositAndWithdrawNativePosition() public {
+    function testV4LE2808_NativePayoutLeavesManagerSettled() public {
         uint256 wethVaultAssetsBefore = wethVault.totalAssets();
 
         _swapExactInputSingleEth(poolKey, true, 2e18, 0);
@@ -188,6 +189,7 @@ contract RevertHookNativeAutoLendTest is BaseTest {
         assertEq(address(hook).balance, 0, "hook should not retain ETH after wrapping");
         assertEq(weth.balanceOf(address(hook)), 0, "hook should not retain WETH after deposit");
 
+        assertEq(TransientStateLibrary.getNonzeroDeltaCount(poolManager), 0);
         _pushTickToOrAbove(positionTickLower - 120);
 
         uint256 currentTokenId = positionManager.nextTokenId() - 1;

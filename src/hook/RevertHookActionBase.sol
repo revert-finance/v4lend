@@ -473,8 +473,8 @@ abstract contract RevertHookActionBase is RevertHookLookupBase {
     ///      accounting model assumes successful executions leave no residual balances behind.
     function _sendLeftoverTokens(uint256 tokenId, Currency currency0, Currency currency1, address recipient) internal {
         uint256 amount0 = _sweepableBalance(currency0);
-        uint256 amount1 = _sweepableBalance(currency1);
         NativeAssetLib.payWrapped(weth, currency0, recipient, amount0);
+        uint256 amount1 = _sweepableBalance(currency1);
         NativeAssetLib.payWrapped(weth, currency1, recipient, amount1);
         emit SendLeftoverTokens(tokenId, currency0, currency1, amount0, amount1, recipient);
     }
