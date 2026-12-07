@@ -56,6 +56,16 @@ contract AutoExit is Automator {
 
     mapping(uint256 => PositionConfig) public positionConfigs;
 
+    function _migrateConfig(uint256 oldTokenId, uint256 newTokenId) internal override {
+        positionConfigs[newTokenId] = positionConfigs[oldTokenId];
+        delete positionConfigs[oldTokenId];
+    }
+
+
+    function isActive(uint256 tokenId) external view returns (bool) {
+        return positionConfigs[tokenId].isActive;
+    }
+
     struct ExecuteParams {
         uint256 tokenId;
         // exit-direction swap: sells the triggered side into the other token

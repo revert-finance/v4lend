@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity ^0.8.0;
 
+import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import {IERC721Receiver} from "@openzeppelin/contracts/token/ERC721/IERC721Receiver.sol";
 import {SafeERC20, IERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
@@ -11,6 +12,7 @@ import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {IPositionManager} from "@uniswap/v4-periphery/src/interfaces/IPositionManager.sol";
 import {IPermit2} from "@uniswap/v4-periphery/lib/permit2/src/interfaces/IPermit2.sol";
 
+import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {Swapper} from "../shared/swap/Swapper.sol";
 import {NativeAssetLib} from "../shared/NativeAssetLib.sol";
 import {IVault} from "../vault/interfaces/IVault.sol";
@@ -56,6 +58,25 @@ abstract contract Automator is Transformer, Swapper, IERC721Receiver, Reentrancy
         setOperator(_operator, true);
         setProtocolFeeRecipient(protocolFeeRecipient_);
     }
+
+    function supportsVaultRemint() external pure virtual returns (bool) {
+        return true;
+    }
+
+    function migrateVaultPosition(uint256 oldTokenId, uint256 newTokenId) external {
+        if (!vaults[msg.sender] || IVault(msg.sender).transformOriginTokenId() != oldTokenId
+            || IVault(msg.sender).transformedTokenId() != newTokenId || oldTokenId == newTokenId) revert Unauthorized();
+        IERC721 nft = IERC721(address(positionManager));
+        if (nft.ownerOf(oldTokenId) != msg.sender || nft.ownerOf(newTokenId) != msg.sender
+            || IVault(msg.sender).ownerOf(oldTokenId) != IVault(msg.sender).ownerOf(newTokenId)) revert Unauthorized();
+        (PoolKey memory oldPool,) = positionManager.getPoolAndPositionInfo(oldTokenId);
+        (PoolKey memory newPool,) = positionManager.getPoolAndPositionInfo(newTokenId);
+        // Tick thresholds and token-sided preferences refer to the original pool.
+        if (keccak256(abi.encode(oldPool)) != keccak256(abi.encode(newPool))) revert InvalidConfig();
+        _migrateConfig(oldTokenId, newTokenId);
+    }
+
+    function _migrateConfig(uint256, uint256) internal virtual {}
 
     /// @notice Owner controlled function to activate/deactivate operator address
     /// @param _operator operator address

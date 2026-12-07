@@ -44,6 +44,12 @@ contract AutoLeverage is Automator {
 
     mapping(uint256 => PositionConfig) public positionConfigs;
 
+    function _migrateConfig(uint256 oldTokenId, uint256 newTokenId) internal override {
+        positionConfigs[newTokenId] = positionConfigs[oldTokenId];
+        delete positionConfigs[oldTokenId];
+    }
+
+
     /// @dev Internal struct to avoid stack-too-deep for fee reuse accounting
     struct ExecuteState {
         uint256 netFee0;

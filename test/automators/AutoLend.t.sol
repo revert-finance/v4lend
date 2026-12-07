@@ -11,6 +11,7 @@ import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {PositionInfo} from "@uniswap/v4-periphery/src/libraries/PositionInfoLibrary.sol";
 import {Actions} from "@uniswap/v4-periphery/src/libraries/Actions.sol";
 
+import {AutoExit} from "../../src/automators/AutoExit.sol";
 import {AutoLend} from "../../src/automators/AutoLend.sol";
 import {Constants} from "src/shared/Constants.sol";
 import {MockERC4626Vault} from "../utils/MockERC4626Vault.sol";
@@ -20,14 +21,16 @@ import {ProtocolFeeRecipientProbe} from "./utils/ProtocolFeeRecipientProbe.sol";
 
 contract AutoLendTest is AutomatorTestBase {
     AutoLend public autoLend;
+    AutoExit public autoExit;
     MockERC4626Vault public usdcLendVault;
     MockERC4626Vault public wethLendVault;
 
     function setUp() public override {
         super.setUp();
 
+        autoExit = new AutoExit(positionManager, address(swapRouter), EX0x, permit2, v4Oracle, operator, protocolFeeRecipient);
         autoLend =
-            new AutoLend(positionManager, address(swapRouter), EX0x, permit2, v4Oracle, operator, protocolFeeRecipient);
+            new AutoLend(positionManager, address(swapRouter), EX0x, permit2, v4Oracle, operator, protocolFeeRecipient, autoExit);
 
         usdcLendVault = new MockERC4626Vault(usdc, "Lend USDC", "lUSDC");
         wethLendVault = new MockERC4626Vault(IERC20(address(weth)), "Lend WETH", "lWETH");
@@ -1053,7 +1056,7 @@ contract AutoLendTest is AutomatorTestBase {
     function test_ForceExitDoesNotSweepOtherPositionsCustodiedShares() public {
         // Fresh instance so registration order can be controlled: meta vault (asset lUSDC) first.
         AutoLend lend2 =
-            new AutoLend(positionManager, address(swapRouter), EX0x, permit2, v4Oracle, operator, protocolFeeRecipient);
+            new AutoLend(positionManager, address(swapRouter), EX0x, permit2, v4Oracle, operator, protocolFeeRecipient, autoExit);
         lend2.setVault(address(vault));
         MockERC4626Vault metaVault = new MockERC4626Vault(IERC20(address(usdcLendVault)), "Meta lUSDC", "mlUSDC");
         lend2.setAutoLendVault(address(usdcLendVault), IERC4626(address(metaVault)));
@@ -1235,4 +1238,18 @@ contract AutoLendTest is AutomatorTestBase {
         (, uint256 sharesAfter,,,) = autoLend.lendStates(tokenId);
         assertEq(sharesAfter, 0, "lend state cleared");
     }
+    function testV4LE842_ArmedDirectExitBlocksLending() public {
+        uint256 tokenId = _createNarrowPosition(_createPool());
+        _configureAndApprove(tokenId, _defaultConfig(0));
+        AutoExit.PositionConfig memory config;
+        config.isActive = true;
+        config.token1TriggerTick = 1;
+        vm.prank(WHALE_ACCOUNT);
+        autoExit.configToken(tokenId, config);
+        AutoLend.DepositParams memory params = _depositParams(tokenId);
+        vm.expectRevert(AutoLend.ActiveAutoExit.selector);
+        vm.prank(operator);
+        autoLend.deposit(params);
+    }
+
 }

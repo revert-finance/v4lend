@@ -48,6 +48,12 @@ contract AutoCollect is Automator {
 
     mapping(uint256 => PositionConfig) public positionConfigs;
 
+    function _migrateConfig(uint256 oldTokenId, uint256 newTokenId) internal override {
+        positionConfigs[newTokenId] = positionConfigs[oldTokenId];
+        delete positionConfigs[oldTokenId];
+    }
+
+
     enum CollectMode {
         AUTO_COLLECT,
         HARVEST_TOKENS,

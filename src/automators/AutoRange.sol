@@ -48,6 +48,12 @@ contract AutoRange is Automator {
 
     mapping(uint256 => PositionConfig) public positionConfigs;
 
+    function _migrateConfig(uint256 oldTokenId, uint256 newTokenId) internal override {
+        positionConfigs[newTokenId] = positionConfigs[oldTokenId];
+        delete positionConfigs[oldTokenId];
+    }
+
+
     struct ExecuteParams {
         uint256 tokenId;
         bool swap0To1;
@@ -243,8 +249,7 @@ contract AutoRange is Automator {
             IERC721(address(positionManager)).transferFrom(address(this), owner, newTokenId);
         }
 
-        positionConfigs[newTokenId] = positionConfigs[oldTokenId];
-        delete positionConfigs[oldTokenId];
+        _migrateConfig(oldTokenId, newTokenId);
 
         _sendProtocolFees(token0, token1, protocolFee0, protocolFee1);
         _sendRemainingBalances(owner, token0, token1);

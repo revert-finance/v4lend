@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity ^0.8.0;
 
+import {AutoExit} from "./AutoExit.sol";
 import {SafeERC20, IERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
@@ -53,7 +54,11 @@ contract AutoLend is Automator {
         uint64 maxRewardX64;
     }
 
+    AutoExit public immutable autoExit;
+    error ActiveAutoExit();
     error PartialRemintClaim();
+
+    function supportsVaultRemint() external pure override returns (bool) { return false; }
 
     struct LendState {
         address lentToken;
@@ -106,7 +111,7 @@ contract AutoLend is Automator {
         IPermit2 _permit2,
         IV4Oracle _v4Oracle,
         address _operator,
-        address protocolFeeRecipient_
+        address protocolFeeRecipient_, AutoExit autoExit_
     )
         Automator(
             _positionManager,
@@ -117,7 +122,10 @@ contract AutoLend is Automator {
             _operator,
             protocolFeeRecipient_
         )
-    {}
+    {
+        if (address(autoExit_).code.length == 0 || autoExit_.positionManager() != _positionManager) revert InvalidConfig();
+        autoExit = autoExit_;
+    }
 
     /// @notice Owner configures which ERC4626 vault to use per token
     function setAutoLendVault(address token, IERC4626 vault) external onlyOwner {
@@ -157,6 +165,7 @@ contract AutoLend is Automator {
         }
 
         address posOwner = _requireNonVaultPosition(params.tokenId);
+        if (autoExit.isActive(params.tokenId)) revert ActiveAutoExit();
 
         (PoolKey memory poolKey, PositionInfo positionInfo) = positionManager.getPoolAndPositionInfo(params.tokenId);
         _requireNoShareTokenPool(poolKey);
