@@ -103,8 +103,8 @@ contract V4OracleFeeObligationTest is BaseTest {
         // target below the value, yet the charge means more than the fees is needed: the old code
         // divided by the zero principal value here. The whole payout cannot fund this charge, which is
         // reported as such (Codex, PR #45) instead of a removal whose unlock v4 would reject.
-        vm.expectRevert(abi.encodeWithSignature("HookChargeUnfundable()"));
-        oracle.getLiquidityForValue(tokenId, quote, 500_000);
+        (uint128 all,,,) = oracle.getLiquidityForValue(tokenId, quote, 500_000);
+        assertEq(all, liquidity);
 
         // a fundable charge in the sub-Q96 currency: the fees cover the target and the charge needs half
         // the principal, so the sizing is the charge-funding floor (half the liquidity), with no division
@@ -156,7 +156,7 @@ contract V4OracleFeeObligationTest is BaseTest {
     ///      derived price) while the live pool sits above the range inside the tolerance (no token0 paid
     ///      out at all): no removal can fund the charge, and the sizing says so instead of reporting a
     ///      removal whose unlock v4 would reject.
-    function testCodex_ChargeNoLivePayoutCanFundIsReported() public {
+    function testV4LE2985_UnfundableLiveChargeSizesFullLiquidity() public {
         (PoolKey memory key,) = _initializeHookedPool(0);
         uint128 liquidity = 1e18;
         uint256 tokenId = _mint(key, 0, 60, liquidity);
@@ -170,8 +170,8 @@ contract V4OracleFeeObligationTest is BaseTest {
         hook.setObligation(1e15, 0);
         // still valued (the charge consumes derived principal), but not sizable
         oracle.getValue(tokenId, Currency.unwrap(currency1));
-        vm.expectRevert(abi.encodeWithSignature("HookChargeUnfundable()"));
-        oracle.getLiquidityForValue(tokenId, Currency.unwrap(currency1), 1);
+        (uint128 sized,,,) = oracle.getLiquidityForValue(tokenId, Currency.unwrap(currency1), 1);
+        assertEq(sized, liquidity);
     }
 
     /// @dev With the live pool inside the range the token0 payout per liquidity is smaller than at the

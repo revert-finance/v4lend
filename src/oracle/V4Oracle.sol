@@ -206,7 +206,6 @@ contract V4Oracle is IV4Oracle, Ownable2Step, Constants {
     error InvalidFeeQuoter();
     /// @notice The hook's obligation in one currency exceeds what the whole position pays out in that currency
     ///         at the live pool price, so no removal can settle it in the fee-first unlock.
-    error HookChargeUnfundable();
     /// @notice Nonzero hooks must have an explicit trusted fee quoter. This oracle's address is
     /// the explicit no-fee sentinel, only for hooks reviewed as not charging position fees.
     mapping(address hook => address quoter) public hookFeeQuoters;
@@ -295,12 +294,10 @@ contract V4Oracle is IV4Oracle, Ownable2Step, Constants {
         price1X96 = state.price1X96;
         uint256 c0 = owed0 > f0 ? owed0-f0 : 0;
         uint256 c1 = owed1 > f1 ? owed1-f1 : 0;
-        // A charge is paid from the principal the removal releases, which v4 pays at the live price, not
-        // from the derived composition that is valued: the funding floors below are sized on the live
-        // payout, and a charge the whole position's live payout cannot cover is reported instead of a
-        // removal whose unlock v4 would reject (Codex, PR #45).
+        // A legacy fee collector can defer an obligation beyond the live principal.
+        // Realize the full position in that case; fundable partial removals retain the floors below.
         (uint256 live0, uint256 live1) = _liveAmounts(state);
-        if (live0 < c0 || live1 < c1) revert HookChargeUnfundable();
+        if (live0 < c0 || live1 < c1) return (state.liquidity, price0X96, price1X96, quotePrice);
         (uint256 value,uint256 netFeeValue) = _netValues(state,a0,a1,f0,f1,owed0,owed1,quotePrice);
         if (target >= value) return (state.liquidity, price0X96, price1X96, quotePrice);
         uint256 charge = Math.mulDiv(c0,state.price0X96,quotePrice,Math.Rounding.Ceil)
