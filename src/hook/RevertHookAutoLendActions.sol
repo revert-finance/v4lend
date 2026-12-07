@@ -83,7 +83,7 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
     }
 
     function _validateModeFlags(uint8 modeFlags, uint256 tokenId, PoolKey memory poolKey) internal view {
-        if (PositionModeFlags.hasAutoLend(modeFlags) && PositionModeFlags.hasAutoLeverage(modeFlags)) {
+        if (PositionModeFlags.hasAutoLend(modeFlags) && (PositionModeFlags.hasAutoLeverage(modeFlags) || PositionModeFlags.hasAutoRange(modeFlags))) {
             revert InvalidConfig();
         }
         if (PositionModeFlags.hasAutoLend(modeFlags) && PositionModeFlags.hasAutoExit(modeFlags)) {
