@@ -190,7 +190,7 @@ contract SwapGasProfileTest is BaseTest {
         auctionController.setExecutorAdmission(address(winnerSwapper), true);
         auctionController.bidNext(auctionKey, address(winnerSwapper), 1, 1e18);
 
-        vm.roll(block.number + 1);
+        vm.roll(vm.getBlockNumber() + 1);
         // Prime every pool with one large swap so tick cursors and hook slots hold nonzero
         // values - measured swaps then pay steady-state costs (cold reads + dirty writes), not
         // one-time zero->nonzero SSTOREs that only the first-ever bucket move of a pool pays.
