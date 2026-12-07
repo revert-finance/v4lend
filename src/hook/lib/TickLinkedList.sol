@@ -3,16 +3,20 @@ pragma solidity ^0.8.0;
 
 /**
  * @title TickLinkedList
- * @dev A library for managing a sorted single linked list of int24 tick values.
+ * @dev A library for managing a sorted doubly linked list of int24 tick values.
  */
 library TickLinkedList {
+    error TickLimitExceeded();
+
     struct List {
         bool increasing; // true for ascending order, false for descending order
         uint32 size; // number of initialized ticks
         int24 head; // First element in the list (n/a if size is 0)
         mapping(int24 => int24) next; // Next initialized tick in order
-        mapping(int24 => uint256) tokenIdStart; // First active token ID index for each tick
+        mapping(int24 => uint256) tokenIdStart; // Reserved former FIFO cursor (storage layout)
         mapping(int24 => uint256[]) tokenIds; // Token IDs for each tick
+        mapping(int24 => int24) prev;
+        mapping(int24 => mapping(uint256 => uint256)) slotOf; // Array index plus one, zero when absent
     }
 
     /**
@@ -95,59 +99,30 @@ library TickLinkedList {
      * @return bool True if success, false if tick already exists.
      */
     function insert(List storage self, int24 _tick, uint256 _tokenId) internal returns (bool) {
-        bool added = _addToTickMapping(self.tokenIds[_tick], self.tokenIdStart[_tick], _tokenId);
-        if (!added) {
-            return false;
-        }
-
-        // if empty list, insert at head
-        if (self.size == 0) {
-            self.head = _tick;
-            self.size++;
-            return true;
-        }
+        if (self.slotOf[_tick][_tokenId] != 0) return false;
+        self.tokenIds[_tick].push(_tokenId);
+        self.slotOf[_tick][_tokenId] = self.tokenIds[_tick].length;
+        if (self.tokenIds[_tick].length > 1) return true;
 
         int24 current = self.head;
-
-        // If the tick is before the current head, insert at the head
-        if (self.increasing && _tick < current || !self.increasing && _tick > current) {
-            self.next[_tick] = current;
+        int24 previous;
+        uint32 remaining = self.size;
+        while (remaining != 0 && (self.increasing ? current < _tick : current > _tick)) {
+            previous = current;
+            current = self.next[current];
+            unchecked { --remaining; }
+        }
+        if (remaining == self.size) {
             self.head = _tick;
-            self.size++;
-            return true;
-        }
-
-        // Find the correct position to insert (maintain sorted order based on increasing)
-        int24 insertAfter;
-        uint32 count = self.size;
-
-        // Traverse to find insertion point
-        if (self.increasing) {
-            // Ascending order: find first tick >= _tick
-            while (current < _tick && count > 0) {
-                insertAfter = current;
-                current = self.next[current];
-                count--;
-            }
         } else {
-            // Descending order: find first tick <= _tick
-            while (current > _tick && count > 0) {
-                insertAfter = current;
-                current = self.next[current];
-                count--;
-            }
+            self.next[previous] = _tick;
+            self.prev[_tick] = previous;
         }
-
-        // tick does not exist or end reached
-        if (current != _tick || count == 0) {
-            self.next[insertAfter] = _tick;
-            // insert inbetween
-            if (count > 0) {
-                self.next[_tick] = current;
-            }
-            self.size++;
+        if (remaining != 0) {
+            self.next[_tick] = current;
+            self.prev[current] = _tick;
         }
-
+        ++self.size;
         return true;
     }
 
@@ -163,17 +138,15 @@ library TickLinkedList {
             return false;
         }
 
-        bool removed;
-        bool empty;
-        (removed, empty) = _removeFromTickMapping(self.tokenIds[_tick], self.tokenIdStart[_tick], _tokenId);
-        if (!removed) {
-            return false;
-        }
-
-        // If no more tokenIds at this tick, remove the tick node from the linked list.
-        if (empty) {
-            delete self.tokenIds[_tick];
-            delete self.tokenIdStart[_tick];
+        uint256 slot = self.slotOf[_tick][_tokenId];
+        if (slot == 0) return false;
+        uint256[] storage ids = self.tokenIds[_tick];
+        uint256 moved = ids[ids.length - 1];
+        ids[slot - 1] = moved;
+        self.slotOf[_tick][moved] = slot;
+        ids.pop();
+        delete self.slotOf[_tick][_tokenId];
+        if (ids.length == 0) {
             return _unlinkTick(self, _tick);
         }
 
@@ -191,18 +164,16 @@ library TickLinkedList {
             return false;
         }
 
+        for (uint256 i; i < self.tokenIds[_tick].length; ++i) {
+            delete self.slotOf[_tick][self.tokenIds[_tick][i]];
+        }
         delete self.tokenIds[_tick];
-        delete self.tokenIdStart[_tick];
         return _unlinkTick(self, _tick);
     }
 
     /**
      * @dev Pops up to maxCount tokenIds from a tick without copying the full tick array.
-     * Popped entries are not cleared - tokenIdStart just advances past them. Because add()
-     * only dedups against the active region [tokenIdStart, length), a popped tokenId that is
-     * re-inserted at the same tick (e.g. requeued after a partial pop) is appended again,
-     * temporarily duplicating it in the array. This is accepted: duplicates are bounded by
-     * the per-swap execution cap and the whole array is deleted once the tick fully drains.
+     * Entries are consumed from the end and their membership slots are cleared immediately.
      * @param self Stored linked list from contract.
      * @param _tick The tick value.
      * @param maxCount Maximum number of tokenIds to pop.
@@ -213,89 +184,18 @@ library TickLinkedList {
         internal
         returns (uint256[] memory tokenIds, bool tickDrained)
     {
-        uint256 startIndex = self.tokenIdStart[_tick];
-        uint256 length = self.tokenIds[_tick].length;
-        uint256 activeLength = length > startIndex ? length - startIndex : 0;
-        if (activeLength == 0 || maxCount == 0) {
-            tickDrained = activeLength == 0;
-            if (tickDrained) {
-                delete self.tokenIds[_tick];
-                delete self.tokenIdStart[_tick];
-                _unlinkTick(self, _tick);
-            }
-            return (new uint256[](0), tickDrained);
-        }
-
-        uint256 count = activeLength < maxCount ? activeLength : maxCount;
+        uint256[] storage ids = self.tokenIds[_tick];
+        uint256 length = ids.length;
+        uint256 count = length < maxCount ? length : maxCount;
         tokenIds = new uint256[](count);
-        for (uint256 i; i < count;) {
-            tokenIds[i] = self.tokenIds[_tick][startIndex + i];
-            unchecked {
-                ++i;
-            }
+        for (uint256 i; i < count; ++i) {
+            uint256 id = ids[ids.length - 1];
+            tokenIds[i] = id;
+            ids.pop();
+            delete self.slotOf[_tick][id];
         }
-
-        startIndex += count;
-        tickDrained = startIndex == length;
-        if (tickDrained) {
-            delete self.tokenIds[_tick];
-            delete self.tokenIdStart[_tick];
-            _unlinkTick(self, _tick);
-        } else {
-            self.tokenIdStart[_tick] = startIndex;
-        }
-    }
-
-    /// @notice Adds a tokenId to a tick mapping array if not already present
-    /// @param tickPositions The storage array reference
-    /// @param startIndex First active index in tickPositions
-    /// @param tokenId The tokenId to add
-    /// @return bool True if tokenId was added, false if it was already present
-    function _addToTickMapping(uint256[] storage tickPositions, uint256 startIndex, uint256 tokenId)
-        internal
-        returns (bool)
-    {
-        uint256 length = tickPositions.length;
-        for (uint256 i = startIndex; i < length;) {
-            if (tickPositions[i] == tokenId) {
-                return false; // Already present
-            }
-            unchecked {
-                ++i;
-            }
-        }
-        // Add to array
-        tickPositions.push(tokenId);
-        return true;
-    }
-
-    /// @notice Removes a tokenId from a tick mapping array
-    /// @param tickPositions The storage array reference
-    /// @param startIndex First active index in tickPositions
-    /// @param tokenId The tokenId to remove
-    /// @return removed True if tokenId was removed, false if it was not present
-    /// @return empty True if the array is empty after removal, false otherwise
-    function _removeFromTickMapping(uint256[] storage tickPositions, uint256 startIndex, uint256 tokenId)
-        internal
-        returns (bool removed, bool empty)
-    {
-        uint256 length = tickPositions.length;
-        if (length <= startIndex) {
-            return (false, true);
-        }
-
-        for (uint256 i = startIndex; i < length;) {
-            if (tickPositions[i] == tokenId) {
-                // Swap with last element and pop
-                tickPositions[i] = tickPositions[length - 1];
-                tickPositions.pop();
-                return (true, length - 1 == startIndex);
-            }
-            unchecked {
-                ++i;
-            }
-        }
-        return (false, length <= startIndex);
+        tickDrained = count == length;
+        if (tickDrained && length != 0) _unlinkTick(self, _tick);
     }
 
     /// @notice Removes a tick node from the linked list
@@ -303,37 +203,14 @@ library TickLinkedList {
     /// @param _tick The tick value to unlink.
     /// @return bool True if success, false if tick doesn't exist.
     function _unlinkTick(List storage self, int24 _tick) private returns (bool) {
-        int24 nextTick = self.next[_tick];
-
-        // Removing head
-        if (self.head == _tick) {
-            if (self.size == 1) {
-                self.head = 0;
-            } else {
-                self.head = nextTick;
-                delete self.next[_tick];
-            }
-            self.size--;
-            return true;
-        }
-
-        // Find previous node
-        int24 prevTick;
-        int24 current = self.head;
-        uint32 count = self.size;
-        while (current != _tick && count > 0) {
-            prevTick = current;
-            current = self.next[current];
-            count--;
-        }
-
-        if (current != _tick) {
-            return false;
-        }
-
-        self.next[prevTick] = nextTick;
+        (bool hasNext, int24 nextTick) = getNext(self, _tick);
+        int24 previous = self.prev[_tick];
+        if (self.head == _tick) self.head = nextTick;
+        else self.next[previous] = nextTick;
+        if (hasNext) self.prev[nextTick] = previous;
         delete self.next[_tick];
-        self.size--;
+        delete self.prev[_tick];
+        --self.size;
         return true;
     }
 }

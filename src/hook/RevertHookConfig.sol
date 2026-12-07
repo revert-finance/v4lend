@@ -109,7 +109,7 @@ abstract contract RevertHookConfig is RevertHookImmediate {
         if (PositionModeFlags.hasTriggers(config.modeFlags)) {
             _requireTriggerCursorFresh(poolKey.toId(), poolKey.tickSpacing);
         }
-        _addPositionTriggers(tokenId, poolKey);
+        _addPositionTriggers(tokenId, poolKey, true);
 
         _syncActivation(tokenId, poolKey, config, checkImmediateExecution);
 
