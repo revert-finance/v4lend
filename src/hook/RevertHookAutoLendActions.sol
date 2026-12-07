@@ -378,6 +378,7 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
     function autoLendWithdraw(PoolKey calldata poolKey, uint256 tokenId, uint256 shares) external {
         PositionState storage state = _positionStates[tokenId];
 
+        if (IERC4626(state.autoLendVault).maxRedeem(address(this)) == 0) revert AutomationDeferred();
         try IERC4626(state.autoLendVault).redeem(shares, address(this), address(this)) returns (uint256 amount) {
             _processLendWithdraw(poolKey, tokenId, state.autoLendToken, amount, state.autoLendAmount);
         } catch (bytes memory reason) {

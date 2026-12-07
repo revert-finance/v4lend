@@ -3189,6 +3189,27 @@ contract RevertHookTest is BaseTest {
         assertTrue(paid, "donation was paid in its original currency");
     }
 
+    function testV4LE6531_VaultLimitDefersExit() public {
+        _assertVaultErrorDefers(abi.encodeWithSignature("DailyDebtIncreaseLimit()"));
+    }
+
+    function _assertVaultErrorDefers(bytes memory errorData) internal {
+        hook.setMaxTicksFromOracle(1000);
+        int24 lower = tickLower2 - poolKey.tickSpacing;
+        hook.setPositionConfig(token2Id, _buildNonVaultModeConfig(PositionModeFlags.MODE_AUTO_EXIT, false, true, lower, type(int24).max));
+        IERC721(address(positionManager)).approve(address(hook), token2Id);
+        address vault = makeAddr("temporary vault");
+        hook.setVault(vault);
+        vm.mockCall(address(positionManager), abi.encodeCall(IERC721.ownerOf, (token2Id)), abi.encode(vault));
+        vm.mockCall(vault, abi.encodeWithSignature("transformedTokenId()"), abi.encode(uint256(0)));
+        vm.mockCallRevert(vault, abi.encodePacked(bytes4(keccak256("transform(uint256,address,bytes)"))), errorData);
+        _moveTickDownUntil(lower, 2e16, 160);
+        assertGt(positionManager.getPositionLiquidity(token2Id), 0);
+        vm.clearMockedCalls();
+        swapRouter.swapExactTokensForTokens(2e16, 0, true, poolKey, Constants.ZERO_BYTES, address(this), block.timestamp);
+        assertEq(positionManager.getPositionLiquidity(token2Id), 0);
+    }
+
     function testV4LE14_BusyVaultDefersUntilNextSwap() public {
         hook.setMaxTicksFromOracle(1000);
         int24 lower = tickLower2 - poolKey.tickSpacing;

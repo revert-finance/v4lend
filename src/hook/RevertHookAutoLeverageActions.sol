@@ -3,6 +3,7 @@ pragma solidity ^0.8.30;
 
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PositionInfo} from "@uniswap/v4-periphery/src/libraries/PositionInfoLibrary.sol";
 import {IPermit2} from "@uniswap/v4-periphery/lib/permit2/src/interfaces/IPermit2.sol";
@@ -113,6 +114,7 @@ contract RevertHookAutoLeverageActions is RevertHookActionBase {
 
         // Borrow from vault; a WETH vault on a native pool is unwrapped into the pool's native side
         (Currency lendToken,) = _lendCurrency(poolKey, vault.asset());
+        if (IERC20(vault.asset()).balanceOf(address(vault)) < borrowAmount) revert AutomationDeferred();
         vault.borrow(tokenId, borrowAmount);
         if (lendToken.isAddressZero()) {
             weth.withdraw(borrowAmount);

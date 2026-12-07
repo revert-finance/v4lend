@@ -33,7 +33,9 @@ abstract contract RevertHookState is RevertHookAccess {
     }
 
     function _isEnvironmental(bytes4 selector) internal pure returns (bool) {
-        return selector == bytes4(keccak256("SwapPoolPriceOutOfBounds(int24,int24)"));
+        return selector == bytes4(keccak256("SwapPoolPriceOutOfBounds(int24,int24)"))
+            || selector == AutomationDeferred.selector || selector == GlobalDebtLimit.selector
+            || selector == DailyDebtIncreaseLimit.selector;
     }
 
     function _reportFailure(uint256 id, Mode mode) internal {
