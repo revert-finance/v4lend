@@ -419,7 +419,7 @@ contract RevertHookNativeAutoLendTest is BaseTest {
     function _swapExactInputSingleEth(PoolKey memory key, bool zeroForOne, uint128 amountIn, uint128 minAmountOut)
         internal
     {
-        vm.roll(block.number + 1);
+        vm.roll(vm.getBlockNumber() + 1);
         swapRouter.swapExactTokensForTokens{value: zeroForOne ? amountIn : 0}(
             amountIn, minAmountOut, zeroForOne, key, bytes(""), address(this), block.timestamp
         );
