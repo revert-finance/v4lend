@@ -27,6 +27,13 @@ contract V4VaultTemporaryDepositCapTest is V4VaultLocalBase {
         oracle.setMockPositionValue(10_000e18);
     }
 
+    function testV4LE270_WithdrawalCapsRemainingDailyDebtQuota() public {
+        vault.setLimits(0, 1e30, 1e30, 10e18, 0);
+        vm.prank(lender);
+        vault.withdraw(500e18, lender, lender);
+        assertApproxEqRel(vault.dailyDebtIncreaseLimitLeft(), 50e18, 1e10);
+    }
+
     function testV4LE122_SameDayDepositDoesNotRaiseConcentrationCap() public {
         uint256 id = _createLoan(10e18);
         // the borrower adds (almost) the whole daily allowance; only the 10 bootstrap allowance counts today

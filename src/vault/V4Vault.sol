@@ -1233,14 +1233,20 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
 
         // fails if not enough shares
         _burn(owner, shares);
-        SafeERC20.safeTransfer(IERC20(asset), receiver, assets);
 
         // when amounts are withdrawn - they may be deposited again
         dailyLendIncreaseLimitLeft = dailyLendIncreaseLimitLeft + assets;
         // a withdrawal unwinds today's inflow first; supply that was already settled shrinks the bounds at once
         uint256 inflow = dailyLendNetInflow;
         dailyLendNetInflow = assets < inflow ? inflow - assets : 0;
+        // Only the portion above the daily bootstrap allowance was unsettled.
+        uint256 unsettled = inflow > dailyLendIncreaseLimitMin ? inflow - dailyLendIncreaseLimitMin : 0;
+        if (assets > unsettled) {
+            uint256 quota = _calculateDailyLimit(newLendExchangeRateX96, dailyDebtIncreaseLimitMin, MAX_DAILY_DEBT_INCREASE_X32);
+            dailyDebtIncreaseLimitLeft = Math.min(dailyDebtIncreaseLimitLeft, quota);
+        }
 
+        SafeERC20.safeTransfer(IERC20(asset), receiver, assets);
         emit Withdraw(msg.sender, receiver, owner, assets, shares);
     }
 
