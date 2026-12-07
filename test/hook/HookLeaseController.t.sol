@@ -204,6 +204,17 @@ contract HookLeaseControllerTest is BaseTest {
 
     // ==================== Lifecycle ====================
 
+    function testV4LE10_NewBucketPaceBoundedByContribution() public {
+        _startLease(lesseeA, address(lesseeSwapper), 1e18, 0.2e18);
+        vm.prank(lesseeA);
+        leaseController.setPrice(leasePoolKey, 2e18);
+        vm.prank(lesseeA);
+        leaseController.exitLease(leasePoolKey);
+        (,,,,,, uint256 pending) = leaseController.getPoolLeaseState(leasePoolId);
+        assertGt(pending, 0);
+        assertLe(leaseController.getPendingReleasePerHorizon(leasePoolId), pending);
+    }
+
     function testSameTransactionLeaseChargesMinimumRent() public {
         uint256 beforeBalance = token1.balanceOf(lesseeA);
         _startLease(lesseeA, address(lesseeSwapper), 1e18, 0.2e18);
@@ -1027,6 +1038,23 @@ contract HookLeaseControllerTest is BaseTest {
     /// @notice Codex P2 (action front-run): a lessee cannot starve a departing LP by parking the
     ///         accrued rent with a 1-wei fundRent right before the LP's removal. The action itself
     ///         delivers the accrual to the LPs in range, so the removal has nothing left to lose.
+    function testV4LE1942_ThrottledRentDeliveredOnNextTouch() public {
+        _startLease(lesseeA, address(lesseeSwapper), 1e18, 0.2e18);
+        uint256 checkpoint = block.timestamp + MIN_DRIP;
+        vm.warp(checkpoint);
+        leaseController.drip(leasePoolKey);
+        vm.warp(checkpoint + MIN_DRIP - 1);
+        vm.prank(lesseeA);
+        leaseController.fundRent(leasePoolKey, 1);
+        uint256 accrued = leaseController.throttledRent(leasePoolId);
+        assertGt(accrued, 0);
+        (,,,,,, uint256 pending) = leaseController.getPoolLeaseState(leasePoolId);
+        assertEq(pending, 0);
+        vm.warp(checkpoint + MIN_DRIP);
+        assertGe(leaseController.drip(leasePoolKey), accrued);
+        assertEq(leaseController.throttledRent(leasePoolId), 0);
+    }
+
     function testLeaseActionDeliversAccruedRentBeforeLPRemoval() public {
         _startLease(lesseeA, address(lesseeSwapper), 1e18, 0.2e18);
         uint256 rps = leaseController.rentPerSecond(leasePoolId);

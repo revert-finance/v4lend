@@ -233,7 +233,7 @@ contract HookLeaseControllerHandler is BaseTest {
     function totalObligations() external view returns (uint256 total) {
         (,, uint256 price, uint256 rentBalance,,, uint256 pendingDonation) =
             leaseController.getPoolLeaseState(poolId);
-        total = price + rentBalance + pendingDonation;
+        total = price + rentBalance + pendingDonation + leaseController.throttledRent(poolId);
 
         for (uint256 i = 0; i < 3; i++) {
             total += leaseController.refunds(currency1, actors[i]);
