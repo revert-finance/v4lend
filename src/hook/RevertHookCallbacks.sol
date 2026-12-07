@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity ^0.8.30;
 
+import {IMsgSender} from "@uniswap/v4-periphery/src/interfaces/IMsgSender.sol";
+
 import {BaseHook} from "@openzeppelin/uniswap-hooks/src/base/BaseHook.sol";
 
 import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
@@ -109,7 +111,9 @@ abstract contract RevertHookCallbacks is RevertHookExecution {
         // write entirely (the dominant per-swap costs), from the slot already loaded. The cursor
         // is left stale on purpose - _addPositionTriggers re-baselines it when the first trigger
         // registers, so pre-registration price movement can never fire a trigger.
-        if (!triggerCursor.hasTriggers) {
+        // A locked PositionManager cannot service any dispatched liquidity action. Resume
+        // from the saved cursor after its outer batch releases the lock.
+        if (!triggerCursor.hasTriggers || IMsgSender(address(positionManager)).msgSender() != address(0)) {
             return (this.afterSwap.selector, 0);
         }
         int24 liveTick = _getTickLower(_getTick(poolId), key.tickSpacing);

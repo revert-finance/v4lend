@@ -6179,6 +6179,51 @@ contract RevertHookTest is BaseTest {
         assertEq(upperAfter, upperInitial, "Triggered lower exit should remove stale upper node");
     }
 
+    function testV4LE22_PositionManagerUnlockResumesWalk() public {
+        hook.setMaxTicksFromOracle(1000);
+
+        RevertHookState.PositionConfig memory exitConfig = RevertHookState.PositionConfig({
+            modeFlags: PositionModeFlags.MODE_AUTO_EXIT,
+            autoCollectMode: RevertHookState.AutoCollectMode.NONE,
+            autoExitIsRelative: false,
+            autoExitTickLower: tickLower2 - poolKey.tickSpacing,
+            autoExitTickUpper: type(int24).max,
+            autoExitSwapOnLowerTrigger: true,
+            autoExitSwapOnUpperTrigger: true,
+            autoRangeLowerLimit: type(int24).min,
+            autoRangeUpperLimit: type(int24).max,
+            autoRangeLowerDelta: 0,
+            autoRangeUpperDelta: 0,
+            autoLendToleranceTick: 0,
+            autoLeverageTargetBps: 0
+        });
+
+        hook.setPositionConfig(token2Id, exitConfig);
+        IERC721(address(positionManager)).approve(address(hook), token2Id);
+
+        vm.mockCall(address(positionManager), abi.encodeWithSignature("msgSender()"), abi.encode(address(this)));
+        _moveTickDownUntil(exitConfig.autoExitTickLower, 2e16, 160);
+
+        assertGt(positionManager.getPositionLiquidity(token2Id), 0, "PositionManager lock should leave LP liquidity intact");
+        (uint8 modeDuringOutage,,,,,,,,,,,,) = hook.positionConfigs(token2Id);
+        assertEq(modeDuringOutage, PositionModeFlags.MODE_AUTO_EXIT, "PositionManager lock should leave config pending");
+
+        vm.clearMockedCalls();
+        swapRouter.swapExactTokensForTokens({
+            amountIn: 2e16,
+            amountOutMin: 0,
+            zeroForOne: true,
+            poolKey: poolKey,
+            hookData: Constants.ZERO_BYTES,
+            receiver: address(this),
+            deadline: block.timestamp
+        });
+
+        assertEq(positionManager.getPositionLiquidity(token2Id), 0, "Unlocked manager should process pending exit");
+        (uint8 modeAfterRecovery,,,,,,,,,,,,) = hook.positionConfigs(token2Id);
+        assertEq(modeAfterRecovery, PositionModeFlags.MODE_NONE, "Unlocked manager should clear executed config");
+    }
+
     function testAfterSwap_FailsOpenWhenOracleUnavailable() public {
         hook.setMaxTicksFromOracle(1000);
 
