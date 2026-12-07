@@ -7396,6 +7396,16 @@ contract RevertHookTest is BaseTest {
         vm.warp(block.timestamp + 30 days);
         (uint256 owed0, uint256 owed1) = feeController.quoteProtocolFees(token2Id, 10000, 10000);
         assertEq(owed0 + owed1, 0);
+        _swapHookedPoolBothWays(1e17);
+        hook.setPositionConfig(token2Id, _buildNonVaultModeConfig(PositionModeFlags.MODE_AUTO_COLLECT,
+            false, false, type(int24).min, type(int24).max));
+        (uint128 inactive0, uint128 inactive1) = hook.inactiveFees(token2Id);
+        assertGt(uint256(inactive0) + inactive1, 0);
+        (owed0, owed1) = feeController.quoteProtocolFees(token2Id, inactive0, inactive1);
+        assertEq(owed0 + owed1, 0);
+        beforeFees = currency0.balanceOf(recipient) + currency1.balanceOf(recipient);
+        _collectNetFees(token2Id);
+        assertEq(currency0.balanceOf(recipient) + currency1.balanceOf(recipient), beforeFees);
     }
 
     function testProtocolFeeCollectionConsumesInactiveActiveTime() public {

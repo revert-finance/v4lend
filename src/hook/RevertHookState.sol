@@ -259,4 +259,6 @@ abstract contract RevertHookState is RevertHookAccess {
     /// after repairing funds/debt or adjusting the target; failures are never requeued in a swap loop.
     mapping(uint256 tokenId => bool) public autoLeverageNeedsAttention;
     mapping(uint256 tokenId => address depositor) internal _lendDepositors;
+    // LP fees earned before the most recent activation and still held by the pool.
+    mapping(uint256 tokenId => PendingProtocolFee) internal _inactiveFees;
 }

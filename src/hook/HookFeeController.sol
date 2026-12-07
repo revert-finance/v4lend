@@ -17,6 +17,7 @@ interface IHookSystemContractGetters {
 interface IHookFeeState {
     function positionStates(uint256 tokenId) external view returns
         (uint32,uint32,uint32,address,uint256,uint256,address,int24);
+    function inactiveFees(uint256 tokenId) external view returns (uint128,uint128);
     function pendingProtocolFees(uint256 tokenId) external view returns (uint128,uint128);
 }
 
@@ -78,6 +79,9 @@ contract HookFeeController is HookOwnedControllerBase, IHookFeeController {
         owed0 = pending0;
         owed1 = pending1;
         if (elapsed != 0 && active != 0) {
+            (uint128 exempt0, uint128 exempt1) = IHookFeeState(hook).inactiveFees(tokenId);
+            grossFees0 = grossFees0 > exempt0 ? grossFees0 - exempt0 : 0;
+            grossFees1 = grossFees1 > exempt1 ? grossFees1 - exempt1 : 0;
             uint256 denominator = 10000 * uint256(elapsed);
             owed0 += uint256(grossFees0) * active * _lpFeeBps / denominator;
             owed1 += uint256(grossFees1) * active * _lpFeeBps / denominator;

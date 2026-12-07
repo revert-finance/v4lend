@@ -103,6 +103,9 @@ abstract contract RevertHookConfig is RevertHookImmediate {
         if (PositionModeFlags.isNone(config.modeFlags) && _isActivated(tokenId)) {
             _delegatecallPassthrough(address(collectActions), abi.encodeCall(collectActions.settleOnDisable, (tokenId, poolKey)));
         }
+        if (!PositionModeFlags.isNone(config.modeFlags) && !_isActivated(tokenId)) {
+            _delegatecallPassthrough(address(collectActions), abi.encodeCall(collectActions.checkpointActivation, (tokenId, poolKey)));
+        }
         PositionConfig memory oldConfig = _positionConfigs[tokenId];
         _removePositionTriggersWithConfig(tokenId, poolKey, oldConfig);
 

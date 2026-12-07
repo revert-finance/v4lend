@@ -2,6 +2,7 @@
 pragma solidity ^0.8.30;
 
 import {NativeAssetLib} from "../shared/NativeAssetLib.sol";
+import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {TransientStateLibrary} from "@uniswap/v4-core/src/libraries/TransientStateLibrary.sol";
 import {Actions} from "@uniswap/v4-periphery/src/libraries/Actions.sol";
@@ -32,6 +33,21 @@ contract RevertHookCollectActions is RevertHookActionBase {
         IHookRouteController _hookRouteController,
         RevertHookSwapActions _swapActions
     ) RevertHookActionBase(_permit2, _v4Oracle, _liquidityCalculator, _hookRouteController, _swapActions) {}
+
+    /// @notice Exclude uncollected fees earned before this activation from the next protocol charge.
+    function checkpointActivation(uint256 tokenId, PoolKey calldata key) external {
+        (, PositionInfo info) = positionManager.getPoolAndPositionInfo(tokenId);
+        (uint128 liquidity, uint256 last0, uint256 last1) = StateLibrary.getPositionInfo(
+            poolManager, key.toId(), address(positionManager), info.tickLower(), info.tickUpper(), bytes32(tokenId));
+        if (liquidity == 0) return;
+        (uint256 now0, uint256 now1) = StateLibrary.getFeeGrowthInside(poolManager, key.toId(), info.tickLower(), info.tickUpper());
+        // PoolManager accumulates fee growth modulo 2**256.
+        unchecked {
+            uint128 fees0 = uint128(FullMath.mulDiv(now0 - last0, liquidity, 1 << 128));
+            uint128 fees1 = uint128(FullMath.mulDiv(now1 - last1, liquidity, 1 << 128));
+            if (fees0 != 0 || fees1 != 0) _inactiveFees[tokenId] = PendingProtocolFee(fees0, fees1);
+        }
+    }
 
     /// @notice Settle fees before an active position's owner disables automation.
     function settleOnDisable(uint256 tokenId, PoolKey calldata key) external {

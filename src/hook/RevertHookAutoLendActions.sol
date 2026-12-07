@@ -216,6 +216,8 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
     /// @dev Consumes the position's active-time accounting and returns this period's protocol fee.
     function _accrueProtocolFee(uint256 tokenId, BalanceDelta feeDelta) internal returns (uint256 fee0, uint256 fee1) {
         PositionState storage state = _positionStates[tokenId];
+        PendingProtocolFee memory exempt = _inactiveFees[tokenId];
+        if (exempt.amount0 != 0 || exempt.amount1 != 0) delete _inactiveFees[tokenId];
         uint32 accumulatedActiveTime = state.accumulatedActiveTime;
         uint32 lastActivated = state.lastActivated;
         uint32 currentTime = uint32(block.timestamp);
@@ -248,6 +250,8 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
         // Accrued LP fees are never negative; guard anyway so a hostile delta cannot underflow.
         uint256 fees0 = feeDelta.amount0() > 0 ? uint256(int256(feeDelta.amount0())) : 0;
         uint256 fees1 = feeDelta.amount1() > 0 ? uint256(int256(feeDelta.amount1())) : 0;
+        fees0 = fees0 > exempt.amount0 ? fees0 - exempt.amount0 : 0;
+        fees1 = fees1 > exempt.amount1 ? fees1 - exempt.amount1 : 0;
         // uint128 * uint32 * uint16 cannot overflow uint256.
         uint256 denominator = 10000 * uint256(feeTime);
         fee0 = fees0 * accumulatedActiveTime * lpFeeBps / denominator;
