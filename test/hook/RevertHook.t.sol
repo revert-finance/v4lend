@@ -3168,6 +3168,27 @@ contract RevertHookTest is BaseTest {
         assertEq(positionManager.getPositionLiquidity(token2Id), 0);
     }
 
+    function testV4LE2224_DonationIsSweptInOriginalCurrency() public {
+        int24 lower = tickLower2 - poolKey.tickSpacing;
+        hook.setMaxTicksFromOracle(1000);
+        hook.setPositionConfig(token2Id, _buildNonVaultModeConfig(PositionModeFlags.MODE_AUTO_EXIT, false, true, lower, type(int24).max));
+        IERC721(address(positionManager)).approve(address(hook), token2Id);
+        uint256 donation = 7 ether;
+        IERC20(Currency.unwrap(currency0)).transfer(address(hook), donation);
+        vm.recordLogs();
+        _moveTickDownUntil(lower, 2e16, 160);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        bool paid;
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter == Currency.unwrap(currency0) && logs[i].topics.length == 3
+                && logs[i].topics[0] == keccak256("Transfer(address,address,uint256)")
+                && address(uint160(uint256(logs[i].topics[1]))) == address(hook)
+                && address(uint160(uint256(logs[i].topics[2]))) == address(this)
+                && abi.decode(logs[i].data, (uint256)) >= donation) paid = true;
+        }
+        assertTrue(paid, "donation was paid in its original currency");
+    }
+
     function testV4LE14_BusyVaultDefersUntilNextSwap() public {
         hook.setMaxTicksFromOracle(1000);
         int24 lower = tickLower2 - poolKey.tickSpacing;
