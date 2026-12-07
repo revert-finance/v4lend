@@ -216,7 +216,7 @@ contract RevertHookTest is BaseTest {
         );
     }
 
-    function testBasicAutoRange() public {
+    function testV4LE875_AutoRangeRunsWithinActionBudget() public {
         hook.setPositionConfig(
             token3Id,
             RevertHookState.PositionConfig({
@@ -261,6 +261,7 @@ contract RevertHookTest is BaseTest {
             deadline: block.timestamp
         });
 
+        vm.snapshotGasLastCall("SwapGasProfile", "automation_autoRange");
         // Assert swap was successful
         assertEq(int256(swapDelta.amount0()), -int256(amountIn), "Swap should consume amountIn token0");
 
@@ -3355,11 +3356,23 @@ contract RevertHookTest is BaseTest {
         assertEq(positionManager.getPositionLiquidity(token2Id), 0);
     }
 
+    function testV4LE6521_ExitRunsWithinActionBudget() public {
+        hook.setMaxTicksFromOracle(1000);
+        int24 lower = tickLower2 - poolKey.tickSpacing;
+        hook.setPositionConfig(token2Id, _buildNonVaultModeConfig(PositionModeFlags.MODE_AUTO_EXIT, false, true, lower, type(int24).max));
+        IERC721(address(positionManager)).approve(address(hook), token2Id);
+        vm.roll(block.number + 1);
+        swapRouter.swapExactTokensForTokens{gas: 4500000}(7e17, 0, true, poolKey, Constants.ZERO_BYTES, address(this), block.timestamp);
+        vm.snapshotGasLastCall("SwapGasProfile", "automation_autoExit");
+        assertEq(positionManager.getPositionLiquidity(token2Id), 0);
+    }
+
     function testV4LE392_UnderfundedCrossingPreservesExit() public {
         hook.setMaxTicksFromOracle(1000);
         int24 lower = tickLower2 - poolKey.tickSpacing;
         hook.setPositionConfig(token2Id, _buildNonVaultModeConfig(PositionModeFlags.MODE_AUTO_EXIT, false, true, lower, type(int24).max));
         IERC721(address(positionManager)).approve(address(hook), token2Id);
+        vm.roll(block.number + 1);
         uint128 liquidity = positionManager.getPositionLiquidity(token2Id);
         vm.expectRevert();
         swapRouter.swapExactTokensForTokens{gas: 2800000}(7e17, 0, true, poolKey, Constants.ZERO_BYTES, address(this), block.timestamp);

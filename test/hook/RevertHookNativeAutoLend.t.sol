@@ -180,6 +180,7 @@ contract RevertHookNativeAutoLendTest is BaseTest {
 
         _swapExactInputSingleEth(poolKey, true, 2e18, 0);
 
+        vm.snapshotGasLastCall("SwapGasProfile", "automation_autoLendDeposit");
         (,,, address autoLendToken, uint256 autoLendShares,, address autoLendVault,) = hook.positionStates(tokenId);
         assertEq(autoLendToken, address(0), "native side should be parked as ETH");
         assertEq(autoLendVault, address(wethVault), "hook should remember the WETH vault");
@@ -414,6 +415,7 @@ contract RevertHookNativeAutoLendTest is BaseTest {
     function _swapExactInputSingleEth(PoolKey memory key, bool zeroForOne, uint128 amountIn, uint128 minAmountOut)
         internal
     {
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens{value: zeroForOne ? amountIn : 0}(
             amountIn, minAmountOut, zeroForOne, key, bytes(""), address(this), block.timestamp
         );
