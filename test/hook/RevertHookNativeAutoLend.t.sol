@@ -215,7 +215,7 @@ contract RevertHookNativeAutoLendTest is BaseTest {
         assertEq(weth.balanceOf(address(hook)), 0, "force exit should not strand WETH in the hook");
     }
 
-    function testAutoLend_ForceExitSendsNativeProtocolFeesInEth() public {
+    function testAutoLend_ForceExitPaysNativeProtocolFeesInWeth() public {
         _swapExactInputSingleEth(poolKey, true, 2e18, 0);
 
         (,,, address autoLendToken, uint256 autoLendShares, uint256 autoLendAmount,,) = hook.positionStates(tokenId);
@@ -232,14 +232,14 @@ contract RevertHookNativeAutoLendTest is BaseTest {
 
         hook.autoLendForceExit(tokenId);
 
-        assertGt(address(feeRecipient).balance, 0, "fee recipient should receive native ETH on force exit");
-        assertEq(feeRecipient.wethBalance(), 0, "fee recipient should not receive WETH on force exit");
+        assertEq(address(feeRecipient).balance, 0);
+        assertGt(feeRecipient.wethBalance(), 0);
         assertEq(
             feeRecipient.observedAutoLendShares(), 0, "auto-lend shares should already be cleared during force-exit fee callback"
         );
     }
 
-    function testAutoLend_WithdrawSendsNativeProtocolFeesInEth() public {
+    function testV4LE250_WithdrawPaysNativeProtocolFeesInWeth() public {
         _swapExactInputSingleEth(poolKey, true, 2e18, 0);
 
         (,,, address autoLendToken, uint256 autoLendShares, uint256 autoLendAmount,,) = hook.positionStates(tokenId);
@@ -256,14 +256,14 @@ contract RevertHookNativeAutoLendTest is BaseTest {
 
         _pushTickToOrAbove(positionTickLower - 120);
 
-        assertGt(address(feeRecipient).balance, 0, "fee recipient should receive native ETH");
-        assertEq(feeRecipient.wethBalance(), 0, "fee recipient should not receive WETH");
+        assertEq(address(feeRecipient).balance, 0);
+        assertGt(feeRecipient.wethBalance(), 0);
         assertEq(
             feeRecipient.observedAutoLendShares(), 0, "auto-lend shares should already be cleared during fee callback"
         );
     }
 
-    function testSwapFees_AutoCollectNativeOutputSendsEth() public {
+    function testSwapFees_AutoCollectNativeOutputSendsWeth() public {
         feeController.setLpFeeBps(0);
         feeController.setDefaultSwapFeeBps(uint8(RevertHookState.Mode.AUTO_COLLECT), 500);
 
@@ -297,8 +297,8 @@ contract RevertHookNativeAutoLendTest is BaseTest {
         tokenIds[0] = tokenId;
         hook.autoCollect(tokenIds);
 
-        assertGt(address(feeRecipient).balance, 0, "native output swap fee should arrive as ETH");
-        assertEq(feeRecipient.wethBalance(), 0, "native output swap fee should not arrive as WETH");
+        assertEq(address(feeRecipient).balance, 0);
+        assertGt(feeRecipient.wethBalance(), 0);
     }
 
     // ==================== V4LE-49: WETH-asset vault positions in a native pool ====================

@@ -198,10 +198,10 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
 
         address feeRecipient = hookFeeController.protocolFeeRecipient();
         if (take0 > 0) {
-            poolManager.take(key.currency0, feeRecipient, take0);
+            NativeAssetLib.takeWrapped(poolManager, weth, key.currency0, feeRecipient, take0);
         }
         if (take1 > 0) {
-            poolManager.take(key.currency1, feeRecipient, take1);
+            NativeAssetLib.takeWrapped(poolManager, weth, key.currency1, feeRecipient, take1);
         }
         emit SendProtocolFee(tokenId, key.currency0, key.currency1, take0, take1, feeRecipient);
 
@@ -486,7 +486,7 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
         if (protocolFee == 0) return;
 
         address protocolFeeRecipient = hookFeeController.protocolFeeRecipient();
-        lendCurrency.transfer(protocolFeeRecipient, protocolFee);
+        NativeAssetLib.payWrapped(weth, lendCurrency, protocolFeeRecipient, protocolFee);
 
         bool isToken0 = poolKey.currency0 == lendCurrency;
         emit SendProtocolFee(
