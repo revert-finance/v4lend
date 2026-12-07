@@ -511,7 +511,7 @@ contract V4Oracle is IV4Oracle, Ownable2Step, Constants {
             }
             // @custom:accepted-risk AUDIT-ACCEPTED-ORACLE-ZERO-TWAP-SPOT
             // twapSeconds == 0 is intentionally allowed and makes the reference read the pool's slot0
-            // spot (v3-like), see _getReferencePoolPriceX96 and testZeroTwapWindowUsesPoolSpotLikeV3.
+            // spot (v3-like), see _getReferencePoolSqrtPriceX96 and testZeroTwapWindowUsesPoolSpotLikeV3.
             // The owner opts into this per token; spot is manipulable within a block, so it must only be
             // configured for references where that is acceptable. A non-zero window is required otherwise (M-6b).
             twapTokenIsToken0 = _validateTWAPPool(twapPool, effectiveTwapToken);
@@ -642,7 +642,7 @@ contract V4Oracle is IV4Oracle, Ownable2Step, Constants {
                 }
                 _requireTokenDecimals(feedConfig.twapTokenAlias, feedConfig.tokenDecimals);
             }
-            uint256 twapPriceX96 = _sqrtPriceFromRatio(_getTWAPPriceX96(feedConfig), Q96);
+            uint256 twapPriceX96 = _getTWAPSqrtPriceX96(feedConfig);
             if (mode == Mode.CHAINLINK_TWAP_VERIFY) {
                 verifyPriceX96 = twapPriceX96;
             } else {
@@ -777,7 +777,7 @@ contract V4Oracle is IV4Oracle, Ownable2Step, Constants {
         if (sqrtPrice == 0) revert SqrtPriceOutOfRange();
     }
 
-    function _getTWAPPriceX96(TokenConfig memory feedConfig) internal view returns (uint256 poolTWAPPriceX96) {
+    function _getTWAPSqrtPriceX96(TokenConfig memory feedConfig) internal view returns (uint256 poolTWAPPriceX96) {
         if (feedConfig.twapTokenAlias == referenceToken) {
             return Q96;
         }
@@ -785,7 +785,7 @@ contract V4Oracle is IV4Oracle, Ownable2Step, Constants {
             revert NotConfigured();
         }
 
-        uint256 priceX96 = _getReferencePoolPriceX96(feedConfig.twapPool, feedConfig.twapSeconds);
+        uint256 priceX96 = _getReferencePoolSqrtPriceX96(feedConfig.twapPool, feedConfig.twapSeconds);
         if (feedConfig.twapTokenIsToken0) {
             poolTWAPPriceX96 = priceX96;
         } else {
@@ -793,10 +793,10 @@ contract V4Oracle is IV4Oracle, Ownable2Step, Constants {
         }
     }
 
-    function _getReferencePoolPriceX96(IUniswapV3Pool pool, uint32 twapSeconds) internal view returns (uint256) {
+    function _getReferencePoolSqrtPriceX96(IUniswapV3Pool pool, uint32 twapSeconds) internal view returns (uint256) {
         if (twapSeconds == 0) {
             (uint160 sqrtPriceX96,,,,,,) = pool.slot0();
-            return _priceX96FromSqrtPriceX96(sqrtPriceX96);
+            return sqrtPriceX96;
         }
 
         uint32[] memory secondsAgos = new uint32[](2);
@@ -811,7 +811,7 @@ contract V4Oracle is IV4Oracle, Ownable2Step, Constants {
             tick--;
         }
 
-        return _priceX96FromSqrtPriceX96(TickMath.getSqrtPriceAtTick(tick));
+        return TickMath.getSqrtPriceAtTick(tick);
     }
 
     function _validateTWAPPool(IUniswapV3Pool pool, address twapToken) internal view returns (bool twapTokenIsToken0) {
@@ -949,10 +949,6 @@ contract V4Oracle is IV4Oracle, Ownable2Step, Constants {
         (state.liquidity, state.feeGrowthInside0LastX128, state.feeGrowthInside1LastX128) = StateLibrary.getPositionInfo(
             poolManager, state.poolId, address(positionManager), state.tickLower, state.tickUpper, bytes32(tokenId)
         );
-    }
-
-    function _priceX96FromSqrtPriceX96(uint160 sqrtPriceX96) internal pure returns (uint256) {
-        return FullMath.mulDiv(uint256(sqrtPriceX96), uint256(sqrtPriceX96), Q96);
     }
 
     /// @dev Scale before taking the square root. For ratios >= 2^64 retain as many
