@@ -583,11 +583,17 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
                 _addTokenToOwner(owner_, tokenId);
                 emit Add(tokenId, owner_, oldTokenId);
 
-                // remove debt from old loan
-                _cleanupLoan(oldTokenId, debtExchangeRateX96, lendExchangeRateX96);
-
-                // sets data of new loan
-                _updateAndCheckCollateral(tokenId, debtExchangeRateX96, lendExchangeRateX96, 0, debtShares);
+                delete loans[oldTokenId];
+                if (debtShares != 0) {
+                    (Currency old0, Currency old1) = _getPositionTokens(oldTokenId);
+                    (Currency new0, Currency new1) = _getPositionTokens(tokenId);
+                    uint192 shares = _toUint192(debtShares);
+                    uint256 lent = _settledLentAssets(lendExchangeRateX96);
+                    if (!(old0 == new0 || old0 == new1)) tokenConfigs[Currency.unwrap(old0)].totalDebtShares -= shares;
+                    if (!(old1 == new0 || old1 == new1)) tokenConfigs[Currency.unwrap(old1)].totalDebtShares -= shares;
+                    if (!(new0 == old0 || new0 == old1)) _addExposure(new0, shares, debtExchangeRateX96, lent);
+                    if (!(new1 == old0 || new1 == old1)) _addExposure(new1, shares, debtExchangeRateX96, lent);
+                }
             }
         }
     }
@@ -1611,14 +1617,17 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
                 tokenConfigs[token1].totalDebtShares -= difference;
             } else {
                 uint192 difference = _toUint192(newShares - oldShares);
-                tokenConfigs[token0].totalDebtShares += difference;
-                tokenConfigs[token1].totalDebtShares += difference;
-
                 uint256 lentAssets = _settledLentAssets(lendExchangeRateX96);
-                _checkTokenDebtLimit(token0, debtExchangeRateX96, lentAssets);
-                _checkTokenDebtLimit(token1, debtExchangeRateX96, lentAssets);
+                _addExposure(currency0, difference, debtExchangeRateX96, lentAssets);
+                _addExposure(currency1, difference, debtExchangeRateX96, lentAssets);
             }
         }
+    }
+
+    function _addExposure(Currency currency, uint192 shares, uint256 rate, uint256 lentAssets) internal {
+        address token = Currency.unwrap(currency);
+        tokenConfigs[token].totalDebtShares += shares;
+        _checkTokenDebtLimit(token, rate, lentAssets);
     }
 
     function _checkTokenDebtLimit(address token, uint256 rate, uint256 lentAssets) internal view {

@@ -2,6 +2,10 @@
 pragma solidity ^0.8.30;
 
 import {V4VaultLocalBase} from "test/vault/support/V4VaultLocalBase.sol";
+import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
+import {IPositionManager} from "@uniswap/v4-periphery/src/interfaces/IPositionManager.sol";
+import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
+import {EasyPosm} from "test/utils/libraries/EasyPosm.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 
 /// @notice V4LE-122 / V4LE-127: a same-day lender deposit beyond the governance minimum daily lend
@@ -12,6 +16,8 @@ import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 ///         X32 fractions are floored, so 10% / 20% are a hair below their nominal values; amounts are chosen
 ///         one unit inside the resulting bounds.
 contract V4VaultTemporaryDepositCapTest is V4VaultLocalBase {
+    using EasyPosm for IPositionManager;
+
     address internal token;
 
     function setUp() public override {
@@ -25,6 +31,32 @@ contract V4VaultTemporaryDepositCapTest is V4VaultLocalBase {
         // 20% concentration factor, no absolute token budget, global debt limit far above supply
         vault.setTokenConfig(token, COLLATERAL_FACTOR_X32, uint32(Q32 / 5));
         oracle.setMockPositionValue(10_000e18);
+    }
+
+    function testV4LE132_ReplacementChecksNewCurrencies() public {
+        uint256 oldId = _createLoan(10e18);
+        _borrow(oldId, 100e18);
+        (Currency other0, Currency other1) = deployCurrencyPair();
+        PoolKey memory key = PoolKey(other0, other1, 3000, 60, poolKey.hooks);
+        poolManager.initialize(key, 1 << 96);
+        (uint256 newId,) = positionManager.mint(key, -600, 600, 10e18, type(uint128).max, type(uint128).max,
+            address(this), block.timestamp, "");
+        vault.setTokenConfig(Currency.unwrap(other0), COLLATERAL_FACTOR_X32, type(uint32).max);
+        vault.setTokenConfig(Currency.unwrap(other1), COLLATERAL_FACTOR_X32, type(uint32).max);
+        vault.setTransformer(address(this), true);
+        vault.setTokenDebtLimit(Currency.unwrap(other0), 99e18);
+        bytes memory data = abi.encodeCall(this.sendReplacement, (newId));
+        vm.prank(borrower);
+        vm.expectRevert(abi.encodeWithSignature("TransformFailed()"));
+        vault.transform(oldId, address(this), data);
+        vault.setTokenDebtLimit(Currency.unwrap(other0), 100e18);
+        vm.prank(borrower);
+        assertEq(vault.transform(oldId, address(this), data), newId);
+        assertEq(vault.loans(newId), 100e18);
+    }
+
+    function sendReplacement(uint256 id) external {
+        IERC721(address(positionManager)).safeTransferFrom(address(this), address(vault), id);
     }
 
     function testV4LE270_WithdrawalCapsRemainingDailyDebtQuota() public {
