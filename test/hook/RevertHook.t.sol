@@ -1912,24 +1912,20 @@ contract RevertHookTest is BaseTest {
         assertEq(oldFlags, PositionModeFlags.MODE_NONE, "old config disabled");
     }
 
-    function testManualRemintHookDataIgnoredForVaultOwnedToken() public {
+    function testV4LE1708_RejectsAmbiguousVaultTag() public {
         hook.setPositionConfig(token2Id, _relativeExitConfig());
         address fakeVault = makeAddr("fakeVault");
         hook.setVault(fakeVault);
         IERC721(address(positionManager)).transferFrom(address(this), fakeVault, token2Id);
 
-        // Vault-held positions are migrated by the vault's own notification, so a mint naming one is
-        // not a claim this path judges: no revert even though this contract is not approved, and no
-        // migration either.
-        uint256 newTokenId = _mintRaw(
+        vm.expectRevert(_afterAddLiquidityRevert(abi.encodeWithSignature("InvalidConfig()")));
+        _mintRaw(
             tickLower2 + poolKey.tickSpacing,
             tickUpper2 + poolKey.tickSpacing,
             10e18,
             address(this),
             _migrationHookData(token2Id)
         );
-        (uint8 newFlags,,,,,,,,,,,,) = hook.positionConfigs(newTokenId);
-        assertEq(newFlags, PositionModeFlags.MODE_NONE, "vault-owned old token: no callback migration");
         (uint8 oldFlags,,,,,,,,,,,,) = hook.positionConfigs(token2Id);
         assertEq(oldFlags, PositionModeFlags.MODE_AUTO_EXIT, "vault-owned old token untouched");
     }

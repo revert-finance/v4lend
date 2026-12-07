@@ -227,9 +227,7 @@ contract RevertHookMigrationActions is RevertHookActionBase {
     function _migrateMintedPosition(uint256 oldTokenId, uint256 newTokenId, int256 liquidityDelta) internal {
         IERC721 nft = IERC721(address(positionManager));
         address oldOwner = nft.ownerOf(oldTokenId);
-        if (_vaults[oldOwner]) {
-            return;
-        }
+        if (_vaults[oldOwner]) revert InvalidConfig();
         address locker = IMsgSender(address(positionManager)).msgSender();
         if (oldOwner != locker && nft.getApproved(oldTokenId) != locker && !nft.isApprovedForAll(oldOwner, locker)) {
             revert Unauthorized();

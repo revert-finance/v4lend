@@ -185,10 +185,7 @@ contract V4VaultHookTest is V4ForkTestBase {
         assertEq(upperAfter, upperConfigured, "upper triggers should move, not duplicate");
     }
 
-    function test_ChangeRangeThroughVaultWithHookDataMigratesOnce() public {
-        // A vault transform whose V4Utils instructions also carry the old token id in the mint
-        // hookData: the callback path defers to the vault notification, so the migration runs once
-        // and the trigger lists end up exactly where the plain vault path leaves them.
+    function test_VaultRemintRejectsExplicitHookMigrationTag() public {
         PoolKey memory hookedPoolKey = _createHookedPool();
         uint256 oldTokenId = _createPositionInHookedPool(hookedPoolKey);
         _setupCollateralizedPositionForAutoLeverage(oldTokenId);
@@ -205,15 +202,13 @@ contract V4VaultHookTest is V4ForkTestBase {
         );
         instructions.recipient = WHALE_ACCOUNT; // leftovers to the loan owner, NFT to the vault
         vm.prank(WHALE_ACCOUNT);
-        uint256 newTokenId =
-            vault.transform(oldTokenId, address(v4Utils), abi.encodeCall(V4Utils.execute, (oldTokenId, instructions)));
-
-        _assertManualRangeMigration(oldTokenId, newTokenId, debtBefore, expectedConfig);
-        (,, uint32 newLastActivated,,,,,) = revertHook.positionStates(newTokenId);
-        assertGt(newLastActivated, 0, "replacement position should be active");
+        vm.expectRevert(abi.encodeWithSignature("TransformFailed()"));
+        vault.transform(oldTokenId, address(v4Utils), abi.encodeCall(V4Utils.execute, (oldTokenId, instructions)));
+        (uint256 debtAfter,,,,) = vault.loanInfo(oldTokenId);
+        assertEq(debtAfter, debtBefore);
         (uint32 lowerAfter, uint32 upperAfter) = _getTriggerListSizes(hookedPoolKey);
-        assertEq(lowerAfter, lowerConfigured, "lower triggers should move once, not duplicate");
-        assertEq(upperAfter, upperConfigured, "upper triggers should move once, not duplicate");
+        assertEq(lowerAfter, lowerConfigured);
+        assertEq(upperAfter, upperConfigured);
     }
 
     // ==================== Direct (non-vault) V4Utils range change ====================
