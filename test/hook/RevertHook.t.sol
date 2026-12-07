@@ -3033,6 +3033,7 @@ contract RevertHookTest is BaseTest {
     }
 
     function testAutoExitAndAutoRange() public {
+        hook.setMaxTicksFromOracle(1000);
         // Configure AUTO_EXIT_AND_AUTO_RANGE mode
         hook.setPositionConfig(
             token3Id,
@@ -3070,7 +3071,7 @@ contract RevertHookTest is BaseTest {
         console.log("=== Test 1: Trigger Auto Range ===");
 
         // Swap down to trigger auto range on lower side (but not hit exit tick)
-        uint256 amountIn = 2e17;
+        uint256 amountIn = 8e17;
         vm.roll(vm.getBlockNumber() + 1);
         BalanceDelta swapDelta1 = swapRouter.swapExactTokensForTokens({
             amountIn: amountIn,
@@ -3125,7 +3126,7 @@ contract RevertHookTest is BaseTest {
 
         // Swap up to hit the absolute exit tick on the upper side
         // We need to swap enough to reach the exit tick
-        uint256 exitAmountIn = 10e17;
+        uint256 exitAmountIn = 3e18;
         vm.roll(vm.getBlockNumber() + 1);
         BalanceDelta swapDelta2 = swapRouter.swapExactTokensForTokens({
             amountIn: exitAmountIn,
@@ -4359,7 +4360,7 @@ contract RevertHookTest is BaseTest {
             modeFlags: PositionModeFlags.MODE_AUTO_EXIT,
             autoCollectMode: RevertHookState.AutoCollectMode.NONE,
             autoExitIsRelative: true,
-            autoExitTickLower: -2 * poolKey.tickSpacing,
+            autoExitTickLower: -poolKey.tickSpacing,
             autoExitTickUpper: 2 * poolKey.tickSpacing,
             autoExitSwapOnLowerTrigger: false,
             autoExitSwapOnUpperTrigger: true,
@@ -6718,7 +6719,7 @@ contract RevertHookTest is BaseTest {
         );
     }
 
-    function testSetPositionConfig_AutoRangeLowerTriggerSameRangeReverts() public {
+    function testV4LE961_ZeroLowerDeltaArmsAfterRangeBoundary() public {
         hook.setMaxTicksFromOracle(1000);
 
         int24 spacing = poolKey.tickSpacing;
@@ -6742,19 +6743,18 @@ contract RevertHookTest is BaseTest {
         uint128 liquidityBefore = positionManager.getPositionLiquidity(token3Id);
         (uint32 lowerBefore, uint32 upperBefore) = _getTriggerListSizes();
 
-        vm.expectRevert(abi.encodeWithSignature("InvalidConfig()"));
         hook.setPositionConfig(token3Id, config);
 
-        assertEq(positionManager.nextTokenId(), nextTokenIdBefore, "Rejected config should not mint a replacement");
+        assertEq(positionManager.nextTokenId(), nextTokenIdBefore, "Arming must preserve the current token");
         assertEq(
             positionManager.getPositionLiquidity(token3Id),
             liquidityBefore,
-            "Rejected config should keep the original position"
+            "Arming must preserve the original liquidity"
         );
 
         (uint32 lowerAfter, uint32 upperAfter) = _getTriggerListSizes();
-        assertEq(lowerAfter, lowerBefore, "Rejected config should not change lower triggers");
-        assertEq(upperAfter, upperBefore, "Rejected config should not change upper triggers");
+        assertEq(lowerAfter, lowerBefore + 1, "Lower trigger becomes reachable in next lower bucket");
+        assertEq(upperAfter, upperBefore, "Upper side stays disabled");
     }
 
     function testAutoExitRelative_RecomputedAfterAutoRangeRemint() public {
