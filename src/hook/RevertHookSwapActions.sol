@@ -99,7 +99,8 @@ contract RevertHookSwapActions is RevertHookState {
                 (amountIn,, zeroForOne,) =
                     calculator.calculateSamePool(pool, tickLower, tickUpper, amount0, amount1, outputFeePips);
             }
-            return (amountIn, zeroForOne);
+            uint256 held = zeroForOne ? amount0 : amount1;
+            return (amountIn > held ? held : amountIn, zeroForOne);
         }
         (amountIn,, zeroForOne) = calculator.calculateSimple(
             positionSqrtPriceX96,
@@ -112,6 +113,8 @@ contract RevertHookSwapActions is RevertHookState {
             amount1,
             uint24(hookFeeController.swapFeeBps(swapPoolId, uint8(mode))) * 100
         );
+        uint256 heldInput = zeroForOne ? amount0 : amount1;
+        if (amountIn > heldInput) amountIn = heldInput;
     }
 
     /// @dev Hook-managed swaps may execute in the position pool or through a configured external route.

@@ -72,4 +72,17 @@ contract LiquidityCalculatorPropertiesTest is Test {
         (uint160 realized,,,) = SwapMath.computeSwapStep(price, Q96, 1e26, -int256(input), uint24(fee));
         assertGe(realized, end);
     }
+
+    function testV4LE5957_PlansRespectHeldAmountsAtBothBounds(bool upper, uint128 held) public {
+        uint160 price = TickMath.getSqrtPriceAtTick(upper ? int24(60) : int24(-60));
+        _pool(price, 1e22, 3000);
+        uint256 a0 = upper ? 0 : held;
+        uint256 a1 = upper ? held : 0;
+        (uint256 input,,,) = calculator.calculateSamePool(pool, -60, 60, a0, a1);
+        assertEq(input, 0);
+        (input,,,) = calculator.calculateSamePool(pool, -60, 60, a0, a1, 500);
+        assertEq(input, 0);
+        (input,,) = calculator.calculateSimple(price, pool, -60, 60, a0, a1, 500);
+        assertEq(input, 0);
+    }
 }
