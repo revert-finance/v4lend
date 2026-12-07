@@ -133,9 +133,22 @@ contract RevertHookSwapActions is RevertHookState {
         external
         returns (BalanceDelta delta)
     {
-        if (address(this) == _selfAddress) {
-            revert Unauthorized();
-        }
+        return _swap(poolKey, zeroForOne, -int256(amountIn), amountIn, tokenId, mode);
+    }
+
+    error ExactOutputInputExceeded();
+
+    function executeSwapExactOut(PoolKey memory poolKey, bool zeroForOne, uint256 netOutput,
+        uint256 maxInput, uint256 tokenId) external returns (BalanceDelta) {
+        uint16 feeBps = hookFeeController.swapFeeBps(poolKey.toId(), uint8(Mode.AUTO_EXIT));
+        // Fees round down. This is the least gross output yielding netOutput.
+        uint256 gross = FullMath.mulDiv(netOutput - 1, 10000, 10000 - feeBps) + 1;
+        return _swap(poolKey, zeroForOne, int256(gross), maxInput, tokenId, Mode.AUTO_EXIT);
+    }
+
+    function _swap(PoolKey memory poolKey, bool zeroForOne, int256 specified, uint256 maxInput,
+        uint256 tokenId, Mode mode) private returns (BalanceDelta delta) {
+        if (address(this) == _selfAddress) revert Unauthorized();
         SwapProtectionConfig storage config = _swapProtectionConfigs[tokenId];
         uint128 priceMultiplier = zeroForOne ? config.sqrtPriceMultiplier0 : config.sqrtPriceMultiplier1;
 
@@ -194,7 +207,7 @@ contract RevertHookSwapActions is RevertHookState {
         SwapParams memory params = SwapParams({
             zeroForOne: zeroForOne,
             // forge-lint: disable-next-line(unsafe-typecast)
-            amountSpecified: -int256(amountIn),
+            amountSpecified: specified,
             sqrtPriceLimitX96: sqrtPriceLimitX96
         });
 
@@ -203,10 +216,11 @@ contract RevertHookSwapActions is RevertHookState {
             auctionController.beforeLiquidityChange(poolKey);
         }
         try poolManager.swap(poolKey, params, "") returns (BalanceDelta result) {
+            uint256 actualSwapped = uint256(-int256(zeroForOne ? result.amount0() : result.amount1()));
+            if (actualSwapped > maxInput) revert ExactOutputInputExceeded();
             delta = _settleSwapDeltas(poolKey, result, tokenId, mode);
-            uint256 actualSwapped = uint256(int256(-(zeroForOne ? result.amount0() : result.amount1())));
-            if (actualSwapped < amountIn) {
-                emit HookSwapPartial(tokenId, zeroForOne, amountIn, actualSwapped);
+            if (specified < 0 && actualSwapped < maxInput) {
+                emit HookSwapPartial(tokenId, zeroForOne, maxInput, actualSwapped);
             }
         } catch (bytes memory reason) {
             // @custom:accepted-risk AUDIT-ACCEPTED-HOOK-SWAP-FAIL-OPEN

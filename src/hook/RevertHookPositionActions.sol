@@ -131,10 +131,25 @@ contract RevertHookPositionActions is RevertHookActionBase {
 
         (uint256 currentDebt,,,,) = vault.loanInfo(tokenId);
 
-        uint256 lendAmount = _sweepableBalance(lendToken);
-        if (lendAmount < currentDebt) {
-            lendAmount =
-                _swapToLendToken(tokenId, poolKey, lendToken, currency0, currency1, amount0, amount1, Mode.AUTO_EXIT);
+        bool sellToken0 = lendToken == currency1;
+        uint256 lendAmount = sellToken0 ? amount1 : amount0;
+        uint256 availableInput = sellToken0 ? amount0 : amount1;
+        if (lendAmount < currentDebt && availableInput != 0) {
+            (PoolKey memory route, bool samePool) = _resolveSwapPool(poolKey, sellToken0);
+            if (!samePool) _validateSwapPoolPrice(route);
+            (bool ok, bytes memory data) = address(swapActions).delegatecall(abi.encodeCall(
+                swapActions.executeSwapExactOut, (route, sellToken0, currentDebt - lendAmount, availableInput, tokenId)
+            ));
+            BalanceDelta delta;
+            if (ok) {
+                delta = abi.decode(data, (BalanceDelta));
+            } else if (bytes4(data) == RevertHookSwapActions.ExactOutputInputExceeded.selector) {
+                delta = _executeSwapResolved(route, sellToken0, availableInput, tokenId, Mode.AUTO_EXIT, !samePool);
+            } else {
+                assembly ("memory-safe") { revert(add(data, 32), mload(data)) }
+            }
+            (amount0, amount1) = _applyBalanceDelta(delta, amount0, amount1);
+            lendAmount = sellToken0 ? amount1 : amount0;
         }
         _repayDebtToVault(tokenId, vault, lendToken, lendAsset, lendAmount, currentDebt);
 

@@ -13,6 +13,15 @@ import {IWETH9} from "@uniswap/v4-periphery/src/interfaces/external/IWETH9.sol";
 
 /// @notice Exercises real vault debt repayment and hook swaps without an RPC fork.
 contract RevertHookDebtExitTest is RevertHookTest {
+    function testV4LE295_OnlySwapsTheRepaymentShortfall() public {
+        _assertDebtExit(false, true, true, false);
+        _assertNoHookDustAfterExit();
+    }
+
+    function _assertNoHookDustAfterExit() private view {
+        assertEq(currency0.balanceOf(address(hook)) + currency1.balanceOf(address(hook)), 0);
+    }
+
     function testDebtExitAllDirectionsAndLendAssets() public {
         for (uint256 i; i < 8; ++i) {
             uint256 snapshot = vm.snapshotState();
@@ -72,8 +81,8 @@ contract RevertHookDebtExitTest is RevertHookTest {
         uint256 received0 = currency0.balanceOf(address(this)) - before0;
         uint256 received1 = currency1.balanceOf(address(this)) - before1;
         if (!swapOnExit) {
-            assertGt(received0, 0, "preserve existing token0 residual");
-            assertGt(received1, 0, "preserve existing token1 residual");
+            if (!needsRepaymentSwap || !lendIsToken0) assertGt(received0, 0, "preserve token0 residual");
+            if (!needsRepaymentSwap || lendIsToken0) assertGt(received1, 0, "preserve token1 residual");
         } else if (upper) {
             assertGt(received0, 0, "upper exit settles in token0");
             assertEq(received1, 0, "upper exit must sell token1 residual");
