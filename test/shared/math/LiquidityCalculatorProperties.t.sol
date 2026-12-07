@@ -99,8 +99,9 @@ contract LiquidityCalculatorPropertiesTest is Test {
         pool.tickSpacing = 1;
         _pool(Q96, 0, 3000);
         uint256 beforeGas = gasleft();
-        (uint256 input, uint256 output,,) = calculator.calculateSamePool(pool, 800000, 800100, 0, 1 ether);
+        (uint256 input, uint256 output,, uint160 end) = calculator.calculateSamePool(pool, 800000, 800100, 0, 1 ether);
         assertLt(beforeGas - gasleft(), 1100000);
+        assertEq(end, Q96);
         assertEq(input, 0);
         assertEq(output, 0);
     }
@@ -114,4 +115,33 @@ contract LiquidityCalculatorPropertiesTest is Test {
         assertEq(input, 0);
         assertEq(output, 0);
     }
+
+    function testV4LE6441_SamePoolAndRouteObserveExecutionStop(bool down) public {
+        _pool(Q96, 1e16, 3000);
+        uint160 limit = TickMath.getSqrtPriceAtTick(down ? int24(-1) : int24(1));
+        uint256 a0 = down ? 1 ether : 0;
+        uint256 a1 = down ? 0 : 1 ether;
+        (uint256 input, uint256 output,, uint160 end) = calculator.calculateSamePool(pool, -600, 600, a0, a1, 0, limit);
+        assertEq(end, limit);
+        (uint160 realized, uint256 paid, uint256 received, uint256 fee) =
+            SwapMath.computeSwapStep(Q96, limit, 1e16, -int256(input), 3000);
+        assertEq(realized, limit);
+        assertEq(paid + fee, input);
+        assertEq(received, output);
+        (uint256 routeInput, uint256 routeOut,) = calculator.calculateSimple(Q96, pool, -600, 600, a0, a1, 0, limit);
+        assertEq(routeInput, input);
+        assertEq(routeOut, output);
+    }
+    function testV4LE1424_OverloadsAgreeAndSurplusRaisesInput(uint64 surplus) public {
+        uint256 held = bound(surplus, 1e8, 1e18);
+        _pool(Q96, 1e28, 3000);
+        (uint256 analytic,,,) = calculator.calculateSamePool(pool, -600, 600, held, 0);
+        (uint256 quoted,,,) = calculator.calculateSamePool(pool, -600, 600, held, 0, 0);
+        (uint256 stopped,,,) = calculator.calculateSamePool(pool, -600, 600, held, 0, 0, 0);
+        assertEq(quoted, stopped);
+        assertApproxEqRel(analytic, quoted, 1e13);
+        (uint256 larger,,,) = calculator.calculateSamePool(pool, -600, 600, held * 2, 0, 0);
+        assertGe(larger, quoted);
+    }
+
 }

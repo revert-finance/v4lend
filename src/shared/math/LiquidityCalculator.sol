@@ -105,6 +105,18 @@ interface ILiquidityCalculator {
         uint24 outputFeePips
     ) external view returns (uint256 inputAmount, uint256 outputAmount, bool swapDir0to1);
 
+    /// @notice Plan within an absolute execution price limit (zero selects the protocol bound).
+    function calculateSimple(
+        uint160 positionSqrtPrice,
+        V4PoolInfo memory swapPool,
+        int24 lowerTick,
+        int24 upperTick,
+        uint256 amount0,
+        uint256 amount1,
+        uint24 outputFeePips,
+        uint160 sqrtPriceStop
+    ) external view returns (uint256 inputAmount, uint256 outputAmount, bool swapDir0to1);
+
     /// @notice Same-pool planner accounting for the caller's output fee and final pool price.
     function calculateSamePool(
         V4PoolInfo memory pool,
@@ -113,6 +125,17 @@ interface ILiquidityCalculator {
         uint256 amount0,
         uint256 amount1,
         uint24 outputFeePips
+    ) external view returns (uint256 inputAmount, uint256 outputAmount, bool zeroForOne, uint160 sqrtPrice);
+
+    /// @notice Plan within an absolute execution price limit (zero selects the protocol bound).
+    function calculateSamePool(
+        V4PoolInfo memory pool,
+        int24 lowerTick,
+        int24 upperTick,
+        uint256 amount0,
+        uint256 amount1,
+        uint24 outputFeePips,
+        uint160 sqrtPriceStop
     ) external view returns (uint256 inputAmount, uint256 outputAmount, bool zeroForOne, uint160 sqrtPrice);
 
     /// @notice Calculate optimal swap amount for double-sided liquidity deposit (same pool version)
@@ -176,6 +199,7 @@ contract LiquidityCalculator is ILiquidityCalculator {
         uint256 sqrtUpper; // offset 0xc0
         uint256 feeRate; // offset 0xe0
         int24 tickSpacing; // offset 0x100
+        uint160 lastPaidPrice;
     }
 
     /// @notice Route pool state the external-route planner quotes against
@@ -227,6 +251,19 @@ contract LiquidityCalculator is ILiquidityCalculator {
         uint256 amount1,
         uint24 outputFeePips
     ) external view returns (uint256 inputAmount, uint256 outputAmount, bool swapDir0to1) {
+        return calculateSimple(positionSqrtPrice, swapPool, lowerTick, upperTick, amount0, amount1, outputFeePips, 0);
+    }
+
+    function calculateSimple(
+        uint160 positionSqrtPrice,
+        V4PoolInfo memory swapPool,
+        int24 lowerTick,
+        int24 upperTick,
+        uint256 amount0,
+        uint256 amount1,
+        uint24 outputFeePips,
+        uint160 sqrtPriceStop
+    ) public view returns (uint256 inputAmount, uint256 outputAmount, bool swapDir0to1) {
         if (amount0 == 0 && amount1 == 0) return (0, 0, false);
         if (outputFeePips >= MAX_FEE_PIPS) revert Invalid_Fee();
         if (lowerTick >= upperTick || lowerTick < TickMath.MIN_TICK || upperTick > TickMath.MAX_TICK) {
@@ -247,7 +284,9 @@ contract LiquidityCalculator is ILiquidityCalculator {
         route.feeRate = protocolFee == 0 ? lpFee : protocolFee.calculateSwapFee(lpFee);
         if (route.feeRate >= MAX_FEE_PIPS) revert Invalid_Fee();
         route.outputMultiplier = MAX_FEE_PIPS - uint256(outputFeePips);
-        _prepareRoute(route, swapDir0to1, swapDir0to1 ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1);
+        uint160 stop = _stop(swapDir0to1, sqrtPriceStop);
+        if (swapDir0to1 ? stop >= route.sqrtPrice : stop <= route.sqrtPrice) return (0, 0, swapDir0to1);
+        _prepareRoute(route, swapDir0to1, stop);
 
         if (positionSqrtPrice <= sqrtLower) {
             // Below range: only token0 is needed, swap all token1
@@ -297,6 +336,11 @@ contract LiquidityCalculator is ILiquidityCalculator {
         int16 walkWordPosition;
         uint256 walkTickBitmap;
         uint160 stop;
+    }
+
+    function _stop(bool down, uint160 limit) private pure returns (uint160) {
+        if (limit == 0) return down ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1;
+        return down ? uint160(Math.max(limit, TickMath.MIN_SQRT_PRICE + 1)) : uint160(Math.min(limit, TickMath.MAX_SQRT_PRICE - 1));
     }
 
     function _prepareRoute(RouteState memory route, bool zeroForOne, uint160 stop) private pure {
@@ -557,6 +601,18 @@ contract LiquidityCalculator is ILiquidityCalculator {
         uint256 amount1,
         uint24 outputFeePips
     ) external view returns (uint256 inputAmount, uint256 outputAmount, bool zeroForOne, uint160 sqrtPrice) {
+        return calculateSamePool(pool, lowerTick, upperTick, amount0, amount1, outputFeePips, 0);
+    }
+
+    function calculateSamePool(
+        V4PoolInfo memory pool,
+        int24 lowerTick,
+        int24 upperTick,
+        uint256 amount0,
+        uint256 amount1,
+        uint24 outputFeePips,
+        uint160 sqrtPriceStop
+    ) public view returns (uint256 inputAmount, uint256 outputAmount, bool zeroForOne, uint160 sqrtPrice) {
         if (outputFeePips >= MAX_FEE_PIPS) revert Invalid_Fee();
         if (lowerTick >= upperTick || lowerTick < TickMath.MIN_TICK || upperTick > TickMath.MAX_TICK) {
             revert Invalid_Tick_Range();
@@ -575,11 +631,13 @@ contract LiquidityCalculator is ILiquidityCalculator {
         route.feeRate = protocolFee == 0 ? lpFee : protocolFee.calculateSwapFee(lpFee);
         if (route.feeRate >= MAX_FEE_PIPS) revert Invalid_Fee();
         route.outputMultiplier = MAX_FEE_PIPS - uint256(outputFeePips);
-        _prepareRoute(route, zeroForOne, zeroForOne ? lower : upper);
+        uint160 stop = SwapMath.getSqrtPriceTarget(zeroForOne, zeroForOne ? lower : upper, _stop(zeroForOne, sqrtPriceStop));
+        if (zeroForOne ? stop >= route.sqrtPrice : stop <= route.sqrtPrice) return (0, 0, zeroForOne, route.sqrtPrice);
+        _prepareRoute(route, zeroForOne, stop);
         // The ending price of every candidate's quote fixes the ratio the range needs there.
         inputAmount = _solveInputOnQuote(route, amount0, amount1, 0, lower, upper);
         (outputAmount, sqrtPrice,,) = _quoteThroughTicksState(route, inputAmount);
-        if (outputAmount == 0) inputAmount = 0;
+        if (outputAmount == 0) return (0, 0, zeroForOne, route.sqrtPrice);
     }
 
     function calculateSamePool(
@@ -633,6 +691,8 @@ contract LiquidityCalculator is ILiquidityCalculator {
         }
         if ((swapDir0to1 ? amount0Target : amount1Target) == 0) return (0, 0, swapDir0to1, sqrtPrice);
         // Simulate optimal swap by crossing ticks until direction reverses
+        uint160 startingPrice = sqrtPrice;
+        state.lastPaidPrice = sqrtPrice;
         bool stopped = _traverseTicks(TraverseTicksParams({pool: pool, state: state, sqrtPrice: sqrtPrice, swapDir0to1: swapDir0to1}));
         // Load final state after crossing ticks
         uint128 lastLiquidity;
@@ -655,10 +715,10 @@ contract LiquidityCalculator is ILiquidityCalculator {
         // with the pool's current price - so the caller gets a deterministic plan.
         if (lastLiquidity == 0 || stopped) {
             unchecked {
-                if (swapDir0to1) {
-                    return (amount0Target - lastAmount0, lastAmount1 - amount1Target, true, sqrtPriceLast);
-                }
-                return (amount1Target - lastAmount1, lastAmount0 - amount0Target, false, sqrtPriceLast);
+                inputAmount = swapDir0to1 ? amount0Target - lastAmount0 : amount1Target - lastAmount1;
+                outputAmount = swapDir0to1 ? lastAmount1 - amount1Target : lastAmount0 - amount0Target;
+                if (outputAmount == 0) return (0, 0, swapDir0to1, sqrtPrice);
+                return (inputAmount, outputAmount, swapDir0to1, state.lastPaidPrice);
             }
         }
         // Calculate final swap amounts based on direction
@@ -729,6 +789,7 @@ contract LiquidityCalculator is ILiquidityCalculator {
                     + SqrtPriceMath.getAmount1Delta(sqrtPrice, sqrtPriceLast, lastLiquidity, false);
             }
         }
+        if (outputAmount == 0 || inputAmount == 0) return (0, 0, swapDir0to1, startingPrice);
         inputAmount = Math.min(inputAmount, swapDir0to1 ? amount0Target : amount1Target);
     }
 
@@ -883,6 +944,9 @@ contract LiquidityCalculator is ILiquidityCalculator {
                 bool swapDir0to1 = params.swapDir0to1;
                 SwapState memory state = params.state;
                 uint160 sqrtPrice = params.sqrtPrice;
+                if (swapDir0to1 ? amount0Target < state.amount0Target : amount1Target < state.amount1Target) {
+                    state.lastPaidPrice = sqrtPrice;
+                }
                 assembly ("memory-safe") {
                     // Adjust liquidity net based on swap direction
                     // If swapping left (zeroForOne), flip the sign of liquidityNet
