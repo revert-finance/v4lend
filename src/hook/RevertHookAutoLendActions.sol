@@ -203,10 +203,10 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
 
         address feeRecipient = hookFeeController.protocolFeeRecipient();
         if (take0 > 0) {
-            poolManager.take(key.currency0, feeRecipient, take0);
+            NativeAssetLib.takeWrapped(poolManager, weth, key.currency0, feeRecipient, take0);
         }
         if (take1 > 0) {
-            poolManager.take(key.currency1, feeRecipient, take1);
+            NativeAssetLib.takeWrapped(poolManager, weth, key.currency1, feeRecipient, take1);
         }
         emit SendProtocolFee(tokenId, key.currency0, key.currency1, take0, take1, feeRecipient);
 
@@ -298,11 +298,11 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
             if (redeemable != 0) redeemedAmount = vault.redeem(redeemable, address(this), address(this));
             (, uint256 protocolFee) = _processLendingGain(redeemedAmount, FullMath.mulDiv(autoLendAmount, redeemable, shares));
             if (shares > redeemable) SafeERC20.safeTransfer(IERC20(address(vault)), owner, shares - redeemable);
-            NativeAssetLib.unwrapIfNative(weth, lendCurrency, redeemedAmount);
             _resetAutoLendState(tokenId);
             _disablePosition(tokenId);
-            _sendLendingProtocolFee(tokenId, poolKey, lendCurrency, protocolFee);
-            _sendLeftoverTokens(tokenId, poolKey.currency0, poolKey.currency1, owner);
+            Currency payout = lendCurrency.isAddressZero() ? Currency.wrap(address(weth)) : lendCurrency;
+            _sendLendingProtocolFee(tokenId, poolKey, lendCurrency, payout, protocolFee);
+            payout.transfer(owner, redeemedAmount - protocolFee);
 
             emit AutoLendForceExit(tokenId, lendCurrency, redeemedAmount, shares);
             return;
@@ -327,7 +327,7 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
         }
         if (address(lendVault) == address(0)) {
             emit HookAutoLendFailed(address(0), lendCurrency, abi.encodeWithSignature("InvalidConfig()"));
-            emit HookActionFailed(tokenId, Mode.AUTO_LEND);
+            _reportFailure(tokenId, Mode.AUTO_LEND);
             return;
         }
 
@@ -335,7 +335,7 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
             _decreaseLiquidity(poolKey, tokenId, false);
         uint256 lendAmount = isUpperTrigger ? amount1 : amount0;
         if (amount0 == 0 && amount1 == 0) {
-            emit HookActionFailed(tokenId, Mode.AUTO_LEND);
+            _reportFailure(tokenId, Mode.AUTO_LEND);
             return;
         }
 
@@ -357,7 +357,7 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
                     tokenId, poolKey, positionInfo, currency0, currency1, amount0, amount1, owner, isUpperTrigger
                 );
                 emit HookAutoLendFailed(address(lendVault), lendCurrency, abi.encodeWithSignature("InvalidConfig()"));
-                emit HookActionFailed(tokenId, Mode.AUTO_LEND);
+                _reportFailure(tokenId, Mode.AUTO_LEND);
                 return;
             }
 
@@ -381,7 +381,7 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
                 tokenId, poolKey, positionInfo, currency0, currency1, amount0, amount1, owner, isUpperTrigger
             );
             emit HookAutoLendFailed(address(lendVault), lendCurrency, reason);
-            emit HookActionFailed(tokenId, Mode.AUTO_LEND);
+            _reportFailure(tokenId, Mode.AUTO_LEND);
             return;
         }
         SafeERC20.forceApprove(IERC20(depositToken), address(lendVault), 0);
@@ -398,13 +398,13 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
         IERC4626 vault = IERC4626(state.autoLendVault);
         uint256 redeemable = vault.maxRedeem(address(this));
         if (shares > redeemable) shares = redeemable;
-        if (shares == 0) return;
+        if (shares == 0) revert AutomationDeferred();
         try vault.redeem(shares, address(this), address(this)) returns (uint256 amount) {
             uint256 basis = FullMath.mulDiv(state.autoLendAmount, shares, state.autoLendShares);
             _processLendWithdraw(poolKey, tokenId, state.autoLendToken, amount, basis, shares);
         } catch (bytes memory reason) {
             emit HookAutoLendFailed(state.autoLendVault, Currency.wrap(state.autoLendToken), reason);
-            emit HookActionFailed(tokenId, Mode.AUTO_LEND);
+            _reportFailure(tokenId, Mode.AUTO_LEND);
         }
     }
 
@@ -496,9 +496,9 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
             _addPositionTriggers(tokenId, poolKey);
         } else {
             _disablePosition(tokenId);
-            emit HookActionFailed(tokenId, Mode.AUTO_LEND);
+            _reportFailure(tokenId, Mode.AUTO_LEND);
         }
-        _sendLendingProtocolFee(tokenId, poolKey, lendCurrency, protocolFee);
+        _sendLendingProtocolFee(tokenId, poolKey, lendCurrency, lendCurrency, protocolFee);
         _sendLeftoverTokens(tokenId, poolKey.currency0, poolKey.currency1, beneficiary);
 
         emit AutoLendWithdraw(tokenId, lendCurrency, redeemedAmount, redeemedShares);
@@ -524,12 +524,13 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
         uint256 tokenId,
         PoolKey memory poolKey,
         Currency lendCurrency,
+        Currency payout,
         uint256 protocolFee
     ) internal {
         if (protocolFee == 0) return;
 
         address protocolFeeRecipient = hookFeeController.protocolFeeRecipient();
-        lendCurrency.transfer(protocolFeeRecipient, protocolFee);
+        NativeAssetLib.payWrapped(weth, payout, protocolFeeRecipient, protocolFee);
 
         bool isToken0 = poolKey.currency0 == lendCurrency;
         emit SendProtocolFee(

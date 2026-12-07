@@ -87,13 +87,13 @@ contract RevertHookReversalSameTickTest is RevertHookTest {
         lendVault.approveTransform(attackerId, address(hook), true);
         (,, uint256 collateralValue,,) = lendVault.loanInfo(attackerId);
         lendVault.borrow(attackerId, collateralValue * 7490 / 10000);
+        // The pool is initialized at tick zero. Arm the exit before the reversing action so
+        // the walk pops the leverage action first at their shared tick.
+        int24 sharedTrigger = (up ? int24(10) : -int24(10)) * key.tickSpacing;
+        uint256 victimId = _queueExit(key, sharedTrigger, up);
         hook.setPositionConfig(attackerId, _leverageConfig());
         lendVault.borrow(attackerId, collateralValue * 500 / 10000); // above target: a deleverage of a few buckets
 
-        // the victim registers AFTER the attacker at the attacker's trigger tick
-        (,,,,,,, int24 base) = hook.positionStates(attackerId);
-        int24 sharedTrigger = base + (up ? int24(10) : -int24(10)) * key.tickSpacing;
-        uint256 victimId = _queueExit(key, sharedTrigger, up);
         uint128 victimLiquidityBefore = positionManager.getPositionLiquidity(victimId);
         assertGt(victimLiquidityBefore, 0);
         (uint256 debtBefore,,,,) = lendVault.loanInfo(attackerId);

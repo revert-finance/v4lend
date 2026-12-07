@@ -317,6 +317,10 @@ abstract contract RevertHookTriggers is RevertHookState {
 
     /// @notice Adds position triggers based on the current position configuration
     function _addPositionTriggers(uint256 tokenId, PoolKey memory poolKey) internal {
+        _addPositionTriggers(tokenId, poolKey, false);
+    }
+
+    function _addPositionTriggers(uint256 tokenId, PoolKey memory poolKey, bool limitNewTicks) internal {
         PositionConfig storage config = _positionConfigs[tokenId];
 
         if (!PositionModeFlags.hasTriggers(config.modeFlags)) {
@@ -339,7 +343,7 @@ abstract contract RevertHookTriggers is RevertHookState {
 
         (, PositionInfo posInfo) = _getPoolAndPositionInfo(tokenId);
         int24[4] memory ticks = _computeTriggerTicks(tokenId, poolKey, config, posInfo.tickLower(), posInfo.tickUpper());
-        _insertTriggerTicks(poolId, tokenId, ticks);
+        _insertTriggerTicks(poolId, tokenId, ticks, limitNewTicks);
     }
 
     /// @dev Registration guard for the external arming paths (setPositionConfig, a vault remint).
@@ -362,7 +366,7 @@ abstract contract RevertHookTriggers is RevertHookState {
     }
 
     /// @notice Inserts precomputed trigger ticks into the linked lists
-    function _insertTriggerTicks(PoolId poolId, uint256 tokenId, int24[4] memory ticks) internal {
+    function _insertTriggerTicks(PoolId poolId, uint256 tokenId, int24[4] memory ticks, bool limitNewTicks) internal {
         TickLinkedList.List storage lowerList = _lowerTriggerAfterSwap[poolId];
         TickLinkedList.List storage upperList = _upperTriggerAfterSwap[poolId];
 
@@ -370,10 +374,17 @@ abstract contract RevertHookTriggers is RevertHookState {
             upperList.increasing = true;
         }
 
-        if (ticks[0] != type(int24).min) lowerList.insert(ticks[0], tokenId);
-        if (ticks[1] != type(int24).min) lowerList.insert(ticks[1], tokenId);
-        if (ticks[2] != type(int24).max) upperList.insert(ticks[2], tokenId);
-        if (ticks[3] != type(int24).max) upperList.insert(ticks[3], tokenId);
+        if (ticks[0] != type(int24).min) _insertTrigger(lowerList, ticks[0], tokenId, limitNewTicks);
+        if (ticks[1] != type(int24).min) _insertTrigger(lowerList, ticks[1], tokenId, limitNewTicks);
+        if (ticks[2] != type(int24).max) _insertTrigger(upperList, ticks[2], tokenId, limitNewTicks);
+        if (ticks[3] != type(int24).max) _insertTrigger(upperList, ticks[3], tokenId, limitNewTicks);
+    }
+
+    function _insertTrigger(TickLinkedList.List storage list, int24 tick, uint256 tokenId, bool limitNewTicks) private {
+        if (limitNewTicks && list.size >= 256 && list.tokenIds[tick].length == 0) {
+            revert TickLinkedList.TickLimitExceeded();
+        }
+        list.insert(tick, tokenId);
     }
 
     /// @notice Removes position triggers based on the current position configuration

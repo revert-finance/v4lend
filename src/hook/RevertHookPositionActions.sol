@@ -8,6 +8,7 @@ import {Currency, CurrencyLibrary} from "@uniswap/v4-core/src/types/Currency.sol
 import {PositionInfo} from "@uniswap/v4-periphery/src/libraries/PositionInfoLibrary.sol";
 import {IPermit2} from "@uniswap/v4-periphery/lib/permit2/src/interfaces/IPermit2.sol";
 
+import {NativeAssetLib} from "../shared/NativeAssetLib.sol";
 import {ILiquidityCalculator} from "../shared/math/LiquidityCalculator.sol";
 import {IVault} from "../vault/interfaces/IVault.sol";
 import {IV4Oracle} from "../oracle/interfaces/IV4Oracle.sol";
@@ -24,6 +25,7 @@ contract RevertHookPositionActions is RevertHookActionBase {
     using CurrencyLibrary for Currency;
 
     RevertHookCollectActions public immutable collectActions;
+    error RemintFailed();
 
     constructor(
         IPermit2 _permit2,
@@ -65,7 +67,8 @@ contract RevertHookPositionActions is RevertHookActionBase {
                 (, bool lendInPool) = _lendCurrency(poolKey, lendAsset);
                 if (!lendInPool) {
                     emit AutoExitIncompatibleVaultAsset(tokenId, owner, lendAsset);
-                    emit HookActionFailed(tokenId, Mode.AUTO_EXIT);
+                    _reportFailure(tokenId, Mode.AUTO_EXIT);
+                    _removePositionTriggers(tokenId, poolKey);
                     _disablePosition(tokenId);
                     return;
                 }
@@ -76,7 +79,7 @@ contract RevertHookPositionActions is RevertHookActionBase {
         (Currency currency0, Currency currency1, uint256 amount0, uint256 amount1) =
             _decreaseLiquidity(poolKey, tokenId, false);
         if (amount0 == 0 && amount1 == 0) {
-            emit HookActionFailed(tokenId, Mode.AUTO_EXIT);
+            _reportFailure(tokenId, Mode.AUTO_EXIT);
             return;
         }
 
@@ -95,17 +98,19 @@ contract RevertHookPositionActions is RevertHookActionBase {
             (amount0, amount1) = _applyBalanceDelta(swapDelta, amount0, amount1);
         }
 
-        _finishAutoExit(tokenId, currency0, currency1, amount0, amount1, beneficiary);
+        _finishAutoExit(tokenId, poolKey, currency0, currency1, amount0, amount1, beneficiary);
     }
 
     function _finishAutoExit(
         uint256 tokenId,
+        PoolKey memory poolKey,
         Currency currency0,
         Currency currency1,
         uint256 amount0,
         uint256 amount1,
         address beneficiary
     ) internal {
+        _removePositionTriggers(tokenId, poolKey);
         _sendLeftoverTokens(tokenId, currency0, currency1, beneficiary);
         _disablePosition(tokenId);
 
@@ -138,7 +143,7 @@ contract RevertHookPositionActions is RevertHookActionBase {
             (PoolKey memory route, bool samePool) = _resolveSwapPool(poolKey, sellToken0);
             if (!samePool) _validateSwapPoolPrice(route);
             (bool ok, bytes memory data) = address(swapActions).delegatecall(abi.encodeCall(
-                swapActions.executeSwapExactOut, (route, sellToken0, currentDebt - lendAmount, availableInput, tokenId)
+                swapActions.executeSwapExactOut, (route, sellToken0, currentDebt - lendAmount, availableInput, tokenId, weth)
             ));
             BalanceDelta delta;
             if (ok) {
@@ -170,11 +175,13 @@ contract RevertHookPositionActions is RevertHookActionBase {
             }
             if (remainingDebt != 0) {
                 (remainingDebt,,,,) = vault.loanInfo(tokenId);
-                _repayDebtToVault(tokenId, vault, lendToken, lendAsset, sellToken0 ? amount1 : amount0, remainingDebt);
+                uint256 secondPayment = _repayDebtToVault(tokenId, vault, lendToken, lendAsset, sellToken0 ? amount1 : amount0, remainingDebt);
+                if (sellToken0) amount1 -= secondPayment;
+                else amount0 -= secondPayment;
             }
         }
 
-        _finishAutoExit(tokenId, currency0, currency1, amount0, amount1, beneficiary);
+        _finishAutoExit(tokenId, poolKey, currency0, currency1, amount0, amount1, beneficiary);
     }
 
     function _shouldSwapOnAutoExit(uint256 tokenId, bool isUpperTrigger) internal view returns (bool) {
@@ -215,7 +222,7 @@ contract RevertHookPositionActions is RevertHookActionBase {
         (Currency currency0, Currency currency1, uint256 amount0, uint256 amount1) =
             _decreaseLiquidity(poolKey, tokenId, false);
         if (amount0 == 0 && amount1 == 0) {
-            emit HookActionFailed(tokenId, Mode.AUTO_RANGE);
+            _reportFailure(tokenId, Mode.AUTO_RANGE);
             return;
         }
 
@@ -233,33 +240,7 @@ contract RevertHookPositionActions is RevertHookActionBase {
             // forge-lint: disable-next-line(unsafe-typecast)
         ) = _mintPosition(poolKey, newTickLower, newTickUpper, uint128(amount0), uint128(amount1), owner);
 
-        if (newTokenId == 0) {
-            // If remint fails, restore liquidity on the original position without re-arming the consumed trigger.
-            (amount0, amount1) = _calculateAndSwap(
-                tokenId,
-                poolKey,
-                oldPositionInfo.tickLower(),
-                oldPositionInfo.tickUpper(),
-                amount0,
-                amount1,
-                Mode.AUTO_RANGE
-            );
-            _approvePair(currency0, currency1, amount0, amount1);
-            (
-                uint256 restored0,
-                uint256 restored1
-                // forge-lint: disable-next-line(unsafe-typecast)
-            ) = _increaseLiquidity(tokenId, poolKey, oldPositionInfo, uint128(amount0), uint128(amount1));
-            _sendLeftoverTokens(tokenId, currency0, currency1, beneficiary);
-            if (restored0 > 0 || restored1 > 0) {
-                _removePositionTriggers(tokenId, poolKey);
-                _deactivatePosition(tokenId);
-            } else {
-                _disablePosition(tokenId);
-            }
-            emit HookActionFailed(tokenId, Mode.AUTO_RANGE);
-            return;
-        }
+        if (newTokenId == 0) revert RemintFailed();
 
         // Send leftover tokens and copy config to new position
         _sendLeftoverTokens(tokenId, currency0, currency1, beneficiary);

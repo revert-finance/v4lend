@@ -108,11 +108,12 @@ abstract contract RevertHookConfig is RevertHookImmediate {
 
         _positionConfigs[tokenId] = config;
         delete autoLeverageNeedsAttention[tokenId];
+        delete _positionStates[tokenId].deferrals;
         _syncAutoLeverageBaseTick(tokenId, poolKey, config.modeFlags);
         if (PositionModeFlags.hasTriggers(config.modeFlags)) {
             _requireTriggerCursorFresh(poolKey.toId(), poolKey.tickSpacing);
         }
-        _addPositionTriggers(tokenId, poolKey);
+        _addPositionTriggers(tokenId, poolKey, true);
 
         _syncActivation(tokenId, poolKey, config, checkImmediateExecution);
         if (PositionModeFlags.isNone(config.modeFlags)) {

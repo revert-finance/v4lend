@@ -110,6 +110,15 @@ contract RevertHookOracleOvershootTest is RevertHookTest {
         (,, uint256 collateralValue,,) = vault.loanInfo(tokenId);
         uint256 targetDebt = collateralValue * 7490 / 10000;
         vault.borrow(tokenId, targetDebt);
+        // Queue the exits first so the leverage action pops first at the shared tick.
+        (, int24 liveTick,,) = StateLibrary.getSlot0(poolManager, key.toId());
+        int24 firstTrigger = _bucket(liveTick, key.tickSpacing) + (up ? int24(10) : -int24(10)) * key.tickSpacing;
+        uint256 sameTickExit;
+        uint256 laterTickExit;
+        if (queueExits) {
+            sameTickExit = _queueExit(key, firstTrigger, up);
+            laterTickExit = _queueExit(key, firstTrigger + (up ? key.tickSpacing : -key.tickSpacing), up);
+        }
         hook.setPositionConfig(
             tokenId,
             RevertHookState.PositionConfig({
@@ -132,13 +141,6 @@ contract RevertHookOracleOvershootTest is RevertHookTest {
 
         int24 cursorBefore = hook.tickLowerLasts(key.toId());
         (,,,,,,, int24 baseBefore) = hook.positionStates(tokenId);
-        int24 firstTrigger = baseBefore + (up ? int24(10) : -int24(10)) * key.tickSpacing;
-        uint256 sameTickExit;
-        uint256 laterTickExit;
-        if (queueExits) {
-            sameTickExit = _queueExit(key, firstTrigger, up);
-            laterTickExit = _queueExit(key, firstTrigger + (up ? key.tickSpacing : -key.tickSpacing), up);
-        }
         assertEq(cursorBefore, baseBefore);
         (uint256 debtBeforeAction,,,,) = vault.loanInfo(tokenId);
 

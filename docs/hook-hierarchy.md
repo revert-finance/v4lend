@@ -75,6 +75,7 @@ graph TD
     S --> T["RevertHookTriggers"]
     T --> L["RevertHookLookupBase"]
 
+    L --> DA["RevertHookDispatchActions"]
     L --> AB["RevertHookActionBase"]
     AB --> PA["RevertHookPositionActions"]
     AB --> AL["RevertHookAutoLendActions"]
@@ -112,7 +113,7 @@ RevertHookTriggers
 RevertHookLookupBase
 ```
 
-All five delegatecall targets (`RevertHookPositionActions`, `RevertHookAutoLendActions`, `RevertHookAutoLeverageActions`, `RevertHookMigrationActions`, `RevertHookSwapActions`) must produce a `forge inspect <C> storage-layout` byte-identical to `RevertHook`'s. Note `RevertHookSwapActions` stops at `RevertHookState`, so a field added to `RevertHookTriggers` or `RevertHookLookupBase` does not shift it, while a field added to `RevertHookSwapActions` itself would collide with the hook's `RevertHookTriggers` slots.
+All six delegatecall targets (`RevertHookDispatchActions`, `RevertHookPositionActions`, `RevertHookAutoLendActions`, `RevertHookAutoLeverageActions`, `RevertHookMigrationActions`, `RevertHookSwapActions`) must produce a `forge inspect <C> storage-layout` byte-identical to `RevertHook`'s. Note `RevertHookSwapActions` stops at `RevertHookState`, so a field added to `RevertHookTriggers` or `RevertHookLookupBase` does not shift it, while a field added to `RevertHookSwapActions` itself would collide with the hook's `RevertHookTriggers` slots.
 
 That means future mutable storage changes must be made carefully:
 - safe: add shared mutable storage at the END of `RevertHookState` (all four targets see it)

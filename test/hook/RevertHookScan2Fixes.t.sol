@@ -131,7 +131,7 @@ contract RevertHookScan2FixesTest is RevertHookTest {
         });
         Vm.Log[] memory logs = vm.getRecordedLogs();
 
-        assertFalse(_sawIndexed(logs, RevertHookState.HookActionFailed.selector, token3Id), "remint must not fail");
+        assertFalse(_sawIndexed(logs, keccak256("HookActionFailed(uint256,uint8)"), token3Id), "remint must not fail");
         assertEq(positionManager.getPositionLiquidity(token3Id), 0, "old position drained");
         assertGt(positionManager.getPositionLiquidity(replacementId), 0, "replacement minted");
         (, PositionInfoView memory info) = _positionInfo(replacementId);
@@ -193,7 +193,7 @@ contract RevertHookScan2FixesTest is RevertHookTest {
         Vm.Log[] memory logs = vm.getRecordedLogs();
         assertTrue(
             _sawIndexed(logs, RevertHookState.AutoLeverage.selector, token2Id)
-                || _sawIndexed(logs, RevertHookState.HookActionFailed.selector, token2Id),
+                || _sawIndexed(logs, keccak256("HookActionFailed(uint256,uint8)"), token2Id),
             "immediate leverage dispatched inside the window"
         );
     }
