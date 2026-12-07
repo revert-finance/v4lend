@@ -61,8 +61,8 @@ contract RevertHookNetCollateralTest is RevertHookTest {
         uint256 before1 = currency1.balanceOf(address(this));
         positionManager.modifyLiquidities(abi.encode(abi.encodePacked(uint8(Actions.INCREASE_LIQUIDITY),
             uint8(Actions.DECREASE_LIQUIDITY),uint8(Actions.TAKE_PAIR)),params),block.timestamp);
-        uint256 paid = (currency0.balanceOf(address(this))-before0)*p0/(2**96)
-            + (currency1.balanceOf(address(this))-before1)*p1/(2**96);
+        uint256 paid = (currency0.balanceOf(address(this))-before0)*p0/(2**96)*p0/(2**96)
+            + (currency1.balanceOf(address(this))-before1)*p1/(2**96)*p1/(2**96);
         // Oracle-price versus spot-price settlement may differ slightly; a proportional net
         // quote underpays by about 44% in this case, far outside this 0.1% tolerance.
         assertApproxEqRel(paid,target,1e15);

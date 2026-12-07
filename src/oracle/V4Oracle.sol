@@ -23,7 +23,7 @@ import {LiquidityAmounts} from "@uniswap/v4-core/test/utils/LiquidityAmounts.sol
 import {Constants} from "../shared/Constants.sol";
 import {IRemintMigrationHook} from "../vault/interfaces/IRemintMigrationHook.sol";
 import {IPositionFeeQuoter} from "./interfaces/IPositionFeeQuoter.sol";
-import {IV4Oracle} from "./interfaces/IV4Oracle.sol";
+import {IV4Oracle, SqrtPriceQuote} from "./interfaces/IV4Oracle.sol";
 
 // Chainlink Price Feed Interface
 interface AggregatorV3Interface {
@@ -257,19 +257,19 @@ contract V4Oracle is IV4Oracle, Ownable2Step, Constants {
         uint128 fees1,
         uint256 owed0,
         uint256 owed1,
-        uint256 priceTokenX96
+        uint256 sqrtQuotePriceX96
     ) internal pure returns (uint256 value, uint256 feeValue) {
         uint256 short0 = owed0 > amount0 + fees0 ? owed0 - amount0 - fees0 : 0;
         uint256 short1 = owed1 > amount1 + fees1 ? owed1 - amount1 - fees1 : 0;
         (amount0, fees0) = _netCurrency(amount0, fees0, owed0);
         (amount1, fees1) = _netCurrency(amount1, fees1, owed1);
-        value = FullMath.mulDiv(state.price0X96, amount0 + fees0, priceTokenX96)
-            + FullMath.mulDiv(state.price1X96, amount1 + fees1, priceTokenX96);
-        uint256 shortfall = Math.mulDiv(short0, state.price0X96, priceTokenX96, Math.Rounding.Ceil)
-            + Math.mulDiv(short1, state.price1X96, priceTokenX96, Math.Rounding.Ceil);
+        value = SqrtPriceQuote.value(amount0 + fees0, state.sqrtPrice0X96, sqrtQuotePriceX96, false)
+            + SqrtPriceQuote.value(amount1 + fees1, state.sqrtPrice1X96, sqrtQuotePriceX96, false);
+        uint256 shortfall = SqrtPriceQuote.value(short0, state.sqrtPrice0X96, sqrtQuotePriceX96, true)
+            + SqrtPriceQuote.value(short1, state.sqrtPrice1X96, sqrtQuotePriceX96, true);
         value = shortfall >= value ? 0 : value - shortfall;
-        feeValue = FullMath.mulDiv(state.price0X96, fees0, priceTokenX96)
-            + FullMath.mulDiv(state.price1X96, fees1, priceTokenX96);
+        feeValue = SqrtPriceQuote.value(fees0, state.sqrtPrice0X96, sqrtQuotePriceX96, false)
+            + SqrtPriceQuote.value(fees1, state.sqrtPrice1X96, sqrtQuotePriceX96, false);
     }
 
     /// @notice Size a fee-first withdrawal, accounting for fixed liabilities consuming principal.
@@ -279,27 +279,27 @@ contract V4Oracle is IV4Oracle, Ownable2Step, Constants {
     function getLiquidityForValue(uint256 tokenId, address quoteToken, uint256 target)
         external
         view
-        returns (uint128, uint256 price0X96, uint256 price1X96, uint256 quotePrice)
+        returns (uint128, uint256 sqrtPrice0X96, uint256 sqrtPrice1X96, uint256 quotePrice)
     {
         PositionState memory state = _loadPositionState(tokenId);
         (uint256 a0,uint256 a1) = _getAmounts(state);
         (uint128 f0,uint128 f1) = _getFees(state);
         (uint256 owed0,uint256 owed1) = _feeObligation(state,f0,f1);
         quotePrice = _quoteTokenPrice(state, quoteToken);
-        price0X96 = state.price0X96;
-        price1X96 = state.price1X96;
+        sqrtPrice0X96 = state.sqrtPrice0X96;
+        sqrtPrice1X96 = state.sqrtPrice1X96;
         uint256 c0 = owed0 > f0 ? owed0-f0 : 0;
         uint256 c1 = owed1 > f1 ? owed1-f1 : 0;
         // A legacy fee collector can defer an obligation beyond the live principal.
         // Realize the full position in that case; fundable partial removals retain the floors below.
         (uint256 live0, uint256 live1) = _liveAmounts(state);
-        if (live0 < c0 || live1 < c1) return (state.liquidity, price0X96, price1X96, quotePrice);
+        if (live0 < c0 || live1 < c1) return (state.liquidity, sqrtPrice0X96, sqrtPrice1X96, quotePrice);
         (uint256 value,uint256 netFeeValue) = _netValues(state,a0,a1,f0,f1,owed0,owed1,quotePrice);
-        if (target >= value) return (state.liquidity, price0X96, price1X96, quotePrice);
-        uint256 charge = Math.mulDiv(c0,state.price0X96,quotePrice,Math.Rounding.Ceil)
-            + Math.mulDiv(c1,state.price1X96,quotePrice,Math.Rounding.Ceil);
-        uint256 principalValue = FullMath.mulDiv(a0,state.price0X96,quotePrice)
-            + FullMath.mulDiv(a1,state.price1X96,quotePrice);
+        if (target >= value) return (state.liquidity, sqrtPrice0X96, sqrtPrice1X96, quotePrice);
+        uint256 charge = SqrtPriceQuote.value(c0,state.sqrtPrice0X96,quotePrice,true)
+            + SqrtPriceQuote.value(c1,state.sqrtPrice1X96,quotePrice,true);
+        uint256 principalValue = SqrtPriceQuote.value(a0,state.sqrtPrice0X96,quotePrice,false)
+            + SqrtPriceQuote.value(a1,state.sqrtPrice1X96,quotePrice,false);
         uint256 needed = target + charge > netFeeValue ? target + charge - netFeeValue : 0;
         // A principal whose floored quote is zero (each leg worth less than one quote unit, e.g. a sub-Q96
         // per-unit price with a real amount) cannot be split by value; when more value is still needed the
@@ -314,7 +314,7 @@ contract V4Oracle is IV4Oracle, Ownable2Step, Constants {
         if (c0 != 0) liquidity = Math.max(liquidity, Math.mulDiv(c0, state.liquidity, live0, Math.Rounding.Ceil));
         if (c1 != 0) liquidity = Math.max(liquidity, Math.mulDiv(c1, state.liquidity, live1, Math.Rounding.Ceil));
         // forge-lint: disable-next-line(unsafe-typecast)
-        return (uint128(Math.min(liquidity,state.liquidity)), price0X96, price1X96, quotePrice);
+        return (uint128(Math.min(liquidity,state.liquidity)), sqrtPrice0X96, sqrtPrice1X96, quotePrice);
     }
 
     // token => config mapping
@@ -359,9 +359,9 @@ contract V4Oracle is IV4Oracle, Ownable2Step, Constants {
         }
         _requireSequencerUp();
 
-        (uint256 price0X96, uint256 chainlinkReferencePriceX96) = _getReferenceTokenPriceX96(token0, 0);
-        (uint256 price1X96,) = _getReferenceTokenPriceX96(token1, chainlinkReferencePriceX96);
-        uint256 sqrtPriceX96 = _sqrtPriceX96FromPriceX96(FullMath.mulDiv(price0X96, Q96, price1X96));
+        (uint256 sqrtPrice0X96, uint256 chainlinkReferencePriceX96) = _getReferenceTokenSqrtPriceX96(token0, 0);
+        (uint256 sqrtPrice1X96,) = _getReferenceTokenSqrtPriceX96(token1, chainlinkReferencePriceX96);
+        uint256 sqrtPriceX96 = FullMath.mulDiv(sqrtPrice0X96, Q96, sqrtPrice1X96);
         // Callers use this value numerically (swap floors, oracle ticks), so a ratio outside the
         // sqrt-price domain is reported as such instead of surfacing as a SafeCast revert (above)
         // or a silent zero (below).
@@ -378,30 +378,30 @@ contract V4Oracle is IV4Oracle, Ownable2Step, Constants {
     /// @param token Token address to quote the position value in (use address(0) for native ETH)
     /// @return value Total value of complete position (liquidity + fees) at Oracle prices in the specified token
     /// @return feeValue Value of uncollected fees only at Oracle prices in the specified token
-    /// @return price0X96 Price of token0 normalized to Q96 format in the specified token
-    /// @return price1X96 Price of token1 normalized to Q96 format in the specified token
+    /// @return sqrtPrice0X96 Price of token0 normalized to Q96 format in the specified token
+    /// @return sqrtPrice1X96 Price of token1 normalized to Q96 format in the specified token
     function getValue(uint256 tokenId, address token)
         public
         view
         override
-        returns (uint256 value, uint256 feeValue, uint256 price0X96, uint256 price1X96)
+        returns (uint256 value, uint256 feeValue, uint256 sqrtPrice0X96, uint256 sqrtPrice1X96)
     {
         PositionState memory state = _loadPositionState(tokenId);
         (uint256 amount0, uint256 amount1) = _getAmounts(state);
         (uint128 fees0, uint128 fees1) = _getFees(state);
         (uint256 owed0, uint256 owed1) = _feeObligation(state, fees0, fees1);
 
-        uint256 priceTokenX96 = _quoteTokenPrice(state, token);
+        uint256 sqrtQuotePriceX96 = _quoteTokenPrice(state, token);
 
-        (value, feeValue) = _netValues(state, amount0, amount1, fees0, fees1, owed0, owed1, priceTokenX96);
-        price0X96 = FullMath.mulDiv(state.price0X96, Q96, priceTokenX96);
-        price1X96 = FullMath.mulDiv(state.price1X96, Q96, priceTokenX96);
+        (value, feeValue) = _netValues(state, amount0, amount1, fees0, fees1, owed0, owed1, sqrtQuotePriceX96);
+        sqrtPrice0X96 = FullMath.mulDiv(state.sqrtPrice0X96, Q96, sqrtQuotePriceX96);
+        sqrtPrice1X96 = FullMath.mulDiv(state.sqrtPrice1X96, Q96, sqrtQuotePriceX96);
     }
 
     function _quoteTokenPrice(PositionState memory state, address token) internal view returns (uint256 price) {
-        if (state.currency0 == Currency.wrap(token)) return state.price0X96;
-        if (state.currency1 == Currency.wrap(token)) return state.price1X96;
-        (price,) = _getReferenceTokenPriceX96(token, state.cachedChainlinkReferencePriceX96);
+        if (state.currency0 == Currency.wrap(token)) return state.sqrtPrice0X96;
+        if (state.currency1 == Currency.wrap(token)) return state.sqrtPrice1X96;
+        (price,) = _getReferenceTokenSqrtPriceX96(token, state.cachedChainlinkReferencePriceX96);
     }
 
     /// @notice Gets liquidity and uncollected fees for a V4 position by tokenId
@@ -581,7 +581,7 @@ contract V4Oracle is IV4Oracle, Ownable2Step, Constants {
     /// @param cachedChainlinkReferencePriceX96 Cached price of reference token to avoid redundant Chainlink calls
     /// @return priceX96 Price of token relative to reference token in Q96 format
     /// @return chainlinkReferencePriceX96 Chainlink price of reference token used for calculation
-    function _getReferenceTokenPriceX96(address token, uint256 cachedChainlinkReferencePriceX96)
+    function _getReferenceTokenSqrtPriceX96(address token, uint256 cachedChainlinkReferencePriceX96)
         internal
         view
         returns (uint256 priceX96, uint256 chainlinkReferencePriceX96)
@@ -622,7 +622,7 @@ contract V4Oracle is IV4Oracle, Ownable2Step, Constants {
                 _requireTokenDecimals(token, feedConfig.tokenDecimals);
             }
             uint256 referencePriceX96 =
-                _normalizeChainlinkPrice(feedConfig, chainlinkPriceX96, chainlinkReferencePriceX96);
+                _sqrtPriceFromRatio(_normalizeChainlinkPrice(feedConfig, chainlinkPriceX96, chainlinkReferencePriceX96), Q96);
 
             if (mode == Mode.TWAP_CHAINLINK_VERIFY) {
                 verifyPriceX96 = referencePriceX96;
@@ -642,7 +642,7 @@ contract V4Oracle is IV4Oracle, Ownable2Step, Constants {
                 }
                 _requireTokenDecimals(feedConfig.twapTokenAlias, feedConfig.tokenDecimals);
             }
-            uint256 twapPriceX96 = _getTWAPPriceX96(feedConfig);
+            uint256 twapPriceX96 = _sqrtPriceFromRatio(_getTWAPPriceX96(feedConfig), Q96);
             if (mode == Mode.CHAINLINK_TWAP_VERIFY) {
                 verifyPriceX96 = twapPriceX96;
             } else {
@@ -863,7 +863,9 @@ contract V4Oracle is IV4Oracle, Ownable2Step, Constants {
 
         uint256 difference = priceX96 >= verifyPriceX96 ? priceX96 - verifyPriceX96 : verifyPriceX96 - priceX96;
 
-        if (FullMath.mulDiv(difference, 10000, verifyPriceX96) > maxDifferenceX10000) {
+        // A symmetric half-band in square-root space differs from the linear price band
+        // by (bps / 20_000)^2 in relative price, e.g. one basis point at 200 bps.
+        if (difference > Math.mulDiv(verifyPriceX96, maxDifferenceX10000, 20_000)) {
             revert PriceDifferenceExceeded();
         }
     }
@@ -884,8 +886,8 @@ contract V4Oracle is IV4Oracle, Ownable2Step, Constants {
         int24 tick;
         uint160 sqrtPriceX96Lower;
         uint160 sqrtPriceX96Upper;
-        uint256 price0X96;
-        uint256 price1X96;
+        uint256 sqrtPrice0X96;
+        uint256 sqrtPrice1X96;
         uint160 derivedSqrtPriceX96;
         uint256 cachedChainlinkReferencePriceX96;
     }
@@ -917,17 +919,16 @@ contract V4Oracle is IV4Oracle, Ownable2Step, Constants {
         (state.sqrtPriceX96, state.tick,,) = StateLibrary.getSlot0(poolManager, state.poolId);
 
         // Get price data from chainlink feeds
-        (state.price0X96, state.cachedChainlinkReferencePriceX96) =
-            _getReferenceTokenPriceX96(Currency.unwrap(state.currency0), state.cachedChainlinkReferencePriceX96);
-        (state.price1X96,) =
-            _getReferenceTokenPriceX96(Currency.unwrap(state.currency1), state.cachedChainlinkReferencePriceX96);
+        (state.sqrtPrice0X96, state.cachedChainlinkReferencePriceX96) =
+            _getReferenceTokenSqrtPriceX96(Currency.unwrap(state.currency0), state.cachedChainlinkReferencePriceX96);
+        (state.sqrtPrice1X96,) =
+            _getReferenceTokenSqrtPriceX96(Currency.unwrap(state.currency1), state.cachedChainlinkReferencePriceX96);
 
         // Check derived pool price for manipulation attacks
-        uint256 derivedPoolPriceX96 = FullMath.mulDiv(state.price0X96, Q96, state.price1X96);
+        uint256 derivedSqrtPriceX96 = FullMath.mulDiv(state.sqrtPrice0X96, Q96, state.sqrtPrice1X96);
 
         // Current pool price
-        uint256 priceX96 = _priceX96FromSqrtPriceX96(state.sqrtPriceX96);
-        _requireMaxDifference(priceX96, derivedPoolPriceX96, maxPoolPriceDifference);
+        _requireMaxDifference(state.sqrtPriceX96, derivedSqrtPriceX96, maxPoolPriceDifference);
 
         // Derived sqrt price, used only to split the position's liquidity into token amounts.
         // That split saturates outside the position's tick range, and no range extends past the
@@ -936,7 +937,6 @@ contract V4Oracle is IV4Oracle, Ownable2Step, Constants {
         // honest feed ratio a fraction of a percent higher still passes the deviation check but
         // overflows uint160 (MAX_SQRT_PRICE is within 0.01% of it); an unchecked cast would then
         // revert here and block valuation, health checks and liquidation of the position.
-        uint256 derivedSqrtPriceX96 = _sqrtPriceX96FromPriceX96(derivedPoolPriceX96);
         if (derivedSqrtPriceX96 > TickMath.MAX_SQRT_PRICE) {
             derivedSqrtPriceX96 = TickMath.MAX_SQRT_PRICE;
         } else if (derivedSqrtPriceX96 < TickMath.MIN_SQRT_PRICE) {
@@ -953,13 +953,6 @@ contract V4Oracle is IV4Oracle, Ownable2Step, Constants {
 
     function _priceX96FromSqrtPriceX96(uint160 sqrtPriceX96) internal pure returns (uint256) {
         return FullMath.mulDiv(uint256(sqrtPriceX96), uint256(sqrtPriceX96), Q96);
-    }
-
-    /// @dev Inverse of _priceX96FromSqrtPriceX96 (sqrt(p * 2^96) * 2^48 = sqrt(p) * 2^96). Returns
-    ///      uint256: the result exceeds uint160 for price ratios above ~2^128, which callers decide
-    ///      how to treat.
-    function _sqrtPriceX96FromPriceX96(uint256 priceX96) internal pure returns (uint256) {
-        return _sqrtPriceFromRatio(priceX96, Q96);
     }
 
     /// @dev Scale before taking the square root. For ratios >= 2^64 retain as many

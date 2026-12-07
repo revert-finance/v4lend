@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity ^0.8.26;
 
+import {SqrtPriceQuote} from "src/oracle/interfaces/IV4Oracle.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
@@ -209,7 +210,7 @@ contract V4OracleSettlementBoundTest is BaseTest {
 
         // the oracle keeps valuing the position (a snapshot bound here was the V4LE-156 liquidation lockout)
         (uint256 value,, uint256 price0X96,) = oracle.getValue(tokenId, Currency.unwrap(currency1));
-        assertEq(value, FullMath.mulDiv(price0X96, derived0, Q96), "valued at the derived composition");
+        assertApproxEqRel(value, SqrtPriceQuote.value(derived0, price0X96, Q96, false), 1, "valued at the derived composition");
         oracle.getPositionBreakdown(tokenId);
         (uint128 sized,,,) = oracle.getLiquidityForValue(tokenId, Currency.unwrap(currency1), value);
         assertEq(sized, liquidity, "sized whole");
@@ -224,7 +225,7 @@ contract V4OracleSettlementBoundTest is BaseTest {
         assertGt(live1, V4_SETTLEMENT_BOUND / 8, "control: still a huge position");
 
         (uint256 value, uint256 feeValue, uint256 price0X96,) = oracle.getValue(tokenId, Currency.unwrap(currency1));
-        assertEq(value, FullMath.mulDiv(price0X96, derived0, Q96), "valued at the derived composition");
+        assertApproxEqRel(value, SqrtPriceQuote.value(derived0, price0X96, Q96, false), 1, "valued at the derived composition");
         assertEq(feeValue, 0);
 
         // v4 ground truth: one decrease settles all of it at the live price
