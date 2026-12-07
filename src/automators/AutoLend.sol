@@ -58,6 +58,7 @@ contract AutoLend is Automator {
         uint256 shares;
         uint256 amount;
         address vault;
+        uint64 rewardX64;
     }
 
     /// @notice Owner-configured ERC4626 vaults per token address
@@ -214,7 +215,7 @@ contract AutoLend is Automator {
         }
 
         lendStates[params.tokenId] =
-            LendState({lentToken: idleTokenAddr, shares: shares, amount: idleAmount, vault: address(lendVault)});
+            LendState({lentToken: idleTokenAddr, shares: shares, amount: idleAmount, vault: address(lendVault), rewardX64: config.maxRewardX64});
         vaultPositionCount[address(lendVault)]++;
         custodiedShares[address(lendVault)] += shares;
 
@@ -271,7 +272,7 @@ contract AutoLend is Automator {
         custodiedShares[state.vault] -= sharesToRedeem;
         uint256 redeemedAmount = IERC4626(state.vault).redeem(sharesToRedeem, address(this), address(this));
 
-        if (params.rewardX64 > config.maxRewardX64) {
+        if (params.rewardX64 > state.rewardX64) {
             revert ExceedsMaxReward();
         }
 
@@ -394,7 +395,7 @@ contract AutoLend is Automator {
             uint256 principalRedeemed = _principalFor(state, sharesToRedeem);
             uint256 yieldAmount = redeemedAmount > principalRedeemed ? redeemedAmount - principalRedeemed : 0;
             (redeemedAmount, protocolFee) =
-                _calculateProtocolFee(redeemedAmount, yieldAmount, positionConfigs[tokenId].maxRewardX64);
+                _calculateProtocolFee(redeemedAmount, yieldAmount, state.rewardX64);
         }
 
         // If lent token is native ETH (stored as WETH in vault), unwrap the full redeemed amount so
