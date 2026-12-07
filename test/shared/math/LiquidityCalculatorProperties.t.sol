@@ -94,4 +94,14 @@ contract LiquidityCalculatorPropertiesTest is Test {
         assertLe(input, holding);
         assertLe(end, TickMath.getSqrtPriceAtTick(120));
     }
+
+    function testV4LE6521_AnalyticPlannerHasAFixedReadBudget() public {
+        pool.tickSpacing = 1;
+        _pool(Q96, 0, 3000);
+        uint256 beforeGas = gasleft();
+        (uint256 input, uint256 output,,) = calculator.calculateSamePool(pool, 800000, 800100, 0, 1 ether);
+        assertLt(beforeGas - gasleft(), 1100000);
+        assertEq(input, 0);
+        assertEq(output, 0);
+    }
 }
