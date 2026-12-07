@@ -7,6 +7,15 @@ import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {PositionInfo} from "@uniswap/v4-periphery/src/libraries/PositionInfoLibrary.sol";
 
+import {Actions} from "@uniswap/v4-periphery/src/libraries/Actions.sol";
+import {IV4Router} from "@uniswap/v4-periphery/src/interfaces/IV4Router.sol";
+import {PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
+import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
+import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
+import {LiquidityAmounts} from "@uniswap/v4-core/test/utils/LiquidityAmounts.sol";
+import {Swapper} from "src/shared/swap/Swapper.sol";
+import {Vm} from "forge-std/Vm.sol";
+
 import {AutoRange} from "../../src/automators/AutoRange.sol";
 import {Constants} from "src/shared/Constants.sol";
 import {AutomatorTestBase} from "./AutomatorTestBase.sol";
@@ -106,6 +115,49 @@ contract AutoRangeTest is AutomatorTestBase {
     }
 
     // --- Execute Tests ---
+
+    function testV4LE443_RemintUsesPostSwapPoolPrice() public {
+        PoolKey memory key = _createPool();
+        _createFullRangePosition(key);
+        uint256 id = _createNarrowPosition(key);
+        vm.startPrank(WHALE_ACCOUNT);
+        autoRange.configToken(id, address(0), AutoRange.PositionConfig(1, 1, -120, 120, 10000, 10000, 0, false));
+        IERC721(address(positionManager)).setApprovalForAll(address(autoRange), true);
+        vm.stopPrank();
+        _swapExactInputSingle(key, true, 10000e6, 0);
+
+        // The old position is below range. Its token1 at remint comes from this same-pool swap.
+        uint128 sold = 1e5;
+        bytes[] memory args = new bytes[](3);
+        args[0] = abi.encode(IV4Router.ExactInputSingleParams(key, true, sold, 0, ""));
+        args[1] = abi.encode(key.currency0, sold, false);
+        args[2] = abi.encode(key.currency1, address(autoRange), uint256(0));
+        bytes[] memory inputs = new bytes[](1);
+        inputs[0] = abi.encode(abi.encodePacked(uint8(Actions.SWAP_EXACT_IN_SINGLE), uint8(Actions.SETTLE), uint8(Actions.TAKE)), args);
+        AutoRange.ExecuteParams memory params;
+        params.tokenId = id;
+        params.swap0To1 = true;
+        params.amountIn = sold;
+        params.swapData = abi.encode(address(swapRouter), abi.encode(Swapper.UniversalRouterData(hex"10", inputs, block.timestamp)));
+        params.deadline = block.timestamp;
+        (uint160 beforePrice,,,) = StateLibrary.getSlot0(poolManager, PoolIdLibrary.toId(key));
+        vm.recordLogs();
+        _execute(params);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        uint256 bought;
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter == address(autoRange) && logs[i].topics[0] == keccak256("Swap(address,address,uint256,uint256)")) {
+                (, bought) = abi.decode(logs[i].data, (uint256, uint256));
+            }
+        }
+        uint256 newId = positionManager.nextTokenId() - 1;
+        (, PositionInfo info) = positionManager.getPoolAndPositionInfo(newId);
+        (uint160 livePrice,,,) = StateLibrary.getSlot0(poolManager, PoolIdLibrary.toId(key));
+        assertLt(livePrice, beforePrice);
+        assertGt(bought, 0);
+        assertEq(positionManager.getPositionLiquidity(newId),
+            LiquidityAmounts.getLiquidityForAmount1(TickMath.getSqrtPriceAtTick(info.tickLower()), livePrice, bought));
+    }
 
     function test_ExecuteRangeChange() public {
         PoolKey memory poolKey = _createPool();
