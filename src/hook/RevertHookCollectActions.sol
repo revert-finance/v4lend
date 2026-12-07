@@ -143,7 +143,7 @@ contract RevertHookCollectActions is RevertHookActionBase {
 
         (PoolKey memory poolKey, PositionInfo positionInfo) = positionManager.getPoolAndPositionInfo(tokenId);
 
-        if (address(poolKey.hooks) != address(this)) return;
+        if (address(poolKey.hooks) != address(this) || positionInfo.hasSubscriber()) return;
 
         _validateSwapPoolPrice(poolKey);
 
