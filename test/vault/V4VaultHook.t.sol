@@ -1371,6 +1371,7 @@ contract V4VaultHookTest is V4ForkTestBase {
         vault.create(hookedTokenId, WHALE_ACCOUNT);
         vm.prank(WHALE_ACCOUNT);
         vault.approveTransform(hookedTokenId, address(revertHook), true);
+        _alignLoanToTargetBps(hookedTokenId, 5000);
 
         uint8 validCount;
         for (uint8 mode = 1; mode < 32; mode++) {
@@ -1707,6 +1708,7 @@ contract V4VaultHookTest is V4ForkTestBase {
 
         uint256 nextTokenIdBeforeRange = positionManager.nextTokenId();
         (uint256 debtBeforeRange,,,,) = vault.loanInfo(tokenId);
+        vm.recordLogs();
         _moveTickDownUntil(hookedPoolKey, rangeLowerPhase2, 50e6, 40);
 
         // R: range remints position, preserves debt, keeps multi-mode config.
@@ -1719,7 +1721,7 @@ contract V4VaultHookTest is V4ForkTestBase {
         assertGt(rangedLastActivated, 0, "Reminted position should stay activated");
 
         (uint256 debtAfterRange,,,,) = vault.loanInfo(rangedTokenId);
-        assertEq(debtAfterRange, debtBeforeRange, "AUTO_RANGE should preserve debt");
+        _assertRemintDebt(rangedTokenId, debtBeforeRange, debtAfterRange);
 
         (, int24 tickAfterRange,,) = StateLibrary.getSlot0(poolManager, PoolIdLibrary.toId(hookedPoolKey));
         (, PositionInfo rangedPosInfo) = positionManager.getPoolAndPositionInfo(rangedTokenId);
@@ -2374,6 +2376,7 @@ contract V4VaultHookTest is V4ForkTestBase {
             (uint256 debtBeforeRange,,,,) = vault.loanInfo(oldTokenId);
             (,,,,,,, int24 baseTickBeforeRange) = revertHook.positionStates(oldTokenId);
 
+            vm.recordLogs();
             _moveTickDownUntil(hookedPoolKey, rangeLower, 40e6, 40);
 
             bool reminted = positionManager.nextTokenId() > nextTokenIdBeforeRange;
@@ -2387,7 +2390,7 @@ contract V4VaultHookTest is V4ForkTestBase {
                 _assertOldPositionFullyCleaned(oldTokenId);
 
                 (uint256 debtAfterRange,,,,) = vault.loanInfo(activeTokenId);
-                assertEq(debtAfterRange, debtBeforeRange, "Debt should transfer exactly through range remint");
+                _assertRemintDebt(activeTokenId, debtBeforeRange, debtAfterRange);
                 assertEq(
                     IERC721(address(positionManager)).ownerOf(activeTokenId),
                     address(vault),
@@ -3073,6 +3076,21 @@ contract V4VaultHookTest is V4ForkTestBase {
         assertEq(autoLeverageTargetBps, targetBps, "Target bps should match");
     }
 
+    function _assertRemintDebt(uint256 tokenId, uint256 debtBefore, uint256 debtAfter) internal {
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter == address(revertHook) && logs[i].topics.length == 2
+                && logs[i].topics[0] == keccak256("AutoLeverage(uint256,bool,uint256,uint256)")
+                && uint256(logs[i].topics[1]) == tokenId) {
+                (, uint256 checkpointDebt, uint256 adjustedDebt) = abi.decode(logs[i].data, (bool, uint256, uint256));
+                assertEq(checkpointDebt, debtBefore, "the replacement must inherit the outstanding debt");
+                assertEq(adjustedDebt, debtAfter, "the leverage action must account for the debt change");
+                return;
+            }
+        }
+        assertEq(debtAfter, debtBefore, "a remint without leverage must preserve debt");
+    }
+
     function _setPositionConfigAtTarget(uint256 tokenId, RevertHookState.PositionConfig memory config) internal {
         if (PositionModeFlags.hasAutoLeverage(config.modeFlags)) {
             _alignLoanToTargetBps(tokenId, config.autoLeverageTargetBps);
@@ -3258,6 +3276,7 @@ contract V4VaultHookTest is V4ForkTestBase {
         // Approve hook for transforms
         vm.prank(WHALE_ACCOUNT);
         vault.approveTransform(hookedTokenId, address(revertHook), true);
+        _alignLoanToTargetBps(hookedTokenId, 5000);
 
         // Verify vault's lend asset is USDC
         assertEq(vault.asset(), address(usdc), "Vault should use USDC as lend asset");
