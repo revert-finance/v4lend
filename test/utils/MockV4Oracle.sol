@@ -32,7 +32,7 @@ contract MockV4Oracle is IV4Oracle {
         return (sized, 0, 0, FixedPoint96.Q96);
     }
     function getRiskScore(uint256, address, uint256) external pure returns (uint256) { return 0; }
-    function validateRiskChange(uint256 id, address asset, uint256 debt, uint256) external view {
+    function validateRiskChange(uint256 id, address asset, uint256 debt, uint256, bool) external view {
         if (debt != 0) validateBorrow(id, asset);
     }
     function validateBorrow(uint256 id, address asset) public view {

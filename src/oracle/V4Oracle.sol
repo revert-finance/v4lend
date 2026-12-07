@@ -138,9 +138,9 @@ contract V4Oracle is IV4Oracle, Ownable2Step, Constants {
         return value == 0 ? type(uint256).max : Math.mulDiv(debtShares, Q96, value, Math.Rounding.Ceil);
     }
 
-    function validateRiskChange(uint256 tokenId, address quoteToken, uint256 debtShares, uint256 previousRisk) external view {
+    function validateRiskChange(uint256 tokenId, address quoteToken, uint256 debtShares, uint256 previousRisk, bool reminted) external view {
         if (debtShares != 0) _validateVaultPosition(tokenId, quoteToken);
-        if (getRiskScore(tokenId, quoteToken, debtShares) > previousRisk) validateBorrow(tokenId, quoteToken);
+        if (debtShares != 0 && (reminted || getRiskScore(tokenId, quoteToken, debtShares) > previousRisk)) validateBorrow(tokenId, quoteToken);
     }
 
     function validateBorrow(uint256 tokenId, address quoteToken) public view {

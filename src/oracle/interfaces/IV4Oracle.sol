@@ -22,7 +22,7 @@ interface IV4Oracle {
         returns (uint128 liquidity, uint256 price0X96, uint256 price1X96, uint256 quotePriceX96);
     /// @notice Additional source-recovery requirements for increasing loan risk after an L2 restart.
     function getRiskScore(uint256 tokenId, address quoteToken, uint256 debtShares) external view returns (uint256);
-    function validateRiskChange(uint256 tokenId, address quoteToken, uint256 debtShares, uint256 previousRisk) external view;
+    function validateRiskChange(uint256 tokenId, address quoteToken, uint256 debtShares, uint256 previousRisk, bool reminted) external view;
     function validateBorrow(uint256 tokenId, address quoteToken) external view;
 
     function poolManager() external view returns (IPoolManager);

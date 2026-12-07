@@ -737,7 +737,7 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
 
         uint256 debt = _convertToAssets(loans[newTokenId].debtShares, newDebtExchangeRateX96, Math.Rounding.Ceil);
         _requireLoanIsHealthy(newTokenId, debt);
-        oracle.validateRiskChange(newTokenId, asset, loans[newTokenId].debtShares, riskBefore);
+        oracle.validateRiskChange(newTokenId, asset, loans[newTokenId].debtShares, riskBefore, newTokenId != tokenId);
 
         transformedTokenId = 0;
         assembly ("memory-safe") {
