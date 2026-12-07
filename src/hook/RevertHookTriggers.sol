@@ -293,6 +293,8 @@ abstract contract RevertHookTriggers is RevertHookState {
     /// @notice Marks position as activated (triggers are now active)
     function _activatePosition(uint256 tokenId) internal {
         if (_positionStates[tokenId].lastActivated == 0) {
+            _positionStates[tokenId].lastCollect = uint32(block.timestamp);
+            _positionStates[tokenId].accumulatedActiveTime = 0;
             _positionStates[tokenId].lastActivated = uint32(block.timestamp);
         }
     }

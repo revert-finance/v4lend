@@ -209,6 +209,10 @@ abstract contract RevertHookExecution is RevertHookConfig {
         _delegatecallPassthrough(address(collectActions), abi.encodeCall(collectActions.autoCollect, (tokenIds)));
     }
 
+    function settleDisableForVault(uint256 tokenId, PoolKey calldata key) external {
+        _delegatecallPassthrough(address(collectActions), abi.encodeCall(collectActions.settleDisableForVault, (tokenId, key)));
+    }
+
     function autoCollectForVault(uint256 tokenId, address caller) external payable {
         _delegatecallPassthrough(address(collectActions), abi.encodeCall(collectActions.autoCollectForVault, (tokenId, caller)));
     }

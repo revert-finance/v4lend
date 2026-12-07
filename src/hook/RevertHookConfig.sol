@@ -100,6 +100,9 @@ abstract contract RevertHookConfig is RevertHookImmediate {
             address(autoLendActions), abi.encodeCall(autoLendActions.validatePositionConfig, (tokenId, config))
         );
 
+        if (PositionModeFlags.isNone(config.modeFlags) && _isActivated(tokenId)) {
+            _delegatecallPassthrough(address(collectActions), abi.encodeCall(collectActions.settleOnDisable, (tokenId, poolKey)));
+        }
         PositionConfig memory oldConfig = _positionConfigs[tokenId];
         _removePositionTriggersWithConfig(tokenId, poolKey, oldConfig);
 
@@ -112,6 +115,10 @@ abstract contract RevertHookConfig is RevertHookImmediate {
         _addPositionTriggers(tokenId, poolKey);
 
         _syncActivation(tokenId, poolKey, config, checkImmediateExecution);
+        if (PositionModeFlags.isNone(config.modeFlags)) {
+            _positionStates[tokenId].accumulatedActiveTime = 0;
+            _positionStates[tokenId].lastCollect = uint32(block.timestamp);
+        }
 
         emit SetPositionConfig(tokenId, config);
     }

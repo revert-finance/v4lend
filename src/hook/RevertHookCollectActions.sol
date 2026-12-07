@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity ^0.8.30;
 
+import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
+import {TransientStateLibrary} from "@uniswap/v4-core/src/libraries/TransientStateLibrary.sol";
+import {Actions} from "@uniswap/v4-periphery/src/libraries/Actions.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {Currency, CurrencyLibrary} from "@uniswap/v4-core/src/types/Currency.sol";
@@ -28,6 +31,45 @@ contract RevertHookCollectActions is RevertHookActionBase {
         IHookRouteController _hookRouteController,
         RevertHookSwapActions _swapActions
     ) RevertHookActionBase(_permit2, _v4Oracle, _liquidityCalculator, _hookRouteController, _swapActions) {}
+
+    /// @notice Settle fees before an active position's owner disables automation.
+    function settleOnDisable(uint256 tokenId, PoolKey calldata key) external {
+        // A liquidity touch has already settled this interval if neither fee-growth
+        // accumulator changed. No NFT approval is necessary in that case.
+        (, PositionInfo info) = positionManager.getPoolAndPositionInfo(tokenId);
+        (uint128 liquidity, uint256 last0, uint256 last1) = StateLibrary.getPositionInfo(
+            poolManager, key.toId(), address(positionManager), info.tickLower(), info.tickUpper(), bytes32(tokenId));
+        if (liquidity == 0) return;
+        (uint256 now0, uint256 now1) = StateLibrary.getFeeGrowthInside(poolManager, key.toId(), info.tickLower(), info.tickUpper());
+        if (last0 == now0 && last1 == now1) return;
+        address owner = _getOwner(tokenId, false);
+        if (_vaults[owner]) {
+            _setHookTransformToken(tokenId);
+            IVault(owner).transform(tokenId, address(this), abi.encodeCall(this.settleDisableForVault, (tokenId, key)));
+            _setHookTransformToken(0);
+        } else {
+            _collectOnDisable(tokenId, key, owner);
+        }
+    }
+
+    function settleDisableForVault(uint256 tokenId, PoolKey calldata key) external {
+        _requireAuthorization(key, tokenId);
+        _collectOnDisable(tokenId, key, _getOwner(tokenId, true));
+    }
+
+    function _collectOnDisable(uint256 tokenId, PoolKey calldata key, address recipient) private {
+        bytes memory actions = abi.encodePacked(uint8(Actions.INCREASE_LIQUIDITY), uint8(Actions.TAKE_PAIR));
+        bytes memory primary = abi.encode(tokenId, uint256(0), type(uint128).max, type(uint128).max, bytes(""));
+        if (TransientStateLibrary.isUnlocked(poolManager)) {
+            if (!_modifyLiquiditiesWithPair(actions, primary, key.currency0, key.currency1, 0)) revert InvalidConfig();
+        } else {
+            bytes[] memory params = new bytes[](2);
+            params[0] = primary;
+            params[1] = abi.encode(key.currency0, key.currency1, address(this));
+            positionManager.modifyLiquidities(abi.encode(actions, params), block.timestamp);
+        }
+        _sendLeftoverTokens(tokenId, key.currency0, key.currency1, recipient);
+    }
 
     // ==================== Auto Collect ====================
 

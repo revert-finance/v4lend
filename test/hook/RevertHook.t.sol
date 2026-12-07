@@ -7153,6 +7153,18 @@ contract RevertHookTest is BaseTest {
         );
     }
 
+    function testV4LE238_DisablingSettlesActiveFeeBeforeIdlePeriod() public {
+        _setupAutoCollectTest(RevertHookState.AutoCollectMode.HARVEST_TOKENS);
+        vm.warp(block.timestamp + 1 days);
+        address recipient = feeController.protocolFeeRecipient();
+        uint256 beforeFees = currency0.balanceOf(recipient) + currency1.balanceOf(recipient);
+        hook.setPositionConfig(token2Id, _buildNonVaultModeConfig(0, false, false, type(int24).min, type(int24).max));
+        assertGt(currency0.balanceOf(recipient) + currency1.balanceOf(recipient), beforeFees);
+        vm.warp(block.timestamp + 30 days);
+        (uint256 owed0, uint256 owed1) = feeController.quoteProtocolFees(token2Id, 10000, 10000);
+        assertEq(owed0 + owed1, 0);
+    }
+
     function testProtocolFeeCollectionConsumesInactiveActiveTime() public {
         assertGt(feeController.lpFeeBps(), 0, "lpFeeBps must be > 0 to reach protocol fee accounting");
 
@@ -7177,7 +7189,7 @@ contract RevertHookTest is BaseTest {
         );
 
         (, uint32 accumulatedBefore, uint32 lastActivatedBefore,,,,,) = hook.positionStates(token2Id);
-        assertGt(accumulatedBefore, 0, "Disabling should accumulate active time");
+        assertEq(accumulatedBefore, 0, "disabling settles this interval");
         assertEq(lastActivatedBefore, 0, "Disabled position should be inactive");
 
         positionManager.increaseLiquidity(
