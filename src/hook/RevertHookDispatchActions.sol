@@ -148,7 +148,7 @@ contract RevertHookDispatchActions is RevertHookLookupBase {
         if (PositionModeFlags.hasAutoRange(flags)) {
             if (!PositionModeFlags.hasAutoLeverage(flags)) return Mode.AUTO_RANGE;
             (, PositionInfo info) = positionManager.getPoolAndPositionInfo(id);
-            (int24 rl, int24 ru) = _calculateRangeTriggerTicks(info.tickLower(), info.tickUpper(), config.autoRangeLowerLimit, config.autoRangeUpperLimit);
+            (int24 rl, int24 ru) = _calculateRangeTriggerTicks(info.tickLower(), info.tickUpper(), config.autoRangeLowerLimit, config.autoRangeUpperLimit, key.tickSpacing);
             (int24 ll, int24 lu) = _calculateLeverageTriggerTicks(_positionStates[id].autoLeverageBaseTick, key.tickSpacing);
             return (upper ? ru <= lu : rl >= ll) ? Mode.AUTO_RANGE : Mode.AUTO_LEVERAGE;
         }
@@ -165,7 +165,7 @@ contract RevertHookDispatchActions is RevertHookLookupBase {
         int24 autoExitTickUpper
     ) internal view returns (int24 exitTick) {
         if (autoExitIsRelative) {
-            (, PositionInfo posInfo) = positionManager.getPoolAndPositionInfo(tokenId);
+            (PoolKey memory key, PositionInfo posInfo) = positionManager.getPoolAndPositionInfo(tokenId);
             // same saturating arithmetic as _computeTriggerTicksCore, so the fired node and the exit
             // tick recomputed here always agree (V4LE-130)
             if (isUpperTrigger) {
@@ -174,7 +174,7 @@ contract RevertHookDispatchActions is RevertHookLookupBase {
                     : type(int24).max;
             } else {
                 exitTick = autoExitTickLower != type(int24).min
-                    ? _offsetTick(posInfo.tickLower(), -int256(autoExitTickLower))
+                    ? _offsetTick(posInfo.tickLower(), -int256(autoExitTickLower) - key.tickSpacing)
                     : type(int24).min;
             }
         } else {

@@ -5691,7 +5691,7 @@ contract RevertHookTest is BaseTest {
         assertEq(modeFlags, PositionModeFlags.MODE_NONE, "Position should be disabled after exact-boundary exit");
     }
 
-    function testImmediateExecution_AutoRangeTriggersAtExactLowerTick() public {
+    function testV4LE961_AutoRangeTriggersOneBucketBelowLowerLimit() public {
         hook.setMaxTicksFromOracle(1000);
 
         _moveTickDownUntil(tickLower3 - poolKey.tickSpacing, 2e16, 160);
@@ -5711,7 +5711,7 @@ contract RevertHookTest is BaseTest {
                 autoExitTickUpper: type(int24).max,
                 autoExitSwapOnLowerTrigger: true,
                 autoExitSwapOnUpperTrigger: true,
-                autoRangeLowerLimit: tickLower3 - currentTickLower,
+                autoRangeLowerLimit: tickLower3 - currentTickLower - poolKey.tickSpacing,
                 autoRangeUpperLimit: type(int24).max,
                 autoRangeLowerDelta: -poolKey.tickSpacing,
                 autoRangeUpperDelta: poolKey.tickSpacing,
