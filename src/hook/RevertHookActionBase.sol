@@ -180,7 +180,7 @@ abstract contract RevertHookActionBase is RevertHookLookupBase {
         uint256 amount1,
         Mode mode
     ) internal returns (uint256, uint256) {
-        SwapPlan memory swapPlan = _buildSwapPlan(poolKey, tickLower, tickUpper, amount0, amount1, mode);
+        SwapPlan memory swapPlan = _buildSwapPlan(tokenId, poolKey, tickLower, tickUpper, amount0, amount1, mode);
         if (swapPlan.amountIn > 0) {
             return _applyBalanceDelta(
                 _executeSwapResolved(
@@ -194,6 +194,7 @@ abstract contract RevertHookActionBase is RevertHookLookupBase {
     }
 
     function _buildSwapPlan(
+        uint256 tokenId,
         PoolKey memory poolKey,
         int24 tickLower,
         int24 tickUpper,
@@ -210,8 +211,10 @@ abstract contract RevertHookActionBase is RevertHookLookupBase {
 
         // Sized against the route's depth and net of the hook's output fee; see
         // RevertHookSwapActions.planExternalRoute.
+        SwapProtectionConfig storage protection = _swapProtectionConfigs[tokenId];
         (plan.amountIn, plan.zeroForOne) = swapActions.planExternalRoute(
-            liquidityCalculator, sqrtPriceX96, plan.poolKey, tickLower, tickUpper, amount0, amount1, mode, isSamePool
+            liquidityCalculator, sqrtPriceX96, plan.poolKey, tickLower, tickUpper, amount0, amount1, mode, isSamePool,
+            plan.zeroForOne ? protection.sqrtPriceMultiplier0 : protection.sqrtPriceMultiplier1
         );
     }
 

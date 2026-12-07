@@ -86,20 +86,28 @@ contract RevertHookSwapActions is RevertHookState {
         uint256 amount0,
         uint256 amount1,
         Mode mode,
-        bool samePool
+        bool samePool,
+        uint128 priceMultiplier
     ) external view returns (uint256 amountIn, bool zeroForOne) {
         PoolId swapPoolId = swapPool.toId();
+        uint160 stop;
+        if (priceMultiplier != 0) {
+            uint160 price = positionSqrtPriceX96;
+            if (!samePool) (price,,,) = StateLibrary.getSlot0(poolManager, swapPoolId);
+            stop = _limitFromMultiplier(price, priceMultiplier);
+        }
         if (samePool) {
             ILiquidityCalculator.V4PoolInfo memory pool =
                 ILiquidityCalculator.V4PoolInfo(poolManager, swapPoolId, swapPool.tickSpacing);
             uint24 outputFeePips = uint24(hookFeeController.swapFeeBps(swapPoolId, uint8(mode))) * 100;
-            if (outputFeePips == 0) {
+            if (outputFeePips == 0 && stop == 0) {
                 (amountIn,, zeroForOne,) = calculator.calculateSamePool(pool, tickLower, tickUpper, amount0, amount1);
             } else {
                 (amountIn,, zeroForOne,) =
-                    calculator.calculateSamePool(pool, tickLower, tickUpper, amount0, amount1, outputFeePips);
+                    calculator.calculateSamePool(pool, tickLower, tickUpper, amount0, amount1, outputFeePips, stop);
             }
-            return (amountIn, zeroForOne);
+            uint256 held = zeroForOne ? amount0 : amount1;
+            return (amountIn > held ? held : amountIn, zeroForOne);
         }
         (amountIn,, zeroForOne) = calculator.calculateSimple(
             positionSqrtPriceX96,
@@ -110,8 +118,17 @@ contract RevertHookSwapActions is RevertHookState {
             tickUpper,
             amount0,
             amount1,
-            uint24(hookFeeController.swapFeeBps(swapPoolId, uint8(mode))) * 100
+            uint24(hookFeeController.swapFeeBps(swapPoolId, uint8(mode))) * 100, stop
         );
+        uint256 heldInput = zeroForOne ? amount0 : amount1;
+        if (amountIn > heldInput) amountIn = heldInput;
+    }
+
+    function _limitFromMultiplier(uint160 price, uint128 multiplier) private pure returns (uint160) {
+        uint256 value = FullMath.mulDiv(price, multiplier, Q64);
+        if (value <= TickMath.MIN_SQRT_PRICE) return TickMath.MIN_SQRT_PRICE + 1;
+        if (value >= TickMath.MAX_SQRT_PRICE) return TickMath.MAX_SQRT_PRICE - 1;
+        return uint160(value);
     }
 
     /// @dev Hook-managed swaps may execute in the position pool or through a configured external route.
@@ -173,13 +190,7 @@ contract RevertHookSwapActions is RevertHookState {
             sqrtPriceLimitX96 = zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1;
         } else {
             (uint160 currentSqrtPriceX96,,,) = StateLibrary.getSlot0(poolManager, poolKey.toId());
-            sqrtPriceLimitX96 = uint160(FullMath.mulDiv(currentSqrtPriceX96, priceMultiplier, Q64));
-            if (zeroForOne && sqrtPriceLimitX96 <= TickMath.MIN_SQRT_PRICE) {
-                sqrtPriceLimitX96 = TickMath.MIN_SQRT_PRICE + 1;
-            }
-            if (!zeroForOne && sqrtPriceLimitX96 >= TickMath.MAX_SQRT_PRICE) {
-                sqrtPriceLimitX96 = TickMath.MAX_SQRT_PRICE - 1;
-            }
+            sqrtPriceLimitX96 = _limitFromMultiplier(currentSqrtPriceX96, priceMultiplier);
         }
 
         SwapParams memory params = SwapParams({

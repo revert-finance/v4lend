@@ -44,6 +44,9 @@ import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import {MockERC4626Vault} from "test/utils/MockERC4626Vault.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {V4Vault} from "src/vault/V4Vault.sol";
+import {InterestRateModel} from "src/vault/InterestRateModel.sol";
+import {NativeWrapper} from "@uniswap/v4-periphery/src/base/NativeWrapper.sol";
 import {V4Utils} from "src/vault/transformers/V4Utils.sol";
 
 contract RevertHookTest is BaseTest {
@@ -1088,18 +1091,33 @@ contract RevertHookTest is BaseTest {
         assertEq(duplicateExecutionCount, 0, "Already-exited positions must not execute again");
     }
 
-    function testAutoRangeRemintFailureRestoresOriginalNonVaultPosition() public {
+    function testV4LE6543_DirectRemintFailureRollsBack() public {
+        _assertRemintRollback(false);
+    }
+
+    function testV4LE6543_VaultRemintFailureRollsBack() public {
+        _assertRemintRollback(true);
+    }
+
+    function _assertRemintRollback(bool vaultOwned) internal {
         hook.setMaxTicksFromOracle(1000);
-        // Configure a non-existent routed pool so swap-to-ratio fails and remint has no usable token1.
-        _setBidirectionalRoute(
-            PoolKey({
-                currency0: poolKey.currency0,
-                currency1: poolKey.currency1,
-                fee: 500,
-                tickSpacing: 60,
-                hooks: IHooks(address(0))
-            })
-        );
+        if (vaultOwned) {
+            V4Vault vault = new V4Vault("Local", "LOCAL", Currency.unwrap(currency0), positionManager,
+                new InterestRateModel(0, 0, 0, 0), v4Oracle, NativeWrapper(payable(address(positionManager))).WETH9());
+            vault.setHookAllowList(address(hook), true);
+            vault.setTransformer(address(hook), true);
+            hook.setVault(address(vault));
+            IERC721(address(positionManager)).approve(address(vault), token3Id);
+            vault.create(token3Id, address(this));
+            vault.approveTransform(token3Id, address(hook), true);
+        } else {
+            IERC721(address(positionManager)).setApprovalForAll(address(hook), true);
+        }
+        // Refuse just the replacement mint, leaving the real forward swap and removal available.
+        bytes memory mintPrefix = abi.encodePacked(IPositionManager.modifyLiquiditiesWithoutUnlock.selector,
+            uint256(64), uint256(128), uint256(2), uint8(Actions.MINT_POSITION), uint8(Actions.SETTLE_PAIR));
+        vm.mockCallRevert(address(positionManager), mintPrefix, bytes("mint unavailable"));
+        vm.expectCall(address(positionManager), mintPrefix);
         (uint32 lowerInitial, uint32 upperInitial) = _getTriggerListSizes();
 
         hook.setPositionConfig(
@@ -1120,7 +1138,6 @@ contract RevertHookTest is BaseTest {
                 autoLeverageTargetBps: 0
             })
         );
-        IERC721(address(positionManager)).approve(address(hook), token3Id);
         (uint32 lowerConfigured, uint32 upperConfigured) = _getTriggerListSizes();
         assertEq(lowerConfigured, lowerInitial + 1, "AUTO_RANGE config should add the lower trigger");
         assertEq(upperConfigured, upperInitial, "Upper trigger should remain disabled in failure setup");
@@ -1146,7 +1163,7 @@ contract RevertHookTest is BaseTest {
             "Failed AUTO_RANGE should emit HookActionFailed"
         );
         assertEq(positionManager.nextTokenId(), nextTokenIdBefore, "Remint failure should not create a new token");
-        assertGt(positionManager.getPositionLiquidity(token3Id), 0, "Original position should be restored");
+        assertEq(positionManager.getPositionLiquidity(token3Id), liquidityBefore, "failed action must roll back");
 
         (uint8 modeFlags,,,,,,,,,,,,) = hook.positionConfigs(token3Id);
         assertEq(modeFlags, PositionModeFlags.MODE_AUTO_RANGE, "Position config should remain active after fallback");

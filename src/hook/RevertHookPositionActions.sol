@@ -23,6 +23,8 @@ contract RevertHookPositionActions is RevertHookActionBase {
     using PoolIdLibrary for PoolKey;
     using CurrencyLibrary for Currency;
 
+    error RemintFailed();
+
     constructor(
         IPermit2 _permit2,
         IV4Oracle _v4Oracle,
@@ -203,33 +205,7 @@ contract RevertHookPositionActions is RevertHookActionBase {
             // forge-lint: disable-next-line(unsafe-typecast)
         ) = _mintPosition(poolKey, newTickLower, newTickUpper, uint128(amount0), uint128(amount1), owner);
 
-        if (newTokenId == 0) {
-            // If remint fails, restore liquidity on the original position without re-arming the consumed trigger.
-            (amount0, amount1) = _calculateAndSwap(
-                tokenId,
-                poolKey,
-                oldPositionInfo.tickLower(),
-                oldPositionInfo.tickUpper(),
-                amount0,
-                amount1,
-                Mode.AUTO_RANGE
-            );
-            _approvePair(currency0, currency1, amount0, amount1);
-            (
-                uint256 restored0,
-                uint256 restored1
-                // forge-lint: disable-next-line(unsafe-typecast)
-            ) = _increaseLiquidity(tokenId, poolKey, oldPositionInfo, uint128(amount0), uint128(amount1));
-            _sendLeftoverTokens(tokenId, currency0, currency1, beneficiary);
-            if (restored0 > 0 || restored1 > 0) {
-                _removePositionTriggers(tokenId, poolKey);
-                _deactivatePosition(tokenId);
-            } else {
-                _disablePosition(tokenId);
-            }
-            emit HookActionFailed(tokenId, Mode.AUTO_RANGE);
-            return;
-        }
+        if (newTokenId == 0) revert RemintFailed();
 
         // Send leftover tokens and copy config to new position
         _sendLeftoverTokens(tokenId, currency0, currency1, beneficiary);
