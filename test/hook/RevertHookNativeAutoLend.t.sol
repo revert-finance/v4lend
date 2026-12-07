@@ -197,7 +197,7 @@ contract RevertHookNativeAutoLendTest is BaseTest {
         assertEq(weth.balanceOf(address(hook)), 0, "hook should not retain WETH after deposit");
 
         assertEq(TransientStateLibrary.getNonzeroDeltaCount(poolManager), 0);
-        _pushTickToOrAbove(positionTickLower - 120);
+        vm.snapshotValue("SwapGasProfile", "automation_autoLendWithdrawMaximumSwap", _pushTickToOrAbove(positionTickLower - 120));
 
         uint256 currentTokenId = positionManager.nextTokenId() - 1;
         (,,, address autoLendTokenAfter, uint256 autoLendSharesAfter,,,) = hook.positionStates(currentTokenId);
@@ -218,6 +218,7 @@ contract RevertHookNativeAutoLendTest is BaseTest {
         uint256 expected = wethVault.previewRedeem(autoLendShares);
         uint256 beforeWeth = weth.balanceOf(address(this));
         hook.autoLendForceExit(tokenId);
+        vm.snapshotGasLastCall("SwapGasProfile", "automation_autoLendForceExit");
 
         assertEq(weth.balanceOf(address(this)) - beforeWeth, expected);
         (,,, address autoLendTokenAfter, uint256 autoLendSharesAfter,,,) = hook.positionStates(tokenId);
@@ -310,6 +311,7 @@ contract RevertHookNativeAutoLendTest is BaseTest {
         address keeper = makeAddr("keeper");
         vm.prank(keeper);
         hook.autoCollect(tokenIds);
+        vm.snapshotGasLastCall("SwapGasProfile", "automation_autoCollect");
         assertGt(weth.balanceOf(keeper), 0);
 
         assertEq(address(feeRecipient).balance, 0);
@@ -382,6 +384,7 @@ contract RevertHookNativeAutoLendTest is BaseTest {
         uint128 liquidityBefore = positionManager.getPositionLiquidity(levId);
 
         hook.setPositionConfig(levId, _leverageConfig(7490));
+        vm.snapshotGasLastCall("SwapGasProfile", "automation_leverageUpConfig");
 
         (uint8 modeFlags,,,,,,,,,,,,) = hook.positionConfigs(levId);
         assertEq(modeFlags, PositionModeFlags.MODE_AUTO_LEVERAGE, "WETH vault on a native pool is a valid pair");
@@ -394,7 +397,7 @@ contract RevertHookNativeAutoLendTest is BaseTest {
         lendVault.borrow(levId, collateralValue * 400 / 10000);
         (uint256 debtOver,,,,) = lendVault.loanInfo(levId);
         (,,,,,,, int24 baseTick) = hook.positionStates(levId);
-        _pushTickToOrAbove(baseTick + 10 * spacing);
+        vm.snapshotValue("SwapGasProfile", "automation_deleverageMaximumSwap", _pushTickToOrAbove(baseTick + 10 * spacing));
 
         (uint256 debtDown,,,,) = lendVault.loanInfo(levId);
         assertLt(debtDown, debtOver, "deleverage repaid WETH from native proceeds");
@@ -427,10 +430,13 @@ contract RevertHookNativeAutoLendTest is BaseTest {
         );
     }
 
-    function _pushTickToOrAbove(int24 targetTick) internal {
+    function _pushTickToOrAbove(int24 targetTick) internal returns (uint256 maxSwapGas) {
         uint256 attempts;
         while (_getCurrentTick() < targetTick && attempts < 12) {
+            uint256 gasBefore = gasleft();
             _swapExactInputSingleEth(poolKey, false, 2e18, 0);
+            uint256 used = gasBefore - gasleft();
+            if (used > maxSwapGas) maxSwapGas = used;
             unchecked {
                 ++attempts;
             }

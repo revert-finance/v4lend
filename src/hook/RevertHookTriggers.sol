@@ -60,7 +60,7 @@ abstract contract RevertHookTriggers is RevertHookState {
         return int24(result);
     }
 
-    /// @notice Calculates AUTO_RANGE trigger ticks based on position range and limits
+    /// @notice Lower range actions fire strictly below the threshold bucket, upper actions at or above it.
     /// @param tickLower Position's lower tick
     /// @param tickUpper Position's upper tick
     /// @param autoRangeLowerLimit Lower limit config (type(int24).min means disabled)
@@ -146,8 +146,8 @@ abstract contract RevertHookTriggers is RevertHookState {
         }
 
         // The replacement AutoRangeLib.plan mints from a trigger fired in bucket B is
-        // [B + lowerDelta, B + upperDelta], so its own triggers sit at B + lowerDelta - lowerLimit
-        // and B + upperDelta + upperLimit, and a relative exit at B + lowerDelta - exitLower and
+        // [B + lowerDelta, B + upperDelta], so its own triggers sit at B + lowerDelta - lowerLimit - tickSpacing
+        // and B + upperDelta + upperLimit, and a relative exit at B + lowerDelta - exitLower - tickSpacing and
         // B + upperDelta + exitUpper: whether one of them is already satisfied at B does not depend
         // on B at all, only on the config. Such a trigger would be inserted at or behind the
         // traversal cursor (which rests on the fired bucket and searches strictly past it) and lie

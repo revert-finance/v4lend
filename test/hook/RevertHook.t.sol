@@ -255,6 +255,7 @@ contract RevertHookTest is BaseTest {
 
         // Perform swap to activate auto range
         uint256 amountIn = 7e17;
+        vm.roll(block.number + 1);
         BalanceDelta swapDelta = swapRouter.swapExactTokensForTokens({
             amountIn: amountIn,
             amountOutMin: 0,
@@ -347,6 +348,7 @@ contract RevertHookTest is BaseTest {
         (uint128 multiplier0Before, uint128 multiplier1Before) = hook.swapProtectionConfigs(token3Id);
 
         uint256 nextTokenIdBefore = positionManager.nextTokenId();
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: 7e17,
             amountOutMin: 0,
@@ -409,6 +411,7 @@ contract RevertHookTest is BaseTest {
         // Price leaves the range downwards: the position is all token0 when auto-range withdraws it,
         // so the token1 fee cannot be absorbed by that withdrawal and must follow the replacement.
         uint256 newTokenId = positionManager.nextTokenId();
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: 7e17,
             amountOutMin: 0,
@@ -504,6 +507,7 @@ contract RevertHookTest is BaseTest {
         bytes32 hookActionFailedTopic = keccak256("HookActionFailed(uint256,uint8)");
 
         vm.recordLogs();
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: 35e17,
             amountOutMin: 0,
@@ -593,6 +597,7 @@ contract RevertHookTest is BaseTest {
         _verifyNoLeftoverBalances("single-swap action cascade");
 
         vm.recordLogs();
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: 1e16,
             amountOutMin: 0,
@@ -678,6 +683,7 @@ contract RevertHookTest is BaseTest {
         bytes32 hookActionFailedTopic = keccak256("HookActionFailed(uint256,uint8)");
 
         vm.recordLogs();
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: 15e18,
             amountOutMin: 0,
@@ -751,6 +757,7 @@ contract RevertHookTest is BaseTest {
         assertEq(upperHeadAfterFirst, triggerTicks[executionCap], "Head should advance to the first deferred trigger");
 
         vm.recordLogs();
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: 1e16,
             amountOutMin: 0,
@@ -864,6 +871,7 @@ contract RevertHookTest is BaseTest {
         bytes32 hookActionFailedTopic = keccak256("HookActionFailed(uint256,uint8)");
 
         vm.recordLogs();
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: 15e18,
             amountOutMin: 0,
@@ -933,6 +941,7 @@ contract RevertHookTest is BaseTest {
         assertEq(upperHeadAfterFirst, sharedUpperTrigger, "Shared trigger should remain the upper list head");
 
         vm.recordLogs();
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: 1e16,
             amountOutMin: 0,
@@ -1034,6 +1043,7 @@ contract RevertHookTest is BaseTest {
         bytes32 autoExitTopic = keccak256("AutoExit(uint256,address,address,uint256,uint256)");
 
         vm.recordLogs();
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: 12e17,
             amountOutMin: 0,
@@ -1071,6 +1081,7 @@ contract RevertHookTest is BaseTest {
         assertEq(positionManager.getPositionLiquidity(token4Id), 0, "token4 should be exited");
 
         vm.recordLogs();
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: 2e17,
             amountOutMin: 0,
@@ -1188,6 +1199,7 @@ contract RevertHookTest is BaseTest {
         assertGt(liquidityBefore, 0, "Position should start with liquidity");
 
         vm.recordLogs();
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: 7e17,
             amountOutMin: 0,
@@ -1271,6 +1283,7 @@ contract RevertHookTest is BaseTest {
         assertGt(liquidityBefore, 0, "Position should start with liquidity");
 
         vm.recordLogs();
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: 7e17,
             amountOutMin: 0,
@@ -1332,6 +1345,7 @@ contract RevertHookTest is BaseTest {
 
         // Perform swaps (in both directions) to generate some fees
         uint256 amountIn = 1e17;
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: amountIn,
             amountOutMin: 0,
@@ -1341,6 +1355,7 @@ contract RevertHookTest is BaseTest {
             receiver: address(this),
             deadline: block.timestamp
         });
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: amountIn,
             amountOutMin: 0,
@@ -1350,6 +1365,7 @@ contract RevertHookTest is BaseTest {
             receiver: address(this),
             deadline: block.timestamp
         });
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: amountIn,
             amountOutMin: 0,
@@ -1832,6 +1848,7 @@ contract RevertHookTest is BaseTest {
     }
 
     function _swapHookedPoolBothWays(uint256 amountIn) internal {
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: amountIn,
             amountOutMin: 0,
@@ -1841,6 +1858,7 @@ contract RevertHookTest is BaseTest {
             receiver: address(this),
             deadline: block.timestamp
         });
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: amountIn,
             amountOutMin: 0,
@@ -1992,6 +2010,7 @@ contract RevertHookTest is BaseTest {
 
         // The carried triggers are live: crossing the relative exit tick exits the replacement.
         IERC721(address(positionManager)).setApprovalForAll(address(hook), true);
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: 7e17,
             amountOutMin: 0,
@@ -2706,6 +2725,7 @@ contract RevertHookTest is BaseTest {
         BalanceSnapshot memory before = _recordBalancesBeforeAutoCollect();
         vm.recordLogs();
 
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: 7e17,
             amountOutMin: 0,
@@ -2761,6 +2781,7 @@ contract RevertHookTest is BaseTest {
         BalanceSnapshot memory before = _recordBalancesBeforeAutoCollect();
         vm.recordLogs();
 
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: 7e17,
             amountOutMin: 0,
@@ -2819,6 +2840,7 @@ contract RevertHookTest is BaseTest {
 
         // Perform a swap to activate auto exit
         uint256 amountIn = 7e17;
+        vm.roll(block.number + 1);
         BalanceDelta swapDelta = swapRouter.swapExactTokensForTokens({
             amountIn: amountIn,
             amountOutMin: 0,
@@ -2861,6 +2883,7 @@ contract RevertHookTest is BaseTest {
 
         // 1. price moves down several buckets while NO triggers exist: the fast path leaves
         //    the cursor stale on purpose
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: 3e18,
             amountOutMin: 0,
@@ -2904,6 +2927,7 @@ contract RevertHookTest is BaseTest {
         );
 
         // 3. a small swap that does not reach the exit tick fires nothing
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: 1e15,
             amountOutMin: 0,
@@ -2916,6 +2940,7 @@ contract RevertHookTest is BaseTest {
         assertGt(positionManager.getPositionLiquidity(token2Id), 0, "no spurious fire");
 
         // 4. a genuine crossing of the exit tick still fires the trigger
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: 3e18,
             amountOutMin: 0,
@@ -3028,14 +3053,15 @@ contract RevertHookTest is BaseTest {
         assertGt(token2Liquidity, 0, "token2Id should have > 0 liquidity");
 
         // Calculate the expected absolute exit tick (relative to position's tickLower)
-        int24 expectedExitTick = posTickLower - poolKey.tickSpacing;
+        int24 expectedExitTick = posTickLower - 2 * poolKey.tickSpacing;
         console.log("Position tickLower:", posTickLower);
         console.log("Position tickUpper:", posTickUpper);
         console.log("Expected exit tick (relative):", expectedExitTick);
 
         // Perform a swap to activate auto exit
         // This should trigger when price crosses (posTickLower - tickSpacing)
-        uint256 amountIn = 7e17;
+        uint256 amountIn = 15e17;
+        vm.roll(block.number + 1);
         BalanceDelta swapDelta = swapRouter.swapExactTokensForTokens({
             amountIn: amountIn,
             amountOutMin: 0,
@@ -3053,7 +3079,7 @@ contract RevertHookTest is BaseTest {
         console.log("currentTick after swap:", currentTick);
 
         // Verify the exit trigger was hit
-        assertTrue(currentTick < expectedExitTick, "Current tick should be below the relative exit tick");
+        assertTrue(_getTickLower(currentTick, poolKey.tickSpacing) <= expectedExitTick, "Current tick should be below the relative exit tick");
 
         // Verify auto-exit happened: position should have 0 liquidity
         token2Liquidity = positionManager.getPositionLiquidity(token2Id);
@@ -3103,6 +3129,7 @@ contract RevertHookTest is BaseTest {
 
         // Swap down to trigger auto range on lower side (but not hit exit tick)
         uint256 amountIn = 2e17;
+        vm.roll(block.number + 1);
         BalanceDelta swapDelta1 = swapRouter.swapExactTokensForTokens({
             amountIn: amountIn,
             amountOutMin: 0,
@@ -3157,6 +3184,7 @@ contract RevertHookTest is BaseTest {
         // Swap up to hit the absolute exit tick on the upper side
         // We need to swap enough to reach the exit tick
         uint256 exitAmountIn = 10e17;
+        vm.roll(block.number + 1);
         BalanceDelta swapDelta2 = swapRouter.swapExactTokensForTokens({
             amountIn: exitAmountIn,
             amountOutMin: 0,
@@ -3222,6 +3250,7 @@ contract RevertHookTest is BaseTest {
 
         // Perform a swap to activate auto exit
         uint256 amountIn = 7e17;
+        vm.roll(block.number + 1);
         BalanceDelta swapDelta = swapRouter.swapExactTokensForTokens({
             amountIn: amountIn,
             amountOutMin: 0,
@@ -3395,9 +3424,11 @@ contract RevertHookTest is BaseTest {
         int24 lower = tickLower2 - poolKey.tickSpacing;
         hook.setPositionConfig(token2Id, _buildNonVaultModeConfig(PositionModeFlags.MODE_AUTO_EXIT, false, true, lower, type(int24).max));
         IERC721(address(positionManager)).approve(address(hook), token2Id);
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens(7e17, 0, true, poolKey, Constants.ZERO_BYTES, address(this), block.timestamp);
         assertGt(positionManager.getPositionLiquidity(token2Id), 0);
         _setBidirectionalRoute(nonHookedPoolKey);
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens(2e16, 0, true, poolKey, Constants.ZERO_BYTES, address(this), block.timestamp);
         assertEq(positionManager.getPositionLiquidity(token2Id), 0);
     }
@@ -3445,9 +3476,11 @@ contract RevertHookTest is BaseTest {
         vm.mockCall(address(positionManager), abi.encodeCall(IERC721.ownerOf, (token2Id)), abi.encode(vault));
         vm.mockCall(vault, abi.encodeWithSignature("transformedTokenId()"), abi.encode(uint256(0)));
         vm.mockCallRevert(vault, abi.encodePacked(bytes4(keccak256("transform(uint256,address,bytes)"))), errorData);
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens(7e17, 0, true, poolKey, Constants.ZERO_BYTES, address(this), block.timestamp);
         assertGt(positionManager.getPositionLiquidity(token2Id), 0);
         vm.clearMockedCalls();
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens(2e16, 0, true, poolKey, Constants.ZERO_BYTES, address(this), block.timestamp);
         assertEq(positionManager.getPositionLiquidity(token2Id), 0);
     }
@@ -3460,9 +3493,11 @@ contract RevertHookTest is BaseTest {
         bytes memory reason = abi.encodeWithSignature("WrappedError(address,bytes4,bytes,bytes)", Currency.unwrap(currency0),
             IERC20.transfer.selector, bytes(""), abi.encodePacked(bytes4(keccak256("ERC20TransferFailed()"))));
         vm.mockCallRevert(address(positionManager), abi.encodePacked(IPositionManager.modifyLiquiditiesWithoutUnlock.selector), reason);
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens(7e17, 0, true, poolKey, Constants.ZERO_BYTES, address(this), block.timestamp);
         assertGt(positionManager.getPositionLiquidity(token2Id), 0);
         vm.clearMockedCalls();
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens(2e16, 0, true, poolKey, Constants.ZERO_BYTES, address(this), block.timestamp);
         assertEq(positionManager.getPositionLiquidity(token2Id), 0);
     }
@@ -3521,9 +3556,11 @@ contract RevertHookTest is BaseTest {
         hook.setVault(busy);
         vm.mockCall(address(positionManager), abi.encodeCall(IERC721.ownerOf, (token2Id)), abi.encode(busy));
         vm.mockCall(busy, abi.encodeWithSignature("transformedTokenId()"), abi.encode(uint256(1)));
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens(7e17, 0, true, poolKey, Constants.ZERO_BYTES, address(this), block.timestamp);
         assertGt(positionManager.getPositionLiquidity(token2Id), 0);
         vm.clearMockedCalls();
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens(2e16, 0, true, poolKey, Constants.ZERO_BYTES, address(this), block.timestamp);
         assertEq(positionManager.getPositionLiquidity(token2Id), 0);
     }
@@ -3577,6 +3614,7 @@ contract RevertHookTest is BaseTest {
 
         // Perform a swap to trigger auto exit attempt
         uint256 amountIn = 7e17;
+        vm.roll(block.number + 1);
         BalanceDelta swapDelta = swapRouter.swapExactTokensForTokens({
             amountIn: amountIn,
             amountOutMin: 0,
@@ -3759,6 +3797,7 @@ contract RevertHookTest is BaseTest {
         // ===== Test 1: Currency0 Deposit (swap down) =====
         console.log("=== Test 1: Currency0 Deposit ===");
         uint256 swapAmount = 20e17;
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: swapAmount,
             amountOutMin: 0,
@@ -3781,6 +3820,7 @@ contract RevertHookTest is BaseTest {
         // ===== Test 2: Currency0 Withdraw (swap back up) =====
         console.log("=== Test 2: Currency0 Withdraw ===");
         vault0BalanceBefore = vault0.totalAssets();
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: swapAmount,
             amountOutMin: 0,
@@ -3809,6 +3849,7 @@ contract RevertHookTest is BaseTest {
 
         // ===== Test 3: Currency1 Deposit (swap up more) =====
         console.log("=== Test 3: Currency1 Deposit ===");
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: swapAmount,
             amountOutMin: 0,
@@ -3837,6 +3878,7 @@ contract RevertHookTest is BaseTest {
         // ===== Test 4: Currency1 Withdraw (swap back down) =====
         console.log("=== Test 4: Currency1 Withdraw ===");
         vault1BalanceBefore = vault1.totalAssets();
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: swapAmount,
             amountOutMin: 0,
@@ -3865,6 +3907,7 @@ contract RevertHookTest is BaseTest {
         // ===== Test 5: Currency0 Deposit Second Time (swap down again) =====
         console.log("=== Test 5: Currency0 Deposit Second Time ===");
         vault0BalanceBefore = vault0.totalAssets();
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: swapAmount * 15000 / 100,
             amountOutMin: 0,
@@ -3907,6 +3950,7 @@ contract RevertHookTest is BaseTest {
         BalanceSnapshot memory before = _recordBalancesBeforeAutoCollect();
 
         vm.recordLogs();
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: 20e17,
             amountOutMin: 0,
@@ -3985,6 +4029,7 @@ contract RevertHookTest is BaseTest {
         BalanceSnapshot memory before = _recordBalancesBeforeAutoCollect();
 
         vm.recordLogs();
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: 20e17,
             amountOutMin: 0,
@@ -4161,6 +4206,7 @@ contract RevertHookTest is BaseTest {
         (uint128 multiplier0Before, uint128 multiplier1Before) = hook.swapProtectionConfigs(autolendTokenId);
 
         uint256 swapAmount = 20e17;
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: swapAmount,
             amountOutMin: 0,
@@ -4179,6 +4225,7 @@ contract RevertHookTest is BaseTest {
         assertEq(autoLendToken, Currency.unwrap(currency0), "Deposit should lend token0 on the lower side");
 
         uint256 nextTokenIdBeforeWithdraw = positionManager.nextTokenId();
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: swapAmount,
             amountOutMin: 0,
@@ -4644,6 +4691,7 @@ contract RevertHookTest is BaseTest {
 
         IERC721(address(positionManager)).setApprovalForAll(address(hook), true);
 
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: 20e17,
             amountOutMin: 0,
@@ -4706,6 +4754,7 @@ contract RevertHookTest is BaseTest {
 
         IERC721(address(positionManager)).setApprovalForAll(address(hook), true);
 
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: 20e17,
             amountOutMin: 0,
@@ -4847,6 +4896,7 @@ contract RevertHookTest is BaseTest {
 
         // Perform a swap to trigger auto exit - this swap moves the price significantly
         uint256 amountIn = 7e17;
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: amountIn,
             amountOutMin: 0,
@@ -4914,6 +4964,7 @@ contract RevertHookTest is BaseTest {
 
         // Perform a large swap that should trigger the price impact limit
         uint256 amountIn = 7e17;
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: amountIn,
             amountOutMin: 0,
@@ -4992,6 +5043,7 @@ contract RevertHookTest is BaseTest {
 
         // Perform a swap to trigger auto exit
         uint256 amountIn = 7e17;
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: amountIn,
             amountOutMin: 0,
@@ -5043,6 +5095,7 @@ contract RevertHookTest is BaseTest {
 
         // Trigger auto exit with zeroForOne swap (should hit the strict limit)
         uint256 amountIn = 7e17;
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: amountIn,
             amountOutMin: 0,
@@ -5104,6 +5157,7 @@ contract RevertHookTest is BaseTest {
 
         // Perform swap to activate auto range
         uint256 amountIn = 7e17;
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: amountIn,
             amountOutMin: 0,
@@ -6442,6 +6496,7 @@ contract RevertHookTest is BaseTest {
         );
 
         vm.recordLogs();
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: 1e16,
             amountOutMin: 0,
@@ -6582,6 +6637,7 @@ contract RevertHookTest is BaseTest {
         assertEq(modeDuringOutage, PositionModeFlags.MODE_AUTO_EXIT, "PositionManager lock should leave config pending");
 
         vm.clearMockedCalls();
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: 2e16,
             amountOutMin: 0,
@@ -6627,6 +6683,7 @@ contract RevertHookTest is BaseTest {
         assertEq(modeDuringOutage, PositionModeFlags.MODE_AUTO_EXIT, "Oracle outage should leave config pending");
 
         v4Oracle.setRevertPoolPrice(false);
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: 2e16,
             amountOutMin: 0,
@@ -6782,17 +6839,17 @@ contract RevertHookTest is BaseTest {
         IERC721(address(positionManager)).setApprovalForAll(address(hook), true);
 
         (, PositionInfo originalPosInfo) = positionManager.getPoolAndPositionInfo(token3Id);
-        int24 oldExitTickLower = originalPosInfo.tickLower() - config.autoExitTickLower;
+        int24 oldExitTickLower = originalPosInfo.tickLower() - config.autoExitTickLower - spacing;
 
         uint256 nextTokenIdBefore = positionManager.nextTokenId();
-        _moveTickDownUntil(originalPosInfo.tickLower(), 2e16, 120);
+        _moveTickDownUntil(originalPosInfo.tickLower() - spacing, 2e16, 120);
 
         assertEq(positionManager.getPositionLiquidity(token3Id), 0, "AUTO_RANGE should remint into a new token");
         assertEq(positionManager.nextTokenId(), nextTokenIdBefore + 1, "Remint should consume exactly one new token id");
         uint256 remintedTokenId = nextTokenIdBefore;
 
         (, PositionInfo remintedPosInfo) = positionManager.getPoolAndPositionInfo(remintedTokenId);
-        int24 newExitTickLower = remintedPosInfo.tickLower() - config.autoExitTickLower;
+        int24 newExitTickLower = remintedPosInfo.tickLower() - config.autoExitTickLower - spacing;
         assertLt(
             newExitTickLower, oldExitTickLower, "Reminted position should compute a fresh, lower relative exit tick"
         );
@@ -6899,6 +6956,7 @@ contract RevertHookTest is BaseTest {
         uint256 nextTokenIdBefore = positionManager.nextTokenId();
         uint256 steps;
         while (positionManager.nextTokenId() == nextTokenIdBefore && steps < 120) {
+            vm.roll(block.number + 1);
             swapRouter.swapExactTokensForTokens({
                 amountIn: 1e16,
                 amountOutMin: 0,
@@ -7052,6 +7110,7 @@ contract RevertHookTest is BaseTest {
         assertEq(upperAfterFirst, upperInitial + 1, "Failed lower AUTO_LEND should keep only the unfired upper trigger");
 
         vm.recordLogs();
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: 1e16,
             amountOutMin: 0,
@@ -7117,6 +7176,7 @@ contract RevertHookTest is BaseTest {
         bytes32 modifyFailedTopic = keccak256("HookModifyLiquiditiesFailed(bytes,bytes[],bytes)");
 
         vm.recordLogs();
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: 12e17,
             amountOutMin: 0,
@@ -7306,6 +7366,7 @@ contract RevertHookTest is BaseTest {
 
         uint256 steps;
         while (currentTick > targetTick && steps < maxSteps) {
+            vm.roll(block.number + 1);
             swapRouter.swapExactTokensForTokens({
                 amountIn: amountInPerSwap,
                 amountOutMin: 0,
@@ -7332,6 +7393,7 @@ contract RevertHookTest is BaseTest {
 
         uint256 steps;
         while (currentTick < targetTick && steps < maxSteps) {
+            vm.roll(block.number + 1);
             swapRouter.swapExactTokensForTokens({
                 amountIn: amountInPerSwap,
                 amountOutMin: 0,
@@ -7363,6 +7425,7 @@ contract RevertHookTest is BaseTest {
             (currentTickLower > positionTickLower - spacing
                     || (positionTickLower - spacing - currentTickLower) % (2 * spacing) != 0) && steps < maxSteps
         ) {
+            vm.roll(block.number + 1);
             swapRouter.swapExactTokensForTokens({
                 amountIn: amountInPerSwap,
                 amountOutMin: 0,
@@ -7400,6 +7463,7 @@ contract RevertHookTest is BaseTest {
             (currentTickLower < positionTickUpper || (currentTickLower - positionTickUpper) % (2 * spacing) != 0)
                 && steps < maxSteps
         ) {
+            vm.roll(block.number + 1);
             swapRouter.swapExactTokensForTokens({
                 amountIn: amountInPerSwap,
                 amountOutMin: 0,

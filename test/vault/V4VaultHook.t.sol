@@ -1048,6 +1048,7 @@ contract V4VaultHookTest is V4ForkTestBase {
     function _swapExactInputSingle(PoolKey memory key, bool zeroForOne, uint128 amountIn, uint128 minAmountOut)
         internal
     {
+        vm.roll(block.number + 1);
         // Encode the Universal Router command
         bytes memory commands = hex"10"; // V4_SWAP action code (0x10)
         bytes[] memory inputs = new bytes[](1);

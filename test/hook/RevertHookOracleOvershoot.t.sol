@@ -145,6 +145,7 @@ contract RevertHookOracleOvershootTest is RevertHookTest {
         (uint256 debtBeforeAction,,,,) = vault.loanInfo(tokenId);
 
         vm.recordLogs();
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: 5431e16,
             amountOutMin: 0,
@@ -218,6 +219,7 @@ contract RevertHookOracleOvershootTest is RevertHookTest {
         }
         (uint256 debtBeforeDown,,,,) = vault.loanInfo(tokenId);
         vm.recordLogs();
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: queueExits ? 25e16 : 1e18,
             amountOutMin: 0,
