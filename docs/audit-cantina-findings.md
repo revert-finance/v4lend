@@ -102,4 +102,19 @@ At production revision `92b3152`, all 87 contracts reported by the production si
 | `V4Oracle` | 17,830 | 6,746 | 18,725 |
 | `FlashloanLiquidator` | 7,150 | 17,426 | 7,652 |
 
-The integrated oracle fork suite passed 19 of 19 tests against BlastAPI.
+BlastAPI fork verification passed all 441 tests. The oracle suite passed 19 of 19 at production revision `92b3152`. The remaining 14 suites passed 422 of 422 at `9e48ad4`, which incorporates the same production contracts.
+
+## Gas measurements
+
+The automation rows below measure the complete fixture call, including router or configuration work around dispatch. The dispatcher forwards at most 3,000,000 gas per action.
+
+| Fixture call | Gas |
+|---|---:|
+| AutoCollect | 442,320 |
+| AutoExit swap | 484,811 |
+| AutoLend deposit swap | 860,841 |
+| AutoLend force exit | 93,863 |
+| Largest AutoLend withdrawal swap in the fixture | 646,566 |
+| AutoRange swap | 1,160,006 |
+| Largest deleverage swap in the fixture | 866,687 |
+| Leverage-up configuration | 1,261,897 |
