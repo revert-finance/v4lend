@@ -228,6 +228,10 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
         state.lastCollect = currentTime;
         state.accumulatedActiveTime = 0;
 
+        if (feeTime == 0 && lastActivated != 0) {
+            feeTime = 1;
+            accumulatedActiveTime = 1;
+        }
         if (feeTime == 0 || accumulatedActiveTime == 0) {
             return (0, 0);
         }

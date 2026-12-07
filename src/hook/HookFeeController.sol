@@ -69,6 +69,10 @@ contract HookFeeController is HookOwnedControllerBase, IHookFeeController {
         uint32 now32 = uint32(block.timestamp);
         if (lastActivated != 0) active += now32 - lastActivated;
         uint32 elapsed = lastCollect == 0 ? 0 : now32 - lastCollect;
+        if (elapsed == 0 && lastActivated != 0) {
+            elapsed = 1;
+            active = 1;
+        }
         if (active > elapsed) active = elapsed;
         (uint128 pending0,uint128 pending1) = IHookFeeState(hook).pendingProtocolFees(tokenId);
         owed0 = pending0;

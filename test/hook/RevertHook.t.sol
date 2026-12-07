@@ -1283,6 +1283,12 @@ contract RevertHookTest is BaseTest {
         hook.setPositionConfig(foreignId, config);
     }
 
+    function testV4LE352_SameBlockActiveFeeQuote() public {
+        hook.setPositionConfig(token3Id, _relativeExitConfig());
+        (uint256 owed,) = feeController.quoteProtocolFees(token3Id, 10000, 0);
+        assertEq(owed, feeController.lpFeeBps());
+    }
+
     function testBasicAutoCollect() public {
         uint128 token2Liquidity = _setupAutoCollectTest(RevertHookState.AutoCollectMode.AUTO_COLLECT);
         BalanceSnapshot memory before = _recordBalancesBeforeAutoCollect();
