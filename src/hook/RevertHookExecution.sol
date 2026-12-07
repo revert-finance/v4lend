@@ -46,7 +46,9 @@ abstract contract RevertHookExecution is RevertHookConfig {
 
     function autoLendForceExit(uint256 tokenId) external payable {
         if (_actionActive()) revert AutomationActionActive();
+        _setActionActive(true);
         _delegatecallPassthrough(address(autoLendActions), abi.encodeCall(autoLendActions.autoLendForceExit, (tokenId)));
+        _setActionActive(false);
     }
 
     function autoCollect(uint256[] calldata tokenIds) external payable {
