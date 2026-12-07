@@ -57,6 +57,7 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
     ///         is written, so a direct call is harmless.
     function validatePositionConfig(uint256 tokenId, PositionConfig calldata config) external view {
         (PoolKey memory poolKey, PositionInfo positionInfo) = positionManager.getPoolAndPositionInfo(tokenId);
+        if (!PositionModeFlags.isNone(config.modeFlags) && positionInfo.hasSubscriber()) revert SubscribedPosition();
         _validateTickAlignedConfig(config, poolKey.tickSpacing);
         _validateModeFlags(config.modeFlags, tokenId, poolKey);
         _validateRangeConfig(poolKey.tickSpacing, positionInfo.tickLower(), positionInfo.tickUpper(), config);

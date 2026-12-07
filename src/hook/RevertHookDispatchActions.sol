@@ -41,6 +41,13 @@ contract RevertHookDispatchActions is RevertHookLookupBase {
         external returns (DispatchStatus status)
     {
         if (address(this) == self) revert Unauthorized();
+        (, PositionInfo live) = positionManager.getPoolAndPositionInfo(id);
+        if (live.hasSubscriber()) {
+            _removePositionTriggers(id, key);
+            _disablePosition(id);
+            emit AutomationDisarmed(id);
+            return DispatchStatus.CONSUMED;
+        }
         PositionConfig storage config = _positionConfigs[id];
         Mode mode = immediateLeverage ? Mode.AUTO_LEVERAGE : _selectMode(key, id, upper, tick, config);
         _setDispatchStatus(DispatchStatus.EXECUTED);

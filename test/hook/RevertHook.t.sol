@@ -27,7 +27,6 @@ import {EasyPosm} from "test/utils/libraries/EasyPosm.sol";
 
 import {RevertHook} from "src/RevertHook.sol";
 import {RevertHookAccess} from "src/hook/RevertHookAccess.sol";
-import {RevertHookAccess} from "src/hook/RevertHookAccess.sol";
 import {RevertHookState} from "src/hook/RevertHookState.sol";
 import {PositionModeFlags} from "src/hook/lib/PositionModeFlags.sol";
 import {RevertHookPositionActions} from "src/hook/RevertHookPositionActions.sol";
@@ -1116,6 +1115,17 @@ contract RevertHookTest is BaseTest {
         vm.expectRevert(RevertHookAccess.AutomationActionActive.selector);
         hook.setPositionConfig(token2Id, config);
         _setWalkGuard(false);
+    }
+
+    function testV4LE3810_SubscribedPositionCannotArm() public {
+        (, PositionInfo info) = positionManager.getPoolAndPositionInfo(token2Id);
+        PositionInfo subscribed = PositionInfo.wrap(PositionInfo.unwrap(info) | 1);
+        vm.mockCall(address(positionManager), abi.encodeCall(IPositionManager.getPoolAndPositionInfo, (token2Id)),
+            abi.encode(poolKey, subscribed));
+        RevertHookState.PositionConfig memory config = _buildNonVaultModeConfig(PositionModeFlags.MODE_AUTO_EXIT, false, true,
+            tickLower2 - poolKey.tickSpacing, type(int24).max);
+        vm.expectRevert(RevertHookState.SubscribedPosition.selector);
+        hook.setPositionConfig(token2Id, config);
     }
 
     function testV4LE1424_FailedRemintKeepsCoarmedExit() public {

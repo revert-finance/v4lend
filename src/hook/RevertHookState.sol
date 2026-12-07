@@ -16,6 +16,7 @@ abstract contract RevertHookState is RevertHookAccess {
     // ==================== Enums ====================
 
     error AutomationDeferred();
+    error SubscribedPosition();
 
     event AutomationDisarmed(uint256 indexed tokenId);
     event HookActionFailed(uint256 indexed tokenId, Mode mode, bool upper, int24 tick);
