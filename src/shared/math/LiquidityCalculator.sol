@@ -418,12 +418,15 @@ contract LiquidityCalculator is ILiquidityCalculator {
         // whether `high` was last lowered by a step-bound truncation rather than by the balance
         // flipping (or the pool's price bound)
         bool highTruncated;
-        while (high - low > tolerance) {
+        bool highBalanced;
+        bool lowBuysOutput;
+        while (high - low > (lowBuysOutput ? tolerance : 1)) {
             uint256 mid = low + (high - low) / 2;
             (uint256 out, uint160 price, uint256 unspent, bool truncated) = _quoteThroughTicksState(route, mid);
             if (unspent != 0) {
                 high = mid;
                 highTruncated = truncated;
+                highBalanced = false;
                 continue;
             }
             bool stillExcess0 = _shouldSwap0to1(
@@ -435,13 +438,15 @@ contract LiquidityCalculator is ILiquidityCalculator {
             );
             if (stillExcess0 == zeroForOne) {
                 low = mid;
+                lowBuysOutput = out != 0;
             } else {
                 high = mid;
                 highTruncated = false;
+                highBalanced = out != 0;
             }
         }
         if (highTruncated) revert Quote_Truncated();
-        inputAmount = low;
+        inputAmount = !lowBuysOutput && highBalanced ? high : low;
     }
 
     /// @dev The constant-liquidity plan shared by both calculateSimple variants (validation of the
@@ -535,8 +540,10 @@ contract LiquidityCalculator is ILiquidityCalculator {
     ) private pure returns (uint256 inputAmount) {
         uint256 lo;
         uint256 hi = swapDir0to1 ? amount0 : amount1;
-        while (hi - lo > 1 && hi - lo > (hi >> ROUTE_SOLVE_PRECISION_SHIFT)) {
-            uint256 mid = (lo + hi) / 2;
+        bool lowBuysOutput;
+        bool highBuysOutput;
+        while (hi - lo > 1 && (!lowBuysOutput || hi - lo > (hi >> ROUTE_SOLVE_PRECISION_SHIFT))) {
+            uint256 mid = lo + (hi - lo) / 2;
             uint256 out = _routeOutput(route, swapDir0to1, mid);
             bool stillExcess0 = _shouldSwap0to1(
                 swapDir0to1 ? amount0 - mid : amount0 + out,
@@ -547,11 +554,13 @@ contract LiquidityCalculator is ILiquidityCalculator {
             );
             if (stillExcess0 == swapDir0to1) {
                 lo = mid;
+                lowBuysOutput = out != 0;
             } else {
                 hi = mid;
+                highBuysOutput = out != 0;
             }
         }
-        inputAmount = lo;
+        inputAmount = !lowBuysOutput && highBuysOutput ? hi : lo;
     }
 
     /// @notice Calculate optimal swap amount for double-sided liquidity deposit

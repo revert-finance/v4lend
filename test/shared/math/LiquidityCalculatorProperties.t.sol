@@ -40,4 +40,15 @@ contract LiquidityCalculatorPropertiesTest is Test {
         assertEq(output, 0);
         if (held != 0) assertEq(end, price);
     }
+
+    function testV4LE1181_RoutedPlanBuysTheMissingSide(uint16 offset) public {
+        uint160 positionPrice = Q96 + uint160(offset) + 1;
+        _pool(Q96, 1e22, 3000);
+        (uint256 input, uint256 output,) = calculator.calculateSimple(positionPrice, pool, 0, 120, 1 ether, 0, 0);
+        assertGt(output, 0);
+        assertLt(input, 1 ether);
+        (input, output,) = calculator.calculateSimple(positionPrice, Q96, 1e22, 0, 120, 1 ether, 0, 3000, 0);
+        assertGt(output, 0);
+        assertLt(input, 1 ether);
+    }
 }
