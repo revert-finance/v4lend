@@ -116,10 +116,10 @@ RevertHookTriggers
 RevertHookLookupBase
 ```
 
-All six delegatecall targets (`RevertHookDispatchActions`, `RevertHookPositionActions`, `RevertHookAutoLendActions`, `RevertHookAutoLeverageActions`, `RevertHookMigrationActions`, `RevertHookSwapActions`) must produce a `forge inspect <C> storage-layout` byte-identical to `RevertHook`'s. Note `RevertHookSwapActions` stops at `RevertHookState`, so a field added to `RevertHookTriggers` or `RevertHookLookupBase` does not shift it, while a field added to `RevertHookSwapActions` itself would collide with the hook's `RevertHookTriggers` slots.
+All seven delegatecall targets (`RevertHookDispatchActions`, `RevertHookPositionActions`, `RevertHookCollectActions`, `RevertHookAutoLendActions`, `RevertHookAutoLeverageActions`, `RevertHookMigrationActions`, `RevertHookSwapActions`) must use the same field types, slots, and byte offsets as `RevertHook`, including the fields nested in mappings and structs. Note `RevertHookSwapActions` stops at `RevertHookState`, so a field added to `RevertHookTriggers` or `RevertHookLookupBase` does not shift it, while a field added to `RevertHookSwapActions` itself would collide with the hook's `RevertHookTriggers` slots.
 
 That means future mutable storage changes must be made carefully:
-- safe: add shared mutable storage at the END of `RevertHookState` (all four targets see it)
+- safe: add shared mutable storage at the END of `RevertHookState` (all seven targets inherit it)
 - risky: add mutable storage directly in `RevertHookBase`
 - risky: add mutable storage directly in `RevertHookActionBase`
 - forbidden: add mutable storage in `RevertHookSwapActions`
