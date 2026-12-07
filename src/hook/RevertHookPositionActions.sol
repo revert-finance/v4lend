@@ -151,15 +151,26 @@ contract RevertHookPositionActions is RevertHookActionBase {
             (amount0, amount1) = _applyBalanceDelta(delta, amount0, amount1);
             lendAmount = sellToken0 ? amount1 : amount0;
         }
-        _repayDebtToVault(tokenId, vault, lendToken, lendAsset, lendAmount, currentDebt);
+        uint256 paid = _repayDebtToVault(tokenId, vault, lendToken, lendAsset, lendAmount, currentDebt);
+        if (sellToken0) amount1 -= paid;
+        else amount0 -= paid;
 
         if (swapOnExit) {
             // Match debt-free exits: upper -> token0, lower -> token1. Consolidate the
             // non-target balance even when repayment did not require an initial swap.
             bool swapZeroForOne = !isUpperTrigger;
-            uint256 remainingInput = _sweepableBalance(swapZeroForOne ? currency0 : currency1);
-            if (remainingInput > 0) {
-                _executeSwap(poolKey, swapZeroForOne, remainingInput, tokenId, Mode.AUTO_EXIT);
+            uint256 remainingInput = swapZeroForOne ? amount0 : amount1;
+            uint256 remainingDebt = currentDebt - paid;
+            if (swapZeroForOne != sellToken0 && remainingDebt != 0) {
+                remainingInput = remainingInput > remainingDebt ? remainingInput - remainingDebt : 0;
+            }
+            if (remainingInput != 0) {
+                BalanceDelta delta = _executeSwap(poolKey, swapZeroForOne, remainingInput, tokenId, Mode.AUTO_EXIT);
+                (amount0, amount1) = _applyBalanceDelta(delta, amount0, amount1);
+            }
+            if (remainingDebt != 0) {
+                (remainingDebt,,,,) = vault.loanInfo(tokenId);
+                _repayDebtToVault(tokenId, vault, lendToken, lendAsset, sellToken0 ? amount1 : amount0, remainingDebt);
             }
         }
 

@@ -559,7 +559,9 @@ abstract contract RevertHookActionBase is RevertHookLookupBase {
                 weth.deposit{value: repaidAmount}();
             }
             SafeERC20.forceApprove(IERC20(lendAsset), address(vault), repaidAmount);
-            vault.repay(tokenId, repaidAmount, false);
+            (uint256 assets,) = vault.repay(tokenId, repaidAmount, false);
+            if (lendCurrency.isAddressZero() && repaidAmount > assets) weth.withdraw(repaidAmount - assets);
+            repaidAmount = assets;
         }
     }
 

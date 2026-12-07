@@ -22,6 +22,10 @@ contract RevertHookDebtExitTest is RevertHookTest {
         assertEq(currency0.balanceOf(address(hook)) + currency1.balanceOf(address(hook)), 0);
     }
 
+    function testV4LE1479_ConsolidationSettlesVaultDebt() public {
+        _assertDebtExit(true, true, true, true);
+    }
+
     function testDebtExitAllDirectionsAndLendAssets() public {
         for (uint256 i; i < 8; ++i) {
             uint256 snapshot = vm.snapshotState();
