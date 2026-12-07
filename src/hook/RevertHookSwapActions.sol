@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity ^0.8.30;
 
+import {ProtocolFeeLibrary} from "@uniswap/v4-core/src/libraries/ProtocolFeeLibrary.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
@@ -35,6 +36,16 @@ contract RevertHookSwapActions is RevertHookState {
         poolManager = _poolManager;
         hookFeeController = _hookFeeController;
         _selfAddress = address(this);
+    }
+
+    /// @notice Upper bound on combined route fees in basis points, rounded up.
+    function swapCostBps(PoolKey calldata key, bool zeroForOne, Mode mode) external view returns (uint256) {
+        (,, uint24 protocolFee, uint24 lpFee) = StateLibrary.getSlot0(poolManager, key.toId());
+        uint16 directionalFee = zeroForOne ? ProtocolFeeLibrary.getZeroForOneFee(protocolFee)
+            : ProtocolFeeLibrary.getOneForZeroFee(protocolFee);
+        uint256 fee = (uint256(ProtocolFeeLibrary.calculateSwapFee(directionalFee, lpFee)) + 99) / 100
+            + hookFeeController.swapFeeBps(key.toId(), uint8(mode));
+        return fee < 10000 ? fee : 10000;
     }
 
     /// @dev Shared delegatecall encoder, including fee-first removals and native sweeps.

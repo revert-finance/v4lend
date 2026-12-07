@@ -16,6 +16,7 @@ import {LiquidityAmounts} from "@uniswap/v4-core/test/utils/LiquidityAmounts.sol
 import {Swapper} from "src/shared/swap/Swapper.sol";
 import {Vm} from "forge-std/Vm.sol";
 
+import {AutoExit} from "../../src/automators/AutoExit.sol";
 import {AutoRange} from "../../src/automators/AutoRange.sol";
 import {Constants} from "src/shared/Constants.sol";
 import {AutomatorTestBase} from "./AutomatorTestBase.sol";
@@ -709,7 +710,7 @@ contract AutoRangeTest is AutomatorTestBase {
 
     // --- Vault Tests ---
 
-    function test_ExecuteWithVault() public {
+    function testV4LE842_ExecuteWithVaultPreservesIndependentExit() public {
         // Increase oracle tolerance for large swap price impact
         v4Oracle.setMaxPoolPriceDifference(10000);
 
@@ -720,6 +721,17 @@ contract AutoRangeTest is AutomatorTestBase {
         // Add to vault
         _depositToVault(200000000, WHALE_ACCOUNT);
         _addPositionToVault(tokenId);
+
+        AutoExit exit = new AutoExit(positionManager, address(swapRouter), EX0x, permit2, v4Oracle, operator, protocolFeeRecipient);
+        exit.setVault(address(vault));
+        vault.setTransformer(address(exit), true);
+        AutoExit.PositionConfig memory exitConfig;
+        exitConfig.isActive = true;
+        exitConfig.token1TriggerTick = 1;
+        vm.startPrank(WHALE_ACCOUNT);
+        exit.configToken(tokenId, exitConfig);
+        vault.approveTransform(tokenId, address(exit), true);
+        vm.stopPrank();
 
         // Approve transform
         vm.prank(WHALE_ACCOUNT);
@@ -766,6 +778,9 @@ contract AutoRangeTest is AutomatorTestBase {
 
         // New position should be owned by vault
         uint256 newTokenId = positionManager.nextTokenId() - 1;
+        assertTrue(exit.isActive(newTokenId));
+        assertFalse(exit.isActive(tokenId));
+        assertTrue(vault.transformApprovals(WHALE_ACCOUNT, newTokenId, address(exit)));
         assertEq(IERC721(address(positionManager)).ownerOf(newTokenId), address(vault));
     }
 }

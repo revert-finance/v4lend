@@ -7,6 +7,8 @@ import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {PositionInfo} from "@uniswap/v4-periphery/src/libraries/PositionInfoLibrary.sol";
 
+import {V4Vault} from "src/vault/V4Vault.sol";
+import {IWETH9} from "@uniswap/v4-periphery/src/interfaces/external/IWETH9.sol";
 import {AutoExit} from "../../src/automators/AutoExit.sol";
 import {Constants} from "src/shared/Constants.sol";
 import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
@@ -542,6 +544,35 @@ contract AutoExitTest is AutomatorTestBase {
         assertTrue(probe.attemptedReentry(), "probe should attempt reentry");
         assertFalse(probe.reentrySucceeded(), "reentrant execute should fail");
         assertEq(uint256(probe.observedWord()), 0, "config should be cleared before native fee send");
+    }
+
+    function testV4LE62_WethLoanRepaysFromNativeExitProceeds() public {
+        v4Oracle.setMaxPoolPriceDifference(10000);
+        PoolKey memory key = _createEthPool();
+        _createFullRangePositionEth(key);
+        uint256 id = _createNarrowPositionEth(key);
+        vault = new V4Vault("WETH vault", "vw", WETH_ADDRESS, positionManager, interestRateModel, v4Oracle, IWETH9(WETH_ADDRESS));
+        vault.setTokenConfig(USDC_ADDRESS, uint32(Q32 * 9 / 10), type(uint32).max);
+        vault.setTokenConfig(address(0), uint32(Q32 * 9 / 10), type(uint32).max);
+        vault.setLimits(0, 10 ether, 10 ether, 10 ether, 10 ether);
+        vault.setHookAllowList(address(0), true);
+        autoExit.setVault(address(vault));
+        vault.setTransformer(address(autoExit), true);
+        vm.startPrank(WHALE_ACCOUNT);
+        weth.approve(address(vault), 1 ether);
+        vault.deposit(1 ether, WHALE_ACCOUNT);
+        vm.stopPrank();
+        _addPositionToVault(id);
+        (, PositionInfo info) = positionManager.getPoolAndPositionInfo(id);
+        vm.startPrank(WHALE_ACCOUNT);
+        vault.borrow(id, 1000);
+        autoExit.configToken(id, AutoExit.PositionConfig(true, false, false, info.tickLower(), info.tickUpper(), 10000, 10000, 0, false));
+        vault.approveTransform(id, address(autoExit), true);
+        vm.stopPrank();
+        _swapExactInputSingleEth(key, true, 10e18, 0);
+        _executeWithVault(_exitParams(id, bytes(""), 0));
+        (uint256 debt,,,,) = vault.loanInfo(id);
+        assertEq(debt, 0);
     }
 
     function test_ExecuteWithVaultETH() public {

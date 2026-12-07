@@ -233,6 +233,9 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
     address public emergencyAdmin;
     mapping(address hook => address dripper) public override liquidationDrippers;
 
+    // At most eight independently approved standalone automators follow a remint.
+    mapping(address => mapping(uint256 => address[])) private remintTargets;
+
     constructor(
         string memory name,
         string memory symbol,
@@ -618,7 +621,31 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
         }
         transformApprovals[msg.sender][tokenId][target] = isActive;
 
+        if (isActive) {
+            (bool ok, bytes memory result) = target.staticcall{gas: 30000}(abi.encodeWithSignature("supportsVaultRemint()"));
+            if (ok && result.length == 32 && bytes32(result) == bytes32(uint256(1))) {
+                _trackRemintTarget(msg.sender, tokenId, target, true);
+            }
+        } else {
+            _trackRemintTarget(msg.sender, tokenId, target, false);
+        }
         emit ApprovedTransform(tokenId, msg.sender, target, isActive);
+    }
+
+    function _trackRemintTarget(address owner, uint256 tokenId, address target, bool active) private {
+        address[] storage targets = remintTargets[owner][tokenId];
+        for (uint256 i; i < targets.length; ++i) {
+            if (targets[i] != target) continue;
+            if (!active) {
+                targets[i] = targets[targets.length - 1];
+                targets.pop();
+            }
+            return;
+        }
+        if (active) {
+            if (targets.length == 8) revert InvalidConfig();
+            targets.push(target);
+        }
     }
 
     /// @notice Transfers ownership of a loan to a new owner
@@ -730,6 +757,17 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
         // a remint leaves pool-hook automation keyed by the retired token: let the hook follow the loan
         if (tokenId != newTokenId) {
             _migrateHookState(loanOwner, tokenId, newTokenId);
+            address[] storage targets = remintTargets[loanOwner][tokenId];
+            for (uint256 i; i < targets.length; ++i) {
+                address target = targets[i];
+                transformApprovals[loanOwner][tokenId][target] = false;
+                if (!transformerAllowList[target]) continue;
+                transformApprovals[loanOwner][newTokenId][target] = true;
+                _trackRemintTarget(loanOwner, newTokenId, target, true);
+                if (target != transformer) IRemintMigrationHook(target).migrateVaultPosition(tokenId, newTokenId);
+                emit ApprovedTransform(newTokenId, loanOwner, target, true);
+            }
+            delete remintTargets[loanOwner][tokenId];
         }
 
         // check owner not changed (NEEDED because token could have been moved somewhere else in the meantime)

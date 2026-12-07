@@ -328,4 +328,11 @@ contract SharedPlanningLibrariesTest is Test {
         assertTrue(harness.isSameRange(-120, 120, -120, 120));
         assertFalse(harness.isSameRange(-120, 120, -60, 120));
     }
+    function testV4LE6031_NearLiquidationRemovalCoversConversionCosts() public pure {
+        uint256 removal = AutoLeverageLib.removalToTarget(88 ether, 100 ether, 90 ether, 7000, 120);
+        uint256 debtAfter = 88 ether - removal * 9880 / 10000;
+        uint256 collateralAfter = 90 ether - removal * 90 / 100;
+        assertLe(AutoLeverageLib.currentRatio(debtAfter, collateralAfter), 7001);
+    }
+
 }
