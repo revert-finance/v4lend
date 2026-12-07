@@ -3,6 +3,7 @@ pragma solidity ^0.8.0;
 
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
+import {LPFeeLibrary} from "@uniswap/v4-core/src/libraries/LPFeeLibrary.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {IPositionManager} from "@uniswap/v4-periphery/src/interfaces/IPositionManager.sol";
 import {Actions} from "@uniswap/v4-periphery/src/libraries/Actions.sol";
@@ -165,6 +166,7 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
     uint256 public globalLendLimit;
 
     // minimal size of loan (to protect from non-liquidatable positions because of gas-cost)
+    uint24 public constant MAX_COLLATERAL_LP_FEE = 10_000;
     uint256 public constant MIN_LEND_EXCHANGE_RATE_X96 = Q96 >> 32;
     uint256 public minLoanSize;
 
@@ -1745,7 +1747,7 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
 
     function _checkHookAllowed(uint256 tokenId) internal view {
         (PoolKey memory poolKey,) = positionManager.getPoolAndPositionInfo(tokenId);
-        if (!hookAllowList[address(poolKey.hooks)]) {
+        if (!hookAllowList[address(poolKey.hooks)] || (poolKey.fee != LPFeeLibrary.DYNAMIC_FEE_FLAG && poolKey.fee > MAX_COLLATERAL_LP_FEE)) {
             revert HookNotAllowed();
         }
     }
