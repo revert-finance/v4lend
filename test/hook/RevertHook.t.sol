@@ -1106,6 +1106,18 @@ contract RevertHookTest is BaseTest {
         _setWalkGuard(false);
     }
 
+    function testV4LE538_PermissionlessEntriesRejectActiveAction() public {
+        _setWalkGuard(true);
+        vm.expectRevert(RevertHookAccess.AutomationActionActive.selector);
+        hook.autoCollect(new uint256[](0));
+        vm.expectRevert(RevertHookAccess.AutomationActionActive.selector);
+        hook.autoLendForceExit(token2Id);
+        RevertHookState.PositionConfig memory config;
+        vm.expectRevert(RevertHookAccess.AutomationActionActive.selector);
+        hook.setPositionConfig(token2Id, config);
+        _setWalkGuard(false);
+    }
+
     function testV4LE1424_FailedRemintKeepsCoarmedExit() public {
         hook.setMaxTicksFromOracle(1000);
         // Configure a non-existent routed pool so swap-to-ratio fails and remint has no usable token1.
