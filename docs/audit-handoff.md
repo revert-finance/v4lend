@@ -375,6 +375,8 @@ Oracle:
 
 - Hook dispatch consumes the fired trigger on a terminal action failure. A temporary condition can defer the action, preserving it for a later crossing. The fourth consecutive classified deferral consumes that trigger. Confirm this behavior and the sibling trigger state when reviewing the walk.
 - Automation pays native-denominated hook action proceeds in WETH. Subscribed position NFTs cannot be armed. Keep the hook approved for the replacement NFT when a mode needs to arm the remint.
+- Hook AutoLend records the depositor when it invests. If the NFT changes hands, automatic withdrawal defers and the depositor can force exit. A force exit redeems up to the vault’s current limit and returns any remaining ERC-4626 shares to the depositor.
+- A tagged standalone partial remint with an outstanding lending claim reverts. The claim stays with the source position. Direct hook range and lending modes require operator approval that also covers a replacement NFT.
 - Allow 3,000,000 gas for each dispatched action, plus forwarding, callback and settlement overhead. The first unfunded trigger reverts the swap. After completed work the walker can stop at the next unfunded trigger.
 - FlashloanLiquidator binds the pool and encoded callback to a single active flash operation. Its final payouts use the balances recorded before that operation.
 - The vault derives rate-model cash from recorded lender claims and debt. Deposit and mint close if the lender exchange rate falls below its resolution floor. Liquidation can still proceed when the configured dynamic-fee controller cannot checkpoint.
