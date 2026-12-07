@@ -120,6 +120,7 @@ contract RevertHookScan2FixesTest is RevertHookTest {
         uint256 replacementId = positionManager.nextTokenId();
 
         vm.recordLogs();
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: 7e17,
             amountOutMin: 0,

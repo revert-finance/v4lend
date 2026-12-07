@@ -99,6 +99,7 @@ contract RevertHookReversalSameTickTest is RevertHookTest {
         (uint256 debtBefore,,,,) = lendVault.loanInfo(attackerId);
 
         vm.recordLogs();
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: 64e16,
             amountOutMin: 0,

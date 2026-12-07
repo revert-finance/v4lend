@@ -108,6 +108,7 @@ contract RevertHookAuditFixesTest is RevertHookTest {
     }
 
     function _swap(PoolKey memory key, bool zeroForOne, uint256 amountIn) internal {
+        vm.roll(block.number + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: amountIn,
             amountOutMin: 0,
