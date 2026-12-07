@@ -1740,17 +1740,29 @@ contract RevertHookTest is BaseTest {
 
         vm.recordLogs();
         hook.autoCollect(params);
-        SendProtocolFeeEvent memory feeEvent = _findSendProtocolFee(vm.getRecordedLogs(), token2Id);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        SendProtocolFeeEvent memory feeEvent = _findSendProtocolFee(logs, token2Id);
 
         assertTrue(feeEvent.found, "hook-driven collection should take the protocol fee");
         assertEq(feeEvent.amount0, current.amount0 + pending0, "carried token0 fee must be settled by the hook path");
         assertEq(feeEvent.amount1, current.amount1 + pending1, "carried token1 fee must be settled by the hook path");
         assertGt(positionManager.getPositionLiquidity(token2Id), 0, "auto collect should still compound");
+        uint256 paid0;
+        uint256 paid1;
+        bytes32 topic = keccak256("SendProtocolFee(uint256,address,address,uint256,uint256,address)");
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter != address(hook) || logs[i].topics[0] != topic) continue;
+            (,, uint256 fee0, uint256 fee1, address recipient) =
+                abi.decode(logs[i].data, (address, address, uint256, uint256, address));
+            if (recipient != protocolFeeRecipient) continue;
+            paid0 += fee0;
+            paid1 += fee1;
+        }
         assertEq(
-            currency0.balanceOf(protocolFeeRecipient) - recipient0Before, feeEvent.amount0, "token0 payout mismatch"
+            currency0.balanceOf(protocolFeeRecipient) - recipient0Before, paid0, "token0 payout mismatch"
         );
         assertEq(
-            currency1.balanceOf(protocolFeeRecipient) - recipient1Before, feeEvent.amount1, "token1 payout mismatch"
+            currency1.balanceOf(protocolFeeRecipient) - recipient1Before, paid1, "token1 payout mismatch"
         );
         (uint128 pendingAfter0, uint128 pendingAfter1) = hook.pendingProtocolFees(token2Id);
         assertEq(pendingAfter0, 0, "carried token0 fee should be cleared");
