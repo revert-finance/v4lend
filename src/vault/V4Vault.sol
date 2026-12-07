@@ -23,9 +23,13 @@ import {V4VaultPositionActions} from "./V4VaultPositionActions.sol";
 import {LiquidationEscrow} from "./LiquidationEscrow.sol";
 import {IVault} from "./interfaces/IVault.sol";
 import {IRemintMigrationHook} from "./interfaces/IRemintMigrationHook.sol";
-import {IV4Oracle, SqrtPriceQuote} from "../oracle/interfaces/IV4Oracle.sol";
+import {IV4Oracle} from "../oracle/interfaces/IV4Oracle.sol";
 import {IInterestRateModel} from "./interfaces/IInterestRateModel.sol";
 import {Constants} from "../shared/Constants.sol";
+
+interface ILiquidationDripper {
+    function drip(PoolKey calldata key) external returns (uint256);
+}
 
 /// @title Revert Lend Vault for token lending / borrowing using Uniswap V4 LP positions as collateral
 /// @notice The vault manages ONE ERC20 (eg. USDC) asset for lending / borrowing, but collateral positions can be composed of any 2 tokens configured each with a collateralFactor > 0
@@ -131,6 +135,7 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
     event SetTokenConfig(address token, uint32 collateralFactorX32, uint32 collateralValueLimitFactorX32);
 
     event SetEmergencyAdmin(address emergencyAdmin);
+    event SetLiquidationDripper(address indexed hook, address indexed dripper);
     event SetHookAllowList(address hook, bool isAllowed);
 
     // configured tokens
@@ -226,6 +231,7 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
 
     // address which can call special emergency actions without timelock
     address public emergencyAdmin;
+    mapping(address hook => address dripper) public override liquidationDrippers;
 
     constructor(
         string memory name,
@@ -237,7 +243,7 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
         IWETH9 _weth
     ) ERC20(name, symbol) Ownable(msg.sender) {
         liquidationEscrow = new LiquidationEscrow();
-        positionActions = new V4VaultPositionActions(_positionManager);
+        positionActions = new V4VaultPositionActions(_positionManager, _oracle, _asset, _weth, liquidationEscrow);
         asset = _asset;
         assetDecimals = IERC20Metadata(_asset).decimals();
         positionManager = _positionManager;
@@ -901,10 +907,6 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
         uint256 fullValue;
         uint256 collateralValue;
         uint256 feeValue;
-        // raw oracle prices in reference-token terms, as returned by getLiquidityForValue
-        uint256 sqrtPrice0X96;
-        uint256 sqrtPrice1X96;
-        uint256 sqrtQuotePriceX96;
     }
 
     /// @notice Liquidates an unhealthy position by repaying debt and receiving collateral
@@ -936,6 +938,13 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
         }
 
         liquidatingTokenId = params.tokenId;
+        (PoolKey memory key,) = positionManager.getPoolAndPositionInfo(params.tokenId);
+        if (key.fee == LPFeeLibrary.DYNAMIC_FEE_FLAG) {
+            address dripper = liquidationDrippers[address(key.hooks)];
+            if (dripper != address(0)) {
+                try ILiquidationDripper(dripper).drip(key) returns (uint256) {} catch {}
+            }
+        }
         LiquidateState memory state;
 
         (state.newDebtExchangeRateX96, state.newLendExchangeRateX96) = _updateGlobalInterest();
@@ -1164,6 +1173,11 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
         emit SetHookAllowList(hook, isAllowed);
     }
 
+    function setLiquidationDripper(address hook, address dripper) external override onlyOwner {
+        liquidationDrippers[hook] = dripper;
+        emit SetLiquidationDripper(hook, dripper);
+    }
+
     /// @notice Updates emergency admin address (onlyOwner)
     /// @param admin Emergency admin address
     function setEmergencyAdmin(address admin) external onlyOwner {
@@ -1343,83 +1357,11 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
         reserves = balance + debt > lent ? balance + debt - lent : 0;
     }
 
-    // removes the liquidation share from the position and pays it out
-    // returns the amounts the liquidator (params.recipient) actually received
     function _sendPositionValue(LiquidateParams calldata params, LiquidateState memory state)
-        internal
-        returns (uint256 amount0, uint256 amount1)
+        internal returns (uint256, uint256)
     {
-        // when the uncollected fees alone cover the liquidation value the oracle sizes no liquidity
-        // and the collected fees are split between liquidator and owner by value share
-        uint128 liquidity;
-        (liquidity, state.sqrtPrice0X96, state.sqrtPrice1X96, state.sqrtQuotePriceX96) =
-            oracle.getLiquidityForValue(params.tokenId, asset, state.liquidationValue);
-        bool feesOnly = liquidity == 0;
-
-        (uint256 received0, uint256 received1) = _decreaseLiquidity(
-            params.tokenId, liquidity, 0, 0, params.deadline, params.decreaseLiquidityHookData, address(this)
-        );
-
-        // The quote (fullValue, feeValue, liquidationValue) is oracle-priced and taken before the removal,
-        // while the amounts that actually come out are settled at the live pool price (up to
-        // maxPoolPriceDifference away) and include whatever the pool hook credits to the position in its
-        // before-remove callback (an auction drip donated to in-range liquidity). Both can make the removal
-        // worth more than the quote at the oracle's own prices. The liquidator's share is what the quote
-        // authorizes: liquidationValue out of the value the removal was sized on, and never more than
-        // liquidationValue worth at oracle prices. Anything above stays with the loan owner. Receiving less
-        // (a hook skim, a pool price below the oracle) is the liquidator's risk, covered by the penalty; the
-        // split is applied to what was actually received so a skim is carried proportionally (L-02).
-        // The received amounts are valued with the oracle's raw prices, exactly as the oracle values the
-        // position: a per-leg price first rounded to Q96 in asset terms is zero for a leg worth less than
-        // one asset unit per raw unit, which would drop that leg from the cap and hand all of it to the
-        // liquidator (V4LE-104).
-        uint256 base = feesOnly ? state.feeValue : state.liquidationValue;
-        uint256 receivedValue = SqrtPriceQuote.value(received0, state.sqrtPrice0X96, state.sqrtQuotePriceX96, false)
-            + SqrtPriceQuote.value(received1, state.sqrtPrice1X96, state.sqrtQuotePriceX96, false);
-        if (receivedValue > base) {
-            base = receivedValue;
-        }
-        if (base > 0) {
-            amount0 = received0.mulDiv(state.liquidationValue, base);
-            amount1 = received1.mulDiv(state.liquidationValue, base);
-        }
-
-        (Currency currency0, Currency currency1) = _getPositionTokens(params.tokenId);
-        address owner = tokenOwner[params.tokenId];
-        // Native currency sorts first. Complete both owner remainders before paying its recipient.
-        _payLiquidationProceeds(currency1, amount1, received1 - amount1, params.recipient, owner);
-        _payLiquidationProceeds(currency0, amount0, received0 - amount0, params.recipient, owner);
-    }
-
-    // pays the liquidator's share and hands the remainder to the loan owner. Native ETH is wrapped so a
-    // reverting owner cannot block the liquidation. Rejected ERC20 surplus is escrowed for the owner.
-    function _payLiquidationProceeds(
-        Currency currency,
-        uint256 share,
-        uint256 remainder,
-        address recipient,
-        address owner
-    ) internal {
-        if (remainder > 0) {
-            address token = Currency.unwrap(currency);
-            if (currency.isAddressZero()) {
-                weth.deposit{value: remainder}();
-                token = address(weth);
-            }
-            if (!_tryTransfer(token, owner, remainder)) {
-                SafeERC20.safeTransfer(IERC20(token), address(liquidationEscrow), remainder);
-                liquidationEscrow.credit(token, owner, remainder);
-            }
-        }
-        if (share > 0) {
-            currency.transfer(recipient, share);
-        }
-    }
-
-    // ERC20 transfer that reports failure instead of reverting
-    function _tryTransfer(address token, address to, uint256 amount) internal returns (bool) {
-        (bool success, bytes memory data) = token.call(abi.encodeCall(IERC20.transfer, (to, amount)));
-        return success && (data.length == 0 || (data.length >= 32 && abi.decode(data, (bool))));
+        return _executePositionAction(abi.encodeCall(positionActions.sendPositionValue,
+            (params, state.liquidationValue, state.feeValue, tokenOwner[params.tokenId])));
     }
 
     // decreases liquidity from uniswap v4 position
@@ -1432,10 +1374,12 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
         bytes memory decreaseLiquidityHookData,
         address recipient
     ) internal returns (uint256 amount0, uint256 amount1) {
-        (bool ok, bytes memory result) = address(positionActions).delegatecall(abi.encodeCall(
-            positionActions.decreaseLiquidity,
-            (tokenId,liquidityRemove,amount0Min,amount1Min,deadline,decreaseLiquidityHookData,recipient)
-        ));
+        return _executePositionAction(abi.encodeCall(positionActions.decreaseLiquidity,
+            (tokenId, liquidityRemove, amount0Min, amount1Min, deadline, decreaseLiquidityHookData, recipient)));
+    }
+
+    function _executePositionAction(bytes memory data) private returns (uint256, uint256) {
+        (bool ok, bytes memory result) = address(positionActions).delegatecall(data);
         if (!ok) {
             assembly ("memory-safe") { revert(add(result,32),mload(result)) }
         }
