@@ -1088,6 +1088,75 @@ contract RevertHookTest is BaseTest {
         assertEq(duplicateExecutionCount, 0, "Already-exited positions must not execute again");
     }
 
+    function testV4LE1424_FailedRemintKeepsCoarmedExit() public {
+        hook.setMaxTicksFromOracle(1000);
+        // Configure a non-existent routed pool so swap-to-ratio fails and remint has no usable token1.
+        _setBidirectionalRoute(
+            PoolKey({
+                currency0: poolKey.currency0,
+                currency1: poolKey.currency1,
+                fee: 500,
+                tickSpacing: 60,
+                hooks: IHooks(address(0))
+            })
+        );
+        (uint32 lowerInitial, uint32 upperInitial) = _getTriggerListSizes();
+
+        hook.setPositionConfig(
+            token3Id,
+            RevertHookState.PositionConfig({
+                modeFlags: PositionModeFlags.MODE_AUTO_RANGE | PositionModeFlags.MODE_AUTO_EXIT,
+                autoCollectMode: RevertHookState.AutoCollectMode.NONE,
+                autoExitIsRelative: false,
+                autoExitTickLower: type(int24).min,
+                autoExitTickUpper: tickUpper3 + poolKey.tickSpacing,
+                autoExitSwapOnLowerTrigger: true,
+                autoExitSwapOnUpperTrigger: true,
+                autoRangeLowerLimit: 0,
+                autoRangeUpperLimit: type(int24).max,
+                autoRangeLowerDelta: -poolKey.tickSpacing * 2,
+                autoRangeUpperDelta: -poolKey.tickSpacing,
+                autoLendToleranceTick: 0,
+                autoLeverageTargetBps: 0
+            })
+        );
+        IERC721(address(positionManager)).approve(address(hook), token3Id);
+        (uint32 lowerConfigured, uint32 upperConfigured) = _getTriggerListSizes();
+        assertEq(lowerConfigured, lowerInitial + 1, "AUTO_RANGE config should add the lower trigger");
+        assertEq(upperConfigured, upperInitial + 1, "opposite exit is armed");
+
+        uint256 nextTokenIdBefore = positionManager.nextTokenId();
+        uint128 liquidityBefore = positionManager.getPositionLiquidity(token3Id);
+        assertGt(liquidityBefore, 0, "Position should start with liquidity");
+
+        vm.recordLogs();
+        swapRouter.swapExactTokensForTokens({
+            amountIn: 7e17,
+            amountOutMin: 0,
+            zeroForOne: true,
+            poolKey: poolKey,
+            hookData: Constants.ZERO_BYTES,
+            receiver: address(this),
+            deadline: block.timestamp
+        });
+
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        assertTrue(
+            _sawHookActionFailed(logs, token3Id, RevertHookState.Mode.AUTO_RANGE),
+            "Failed AUTO_RANGE should emit HookActionFailed"
+        );
+        assertEq(positionManager.nextTokenId(), nextTokenIdBefore, "Remint failure should not create a new token");
+        assertEq(positionManager.getPositionLiquidity(token3Id), liquidityBefore, "failed action must roll back");
+
+        (uint8 modeFlags,,,,,,,,,,,,) = hook.positionConfigs(token3Id);
+        assertEq(modeFlags, PositionModeFlags.MODE_AUTO_RANGE | PositionModeFlags.MODE_AUTO_EXIT, "Position config should remain active after fallback");
+        (uint32 lowerAfter, uint32 upperAfter) = _getTriggerListSizes();
+        assertEq(lowerAfter, lowerInitial, "Failed AUTO_RANGE should consume the fired lower trigger");
+        assertEq(upperAfter, upperInitial + 1, "failed remint preserves opposite exit");
+        assertEq(currency0.balanceOf(address(hook)), 0, "Hook should not retain currency0 after fallback");
+        assertEq(currency1.balanceOf(address(hook)), 0, "Hook should not retain currency1 after fallback");
+    }
+
     function testV4LE6543_FailedRemintPreservesOriginalLiquidity() public {
         hook.setMaxTicksFromOracle(1000);
         // Configure a non-existent routed pool so swap-to-ratio fails and remint has no usable token1.
