@@ -85,7 +85,8 @@ abstract contract RevertHookState is RevertHookAccess {
         uint256 autoLendAmount;
         address autoLendVault;
         int24 autoLeverageBaseTick;
-        uint8 deferrals; // Base tick for auto-leverage triggers (triggers at baseTick ± 10 * tickSpacing)
+        uint8 deferrals;
+        uint48 lastArmedBlock;
     }
 
     /// @notice Carried fee accounting retained for valuation, migration and defensive recovery.

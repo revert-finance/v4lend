@@ -179,7 +179,8 @@ abstract contract RevertHookCallbacks is RevertHookExecution {
             for (uint256 i; i < length;) {
                 bool shortGas = gasleft() < DISPATCH_GAS_FLOOR;
                 if (shortGas && executedActions == 0) revert InsufficientGasForAutomation();
-                if (shortGas || _dispatchAutomationAction(key, tokenIdsAtTick[i], increasing, tick, false) == DispatchStatus.DEFERRED) {
+                bool newlyArmed = _positionStates[tokenIdsAtTick[i]].lastArmedBlock == block.number;
+                if (shortGas || newlyArmed || _dispatchAutomationAction(key, tokenIdsAtTick[i], increasing, tick, false) == DispatchStatus.DEFERRED) {
                     _requeueTokenIdsAtTick(list, tick, tokenIdsAtTick, i);
                     tickDrained = false;
                     break;

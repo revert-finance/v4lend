@@ -327,6 +327,7 @@ abstract contract RevertHookTriggers is RevertHookState {
 
         PoolId poolId = poolKey.toId();
 
+        _positionStates[tokenId].lastArmedBlock = uint48(block.number);
         // The afterSwap loop leaves the tick cursor stale while a pool has never registered a
         // trigger (it skips all trigger bookkeeping for gas). Re-baseline the cursor to the
         // current bucket when the first trigger registers, so price movement from before
