@@ -7,6 +7,16 @@ import {V4VaultLocalBase} from "test/vault/support/V4VaultLocalBase.sol";
 /// @notice Regression tests for the external-audit V4Vault findings that need no oracle price model
 ///         (the mock oracle's position value is set directly).
 contract V4VaultAuditFixesTest is V4VaultLocalBase {
+    function testV4LE2949_ZeroDebtTransformNeedsNoValuation() public {
+        uint256 id = _createLoan(10e18);
+        vault.setTransformer(address(this), true);
+        vm.mockCallRevert(address(oracle), abi.encodeWithSelector(oracle.getValue.selector), hex"01");
+        vm.prank(borrower);
+        assertEq(vault.transform(id, address(this), abi.encodeCall(this.noop, ())), id);
+    }
+
+    function noop() external pure {}
+
     function testV4LE4_RejectsStaticFeeAboveCollateralCeiling() public {
         poolKey.fee = vault.MAX_COLLATERAL_LP_FEE() + 1;
         poolManager.initialize(poolKey, 1 << 96);

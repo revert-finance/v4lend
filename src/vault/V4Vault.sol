@@ -745,7 +745,7 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
         IERC721(address(positionManager)).approve(address(0), newTokenId);
 
         uint256 debt = _convertToAssets(loans[newTokenId].debtShares, newDebtExchangeRateX96, Math.Rounding.Ceil);
-        _requireLoanIsHealthy(newTokenId, debt);
+        if (debt != 0) _requireLoanIsHealthy(newTokenId, debt);
         oracle.validateRiskChange(newTokenId, asset, loans[newTokenId].debtShares, riskBefore, newTokenId != tokenId);
 
         transformedTokenId = 0;
@@ -865,8 +865,10 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
         );
 
         uint256 debt = _convertToAssets(loans[params.tokenId].debtShares, newDebtExchangeRateX96, Math.Rounding.Ceil);
-        if (debt != 0) oracle.validateBorrow(params.tokenId, asset);
-        _requireLoanIsHealthy(params.tokenId, debt);
+        if (debt != 0) {
+            oracle.validateBorrow(params.tokenId, asset);
+            _requireLoanIsHealthy(params.tokenId, debt);
+        }
 
         emit WithdrawCollateral(params.tokenId, owner, params.recipient, params.liquidity, amount0, amount1);
     }
