@@ -1289,6 +1289,16 @@ contract RevertHookTest is BaseTest {
         assertEq(owed, feeController.lpFeeBps());
     }
 
+    function testV4LE236_RequiresFlatPositionManagerBeforeCollect() public {
+        uint128 beforeLiquidity = _setupAutoCollectTest(RevertHookState.AutoCollectMode.AUTO_COLLECT);
+        bytes32 slot = keccak256(abi.encode(address(positionManager), currency1));
+        vm.mockCall(address(poolManager), abi.encodeWithSignature("exttload(bytes32)", slot), abi.encode(int256(1)));
+        uint256[] memory ids = new uint256[](1);
+        ids[0] = token2Id;
+        hook.autoCollect(ids);
+        assertEq(positionManager.getPositionLiquidity(token2Id), beforeLiquidity);
+    }
+
     function testBasicAutoCollect() public {
         uint128 token2Liquidity = _setupAutoCollectTest(RevertHookState.AutoCollectMode.AUTO_COLLECT);
         BalanceSnapshot memory before = _recordBalancesBeforeAutoCollect();

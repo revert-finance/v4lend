@@ -3,6 +3,7 @@ pragma solidity ^0.8.30;
 
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
+import {TransientStateLibrary} from "@uniswap/v4-core/src/libraries/TransientStateLibrary.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {IPoolManager, SwapParams} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
@@ -46,6 +47,9 @@ contract RevertHookSwapActions is RevertHookState {
         if (address(this) == _selfAddress) {
             revert Unauthorized();
         }
+        if (TransientStateLibrary.currencyDelta(poolManager, address(positionManager), currency0) != 0
+            || TransientStateLibrary.currencyDelta(poolManager, address(positionManager), currency1) != 0) return false;
+
         bool removing = uint8(actions[0]) == uint8(Actions.DECREASE_LIQUIDITY);
         uint256 offset = removing ? 1 : 0;
         bytes memory actionsWithSweep = removing ? abi.encodePacked(uint8(Actions.INCREASE_LIQUIDITY), actions) : actions;
