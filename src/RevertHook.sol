@@ -5,6 +5,7 @@ import {IHookFeeController} from "./hook/interfaces/IHookFeeController.sol";
 import {IHookAuctionController} from "./hook/interfaces/IHookAuctionController.sol";
 import {RevertHookAutoLendActions} from "./hook/RevertHookAutoLendActions.sol";
 import {RevertHookAutoLeverageActions} from "./hook/RevertHookAutoLeverageActions.sol";
+import {RevertHookDispatchActions} from "./hook/RevertHookDispatchActions.sol";
 import {RevertHookMigrationActions} from "./hook/RevertHookMigrationActions.sol";
 import {RevertHookBase} from "./hook/RevertHookBase.sol";
 import {RevertHookCallbacks} from "./hook/RevertHookCallbacks.sol";
@@ -27,7 +28,8 @@ contract RevertHook is RevertHookCallbacks {
         RevertHookPositionActions _positionActions,
         RevertHookAutoLeverageActions _autoLeverageActions,
         RevertHookAutoLendActions _autoLendActions,
-        RevertHookMigrationActions _migrationActions
+        RevertHookMigrationActions _migrationActions,
+        RevertHookDispatchActions _dispatchActions
     )
         RevertHookBase(
             owner_,
@@ -37,7 +39,8 @@ contract RevertHook is RevertHookCallbacks {
             _positionActions,
             _autoLeverageActions,
             _autoLendActions,
-            _migrationActions
+            _migrationActions,
+            _dispatchActions
         )
     {}
 }

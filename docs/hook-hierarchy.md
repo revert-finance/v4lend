@@ -116,7 +116,7 @@ RevertHookTriggers
 RevertHookLookupBase
 ```
 
-All five delegatecall targets (`RevertHookPositionActions`, `RevertHookAutoLendActions`, `RevertHookAutoLeverageActions`, `RevertHookMigrationActions`, `RevertHookSwapActions`) must produce a `forge inspect <C> storage-layout` byte-identical to `RevertHook`'s. Note `RevertHookSwapActions` stops at `RevertHookState`, so a field added to `RevertHookTriggers` or `RevertHookLookupBase` does not shift it, while a field added to `RevertHookSwapActions` itself would collide with the hook's `RevertHookTriggers` slots.
+All six delegatecall targets (`RevertHookDispatchActions`, `RevertHookPositionActions`, `RevertHookAutoLendActions`, `RevertHookAutoLeverageActions`, `RevertHookMigrationActions`, `RevertHookSwapActions`) must produce a `forge inspect <C> storage-layout` byte-identical to `RevertHook`'s. Note `RevertHookSwapActions` stops at `RevertHookState`, so a field added to `RevertHookTriggers` or `RevertHookLookupBase` does not shift it, while a field added to `RevertHookSwapActions` itself would collide with the hook's `RevertHookTriggers` slots.
 
 That means future mutable storage changes must be made carefully:
 - safe: add shared mutable storage at the END of `RevertHookState` (all four targets see it)
@@ -158,3 +158,5 @@ Controllers hold their own storage (the auction and lease controllers custody de
 - `src/hook/HookRouteController.sol`
 - `src/hook/HookAuctionController.sol`
 - `src/hook/HookLeaseController.sol`
+
+The PositionActions constructor deploys RevertHookCollectActions with the same action dependencies. The hook reads its address at construction and delegates fee collection directly to it. Both sidecars share the hook storage layout.

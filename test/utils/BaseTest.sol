@@ -12,6 +12,7 @@ import {RevertHookPositionActions} from "src/hook/RevertHookPositionActions.sol"
 import {RevertHookAutoLeverageActions} from "src/hook/RevertHookAutoLeverageActions.sol";
 import {RevertHookAutoLendActions} from "src/hook/RevertHookAutoLendActions.sol";
 import {RevertHookMigrationActions} from "src/hook/RevertHookMigrationActions.sol";
+import {RevertHookDispatchActions} from "src/hook/RevertHookDispatchActions.sol";
 import {RevertHookSwapActions} from "src/hook/RevertHookSwapActions.sol";
 import {HookFeeController} from "src/hook/HookFeeController.sol";
 import {HookRouteController} from "src/hook/HookRouteController.sol";
@@ -72,7 +73,7 @@ contract BaseTest is Test, Deployers {
         stack.routeController = new HookRouteController(flags);
         stack.auctionController = HookAuctionController(auctionController);
 
-        RevertHookSwapActions swapActions = new RevertHookSwapActions(v4Oracle.poolManager(), stack.feeController);
+        RevertHookSwapActions swapActions = new RevertHookSwapActions(v4Oracle.poolManager(), stack.feeController, stack.auctionController);
         RevertHookPositionActions positionActions = new RevertHookPositionActions(
             permit2, v4Oracle, stack.liquidityCalculator, stack.routeController, swapActions
         );
@@ -86,6 +87,7 @@ contract BaseTest is Test, Deployers {
             permit2, v4Oracle, stack.liquidityCalculator, stack.routeController, swapActions
         );
 
+        RevertHookDispatchActions dispatchActions = new RevertHookDispatchActions(v4Oracle, positionActions, autoLeverageActions, stack.autoLendActions);
         bytes memory constructorArgs = abi.encode(
             address(this),
             v4Oracle,
@@ -94,7 +96,8 @@ contract BaseTest is Test, Deployers {
             positionActions,
             autoLeverageActions,
             stack.autoLendActions,
-            migrationActions
+            migrationActions,
+            dispatchActions
         );
         deployCodeTo("RevertHook.sol:RevertHook", constructorArgs, flags);
         stack.hook = RevertHook(payable(flags));

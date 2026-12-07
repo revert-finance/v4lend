@@ -17,6 +17,7 @@ import {RevertHookPositionActions} from "src/hook/RevertHookPositionActions.sol"
 import {RevertHookAutoLeverageActions} from "src/hook/RevertHookAutoLeverageActions.sol";
 import {RevertHookAutoLendActions} from "src/hook/RevertHookAutoLendActions.sol";
 import {RevertHookMigrationActions} from "src/hook/RevertHookMigrationActions.sol";
+import {RevertHookDispatchActions} from "src/hook/RevertHookDispatchActions.sol";
 
 import {IPermit2} from "@uniswap/v4-periphery/lib/permit2/src/interfaces/IPermit2.sol";
 import {IPositionManager} from "@uniswap/v4-periphery/src/interfaces/IPositionManager.sol";
@@ -133,6 +134,7 @@ contract DeployBaseHookUpgrade is Script {
         address predictedAutoLeverageActions = vm.computeCreateAddress(deployer, hookSidecarNonce + 4);
         address predictedAutoLendActions = vm.computeCreateAddress(deployer, hookSidecarNonce + 5);
         address predictedMigrationActions = vm.computeCreateAddress(deployer, hookSidecarNonce + 6);
+        address predictedDispatchActions = vm.computeCreateAddress(deployer, hookSidecarNonce + 8);
         address predictedAuctionController = vm.computeCreateAddress(deployer, hookSidecarNonce + 7);
 
         bytes memory constructorArgs = abi.encode(
@@ -143,7 +145,8 @@ contract DeployBaseHookUpgrade is Script {
             RevertHookPositionActions(predictedPositionActions),
             RevertHookAutoLeverageActions(predictedAutoLeverageActions),
             RevertHookAutoLendActions(predictedAutoLendActions),
-            RevertHookMigrationActions(predictedMigrationActions)
+            RevertHookMigrationActions(predictedMigrationActions),
+            RevertHookDispatchActions(predictedDispatchActions)
         );
         bytes memory creationCodeWithArgs = abi.encodePacked(type(RevertHook).creationCode, constructorArgs);
         (address expectedHookAddress, bytes32 salt) = _findHookSalt(creationCodeWithArgs);
@@ -154,7 +157,7 @@ contract DeployBaseHookUpgrade is Script {
         routeController = new HookRouteController(expectedHookAddress);
         require(address(routeController) == predictedRouteController, "route controller address mismatch");
 
-        swapActions = new RevertHookSwapActions(oracle.poolManager(), feeController);
+        swapActions = new RevertHookSwapActions(oracle.poolManager(), feeController, HookAuctionController(predictedAuctionController));
         require(address(swapActions) == predictedSwapActions, "swap actions address mismatch");
 
         positionActions = new RevertHookPositionActions(
@@ -183,6 +186,8 @@ contract DeployBaseHookUpgrade is Script {
 
         HookAuctionController auctionController = new HookAuctionController(expectedHookAddress, oracle.poolManager());
         require(address(auctionController) == predictedAuctionController, "auction controller address mismatch");
+        RevertHookDispatchActions dispatchActions = new RevertHookDispatchActions(oracle, positionActions, autoLeverageActions, autoLendActions);
+        require(address(dispatchActions) == predictedDispatchActions, "dispatch actions address mismatch");
 
         revertHook = new RevertHook{salt: salt}(
             deployer,
@@ -192,7 +197,8 @@ contract DeployBaseHookUpgrade is Script {
             positionActions,
             autoLeverageActions,
             autoLendActions,
-            migrationActions
+            migrationActions,
+            dispatchActions
         );
         require(address(revertHook) == expectedHookAddress, "hook address mismatch");
 

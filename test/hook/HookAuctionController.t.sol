@@ -289,6 +289,18 @@ contract HookAuctionControllerTest is BaseTest {
         auctionController.bidNext(auctionPoolKey, address(winnerSwapper), epoch, amount);
     }
 
+    function testV4LE783_CheckpointIdempotentAtSameTimestamp() public {
+        _bid(bidderA, address(winnerSwapper), RESERVE);
+        _warpToEpoch(1);
+        vm.prank(address(hook));
+        auctionController.beforeLiquidityChange(auctionPoolKey);
+        (,, uint256 beforePending) = auctionController.getPoolAuctionState(auctionPoolId);
+        vm.prank(address(hook));
+        auctionController.beforeLiquidityChange(auctionPoolKey);
+        (,, uint256 afterPending) = auctionController.getPoolAuctionState(auctionPoolId);
+        assertEq(afterPending, beforePending);
+    }
+
     function _warpToEpoch(uint64 epoch) internal {
         vm.warp(uint256(startTime) + uint256(epoch) * EPOCH_LENGTH + 1);
     }

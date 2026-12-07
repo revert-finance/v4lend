@@ -173,7 +173,7 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
     // minimal size of loan (to protect from non-liquidatable positions because of gas-cost)
     uint24 public constant MAX_COLLATERAL_LP_FEE = 10_000;
     uint256 public constant MIN_LEND_EXCHANGE_RATE_X96 = Q96 >> 32;
-    uint256 public minLoanSize;
+    uint256 public override minLoanSize;
 
     // daily lend increase limit handling
     uint256 public dailyLendIncreaseLimitMin;

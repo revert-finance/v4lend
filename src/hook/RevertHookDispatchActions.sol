@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: BUSL-1.1
+pragma solidity ^0.8.30;
+
+import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
+import {IPositionManager} from "@uniswap/v4-periphery/src/interfaces/IPositionManager.sol";
+import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
+import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
+import {PositionInfo} from "@uniswap/v4-periphery/src/libraries/PositionInfoLibrary.sol";
+import {IV4Oracle} from "../oracle/interfaces/IV4Oracle.sol";
+import {AutoLeverageLib} from "../shared/planning/AutoLeverageLib.sol";
+import {IVault} from "../vault/interfaces/IVault.sol";
+import {PositionModeFlags} from "./lib/PositionModeFlags.sol";
+import {RevertHookLookupBase} from "./RevertHookLookupBase.sol";
+import {RevertHookPositionActions} from "./RevertHookPositionActions.sol";
+import {RevertHookAutoLeverageActions} from "./RevertHookAutoLeverageActions.sol";
+import {RevertHookAutoLendActions} from "./RevertHookAutoLendActions.sol";
+
+/// @notice Chooses and runs automation actions against the hook's storage.
+contract RevertHookDispatchActions is RevertHookLookupBase {
+    address private immutable self = address(this);
+    IPositionManager internal immutable positionManager;
+    IPoolManager internal immutable poolManager;
+    RevertHookPositionActions private immutable positionActions;
+    RevertHookAutoLeverageActions private immutable autoLeverageActions;
+    RevertHookAutoLendActions private immutable autoLendActions;
+
+    constructor(
+        IV4Oracle oracle, RevertHookPositionActions positions, RevertHookAutoLeverageActions leverage,
+        RevertHookAutoLendActions lending
+    ) {
+        positionManager = oracle.positionManager();
+        poolManager = oracle.poolManager();
+        positionActions = positions;
+        autoLeverageActions = leverage;
+        autoLendActions = lending;
+    }
+
+    function _positionManagerRef() internal view override returns (IPositionManager) { return positionManager; }
+    function _poolManagerRef() internal view override returns (IPoolManager) { return poolManager; }
+
+    function dispatch(PoolKey calldata key, uint256 id, bool upper, int24 tick, bool immediateLeverage)
+        external returns (DispatchStatus status)
+    {
+        if (address(this) == self) revert Unauthorized();
+        (, PositionInfo live) = positionManager.getPoolAndPositionInfo(id);
+        if (live.hasSubscriber()) {
+            _removePositionTriggers(id, key);
+            _disablePosition(id);
+            emit AutomationDisarmed(id);
+            return DispatchStatus.CONSUMED;
+        }
+        PositionConfig storage config = _positionConfigs[id];
+        if (!immediateLeverage) {
+            int24[4] memory ticks = _computeTriggerTicks(id, key, config, live.tickLower(), live.tickUpper());
+            uint256 index = upper ? 2 : 0;
+            if (tick != ticks[index] && tick != ticks[index + 1]) return DispatchStatus.CONSUMED;
+        }
+        Mode mode = immediateLeverage ? Mode.AUTO_LEVERAGE : _selectMode(key, id, upper, tick, config);
+        _setDispatchStatus(DispatchStatus.EXECUTED);
+        status = _run(key, id, upper, mode);
+        _setDispatchStatus(DispatchStatus.EXECUTED);
+        if (status == DispatchStatus.DEFERRED) {
+            if (++_positionStates[id].deferrals < 4) return status;
+            status = DispatchStatus.CONSUMED;
+            emit HookActionFailed(id, mode);
+        }
+        delete _positionStates[id].deferrals;
+        if (status == DispatchStatus.CONSUMED) {
+            emit HookActionFailed(id, mode, upper, tick);
+            if (_isActivated(id) && !_hasArmedTrigger(key, id)) {
+                _deactivatePosition(id);
+                emit AutomationDisarmed(id);
+            }
+        }
+    }
+
+    function _hasArmedTrigger(PoolKey calldata key, uint256 id) private view returns (bool) {
+        (, PositionInfo info) = positionManager.getPoolAndPositionInfo(id);
+        int24[4] memory ticks = _computeTriggerTicks(id, key, _positionConfigs[id], info.tickLower(), info.tickUpper());
+        PoolId pool = PoolIdLibrary.toId(key);
+        return _lowerTriggerAfterSwap[pool].slotOf[ticks[0]][id] != 0
+            || _lowerTriggerAfterSwap[pool].slotOf[ticks[1]][id] != 0
+            || _upperTriggerAfterSwap[pool].slotOf[ticks[2]][id] != 0
+            || _upperTriggerAfterSwap[pool].slotOf[ticks[3]][id] != 0;
+    }
+
+    function _run(PoolKey calldata key, uint256 id, bool upper, Mode mode) private returns (DispatchStatus) {
+        (address owner, bool exists) = _tryGetOwner(id, false);
+        if (!exists || (mode == Mode.AUTO_LEVERAGE && !_vaults[owner]) || (mode == Mode.AUTO_LEND && _vaults[owner])) {
+            return DispatchStatus.CONSUMED;
+        }
+        address target;
+        bytes memory data;
+        if (mode == Mode.AUTO_EXIT) {
+            target = address(positionActions);
+            data = abi.encodeCall(positionActions.autoExit, (key, id, upper));
+        } else if (mode == Mode.AUTO_RANGE) {
+            target = address(positionActions);
+            data = abi.encodeCall(positionActions.autoRange, (key, id));
+        } else if (mode == Mode.AUTO_LEVERAGE) {
+            target = address(autoLeverageActions);
+            data = abi.encodeCall(autoLeverageActions.autoLeverage, (key, id, upper));
+        } else if (mode == Mode.AUTO_LEND) {
+            target = address(autoLendActions);
+            uint256 shares = _positionStates[id].autoLendShares;
+            data = shares == 0 ? abi.encodeCall(autoLendActions.autoLendDeposit, (key, id, upper))
+                : abi.encodeCall(autoLendActions.autoLendWithdraw, (key, id, shares));
+        } else {
+            return DispatchStatus.CONSUMED;
+        }
+
+        bool success;
+        bytes4 errorSelector;
+        uint256 budget = ACTION_GAS_BUDGET;
+        if (_vaults[owner]) {
+            if (IVault(owner).transformedTokenId() != 0) return DispatchStatus.DEFERRED;
+            _setHookTransformToken(id);
+            data = abi.encodeCall(IVault.transform, (id, address(this), data));
+            uint256 replacementId;
+            assembly ("memory-safe") {
+                success := call(budget, owner, 0, add(data, 32), mload(data), 0, 32)
+                if and(success, eq(returndatasize(), 32)) { replacementId := mload(0) }
+            }
+            _setHookTransformToken(0);
+            if (mode == Mode.AUTO_RANGE && success && replacementId != id
+                && PositionModeFlags.hasAutoLeverage(_positionConfigs[replacementId].modeFlags)) {
+                _catchUpLeverage(key, replacementId, owner);
+            }
+        } else {
+            assembly ("memory-safe") {
+                success := delegatecall(budget, target, add(data, 32), mload(data), 0, 0)
+            }
+        }
+        if (success) return _dispatchStatus();
+        assembly ("memory-safe") {
+            if iszero(lt(returndatasize(), 4)) {
+                returndatacopy(0, 0, 4)
+                errorSelector := mload(0)
+            }
+        }
+        if (_isEnvironmental(errorSelector)) return DispatchStatus.DEFERRED;
+        if (mode == Mode.AUTO_LEVERAGE) autoLeverageNeedsAttention[id] = true;
+        emit HookActionFailed(id, mode);
+        return DispatchStatus.CONSUMED;
+    }
+
+    function _catchUpLeverage(PoolKey calldata key, uint256 id, address owner) private {
+        int24 bucket = _getTickLower(_getCurrentTick(PoolIdLibrary.toId(key)), key.tickSpacing);
+        (int24 lower, int24 upper) = _calculateLeverageTriggerTicks(_positionStates[id].autoLeverageBaseTick, key.tickSpacing);
+        (uint256 debt,, uint256 collateral,,) = IVault(owner).loanInfo(id);
+        uint256 ratio = AutoLeverageLib.currentRatio(debt, collateral);
+        uint16 target = _positionConfigs[id].autoLeverageTargetBps;
+        if (lower < bucket && bucket < upper && ratio == target) return;
+        if (gasleft() < DISPATCH_GAS_FLOOR) revert InsufficientGasForAutomation();
+        if (_run(key, id, ratio == target ? bucket >= upper : ratio < target, Mode.AUTO_LEVERAGE) != DispatchStatus.EXECUTED) {
+            autoLeverageNeedsAttention[id] = true;
+        }
+        // The range action completed. Its old token ID must never be requeued.
+        _setDispatchStatus(DispatchStatus.EXECUTED);
+    }
+
+    function _selectMode(PoolKey calldata key, uint256 id, bool upper, int24 tick, PositionConfig storage config)
+        private view returns (Mode)
+    {
+        uint8 flags = config.modeFlags;
+        if (PositionModeFlags.hasAutoExit(flags)) {
+            int24 exitTick = _calculateExitTick(id, upper, config.autoExitIsRelative, config.autoExitTickLower, config.autoExitTickUpper);
+            if (tick == exitTick) return Mode.AUTO_EXIT;
+            PoolId pool = PoolIdLibrary.toId(key);
+            bool armed = upper ? _upperTriggerAfterSwap[pool].slotOf[exitTick][id] != 0
+                : _lowerTriggerAfterSwap[pool].slotOf[exitTick][id] != 0;
+            if (armed) {
+                int24 bucket = _getTickLower(_getCurrentTick(pool), key.tickSpacing);
+                if (upper ? bucket >= exitTick : bucket <= exitTick) return Mode.AUTO_EXIT;
+            }
+        }
+        if (PositionModeFlags.hasAutoRange(flags)) {
+            if (!PositionModeFlags.hasAutoLeverage(flags)) return Mode.AUTO_RANGE;
+            (, PositionInfo info) = positionManager.getPoolAndPositionInfo(id);
+            (int24 rl, int24 ru) = _calculateRangeTriggerTicks(info.tickLower(), info.tickUpper(), config.autoRangeLowerLimit, config.autoRangeUpperLimit, key.tickSpacing);
+            (int24 ll, int24 lu) = _calculateLeverageTriggerTicks(_positionStates[id].autoLeverageBaseTick, key.tickSpacing);
+            return (upper ? ru <= lu : rl >= ll) ? Mode.AUTO_RANGE : Mode.AUTO_LEVERAGE;
+        }
+        if (PositionModeFlags.hasAutoLeverage(flags)) return Mode.AUTO_LEVERAGE;
+        if (PositionModeFlags.hasAutoLend(flags)) return Mode.AUTO_LEND;
+        return Mode.AUTO_COLLECT; // No actionable trigger mode.
+    }
+
+    function _calculateExitTick(
+        uint256 tokenId,
+        bool isUpperTrigger,
+        bool autoExitIsRelative,
+        int24 autoExitTickLower,
+        int24 autoExitTickUpper
+    ) internal view returns (int24 exitTick) {
+        if (autoExitIsRelative) {
+            (PoolKey memory key, PositionInfo posInfo) = positionManager.getPoolAndPositionInfo(tokenId);
+            // same saturating arithmetic as _computeTriggerTicksCore, so the fired node and the exit
+            // tick recomputed here always agree (V4LE-130)
+            if (isUpperTrigger) {
+                exitTick = autoExitTickUpper != type(int24).max
+                    ? _offsetTick(posInfo.tickUpper(), int256(autoExitTickUpper))
+                    : type(int24).max;
+            } else {
+                exitTick = autoExitTickLower != type(int24).min
+                    ? _offsetTick(posInfo.tickLower(), -int256(autoExitTickLower) - key.tickSpacing)
+                    : type(int24).min;
+            }
+        } else {
+            exitTick = isUpperTrigger ? autoExitTickUpper : autoExitTickLower;
+        }
+    }
+
+}

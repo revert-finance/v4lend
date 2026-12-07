@@ -132,15 +132,19 @@ abstract contract RevertHookActionBase is RevertHookLookupBase {
     // ==================== Position Config Helpers ====================
 
     /// @notice Copies configuration from one position to a new position
-    function _copyPositionConfig(uint256 newTokenId, PositionConfig storage oldConfig) internal {
+    function _copyPositionConfig(uint256 tokenId, uint256 newTokenId) internal {
+        PositionConfig storage oldConfig = _positionConfigs[tokenId];
+        if (!_hasRemintApproval(newTokenId)) {
+            emit AutomationDisarmed(newTokenId);
+            return;
+        }
         _positionConfigs[newTokenId] = oldConfig;
         if (_positionStates[newTokenId].lastActivated == 0) {
             _positionStates[newTokenId].lastActivated = uint32(block.timestamp);
         }
         (PoolKey memory poolKey,) = positionManager.getPoolAndPositionInfo(newTokenId);
         if (PositionModeFlags.hasAutoLeverage(oldConfig.modeFlags)) {
-            int24 currentTick = _getTickLower(_getCurrentTick(poolKey.toId()), poolKey.tickSpacing);
-            _positionStates[newTokenId].autoLeverageBaseTick = currentTick;
+            _positionStates[newTokenId].autoLeverageBaseTick = _positionStates[tokenId].autoLeverageBaseTick;
         }
         _addPositionTriggers(newTokenId, poolKey);
         emit SetPositionConfig(newTokenId, _positionConfigs[newTokenId]);
@@ -162,7 +166,7 @@ abstract contract RevertHookActionBase is RevertHookLookupBase {
         _swapProtectionConfigs[newTokenId] = _swapProtectionConfigs[tokenId];
         (PoolKey memory poolKey,) = positionManager.getPoolAndPositionInfo(newTokenId);
         _migratePendingProtocolFee(poolKey, tokenId, newTokenId);
-        _copyPositionConfig(newTokenId, _positionConfigs[tokenId]);
+        _copyPositionConfig(tokenId, newTokenId);
         // Shared ticks stay linked while ownership moves to the replacement.
         _removePositionTriggers(tokenId, poolKey);
         _disablePosition(tokenId);
@@ -256,7 +260,7 @@ abstract contract RevertHookActionBase is RevertHookLookupBase {
         if (validateOracle || mode == Mode.AUTO_COLLECT) _validateSwapPoolPrice(swapPool);
         (bool success, bytes memory returndata) = address(swapActions)
             .delegatecall(
-                abi.encodeCall(RevertHookSwapActions.executeSwap, (swapPool, zeroForOne, amountIn, tokenId, mode))
+                abi.encodeCall(RevertHookSwapActions.executeSwap, (swapPool, zeroForOne, amountIn, tokenId, mode, weth))
             );
         if (!success) {
             assembly ("memory-safe") {
@@ -339,6 +343,7 @@ abstract contract RevertHookActionBase is RevertHookLookupBase {
         uint256 balance1Before = _sweepableBalance(poolKey.currency1);
         uint256 nativeValue = NativeAssetLib.nativeValue(poolKey.currency0, poolKey.currency1, amount0Max, amount1Max);
 
+        if (nativeValue != 0) balance0Before += address(positionManager).balance;
         bytes memory actions = abi.encodePacked(uint8(Actions.INCREASE_LIQUIDITY), uint8(Actions.SETTLE_PAIR));
         if (_modifyLiquiditiesWithPair(
                 actions,
@@ -374,6 +379,7 @@ abstract contract RevertHookActionBase is RevertHookLookupBase {
         }
 
         uint256 nativeValue = NativeAssetLib.nativeValue(poolKey.currency0, poolKey.currency1, amount0Max, amount1Max);
+        if (nativeValue != 0) amount0Used += address(positionManager).balance;
         bytes memory actions = abi.encodePacked(uint8(Actions.MINT_POSITION), uint8(Actions.SETTLE_PAIR));
         if (_modifyLiquiditiesWithPair(
                 actions,
@@ -415,6 +421,8 @@ abstract contract RevertHookActionBase is RevertHookLookupBase {
         currency0 = poolKey.currency0;
         currency1 = poolKey.currency1;
 
+        uint256 before0 = currency0.balanceOfSelf();
+        uint256 before1 = currency1.balanceOfSelf();
         bytes memory actions = abi.encodePacked(
             feesOnly ? uint8(Actions.INCREASE_LIQUIDITY) : uint8(Actions.DECREASE_LIQUIDITY), uint8(Actions.TAKE_PAIR)
         );
@@ -427,8 +435,8 @@ abstract contract RevertHookActionBase is RevertHookLookupBase {
                 currency1,
                 0
             )) {
-            amount0 = _sweepableBalance(currency0);
-            amount1 = _sweepableBalance(currency1);
+            amount0 = currency0.balanceOfSelf() - before0;
+            amount1 = currency1.balanceOfSelf() - before1;
             if (liquidity != 0 && amount0 == 0 && amount1 == 0) {
                 revert RemovalConsumedByFees();
             }
@@ -443,12 +451,14 @@ abstract contract RevertHookActionBase is RevertHookLookupBase {
         currency0 = poolKey.currency0;
         currency1 = poolKey.currency1;
 
+        uint256 before0 = currency0.balanceOfSelf();
+        uint256 before1 = currency1.balanceOfSelf();
         bytes memory actions = abi.encodePacked(uint8(Actions.DECREASE_LIQUIDITY), uint8(Actions.TAKE_PAIR));
         if (_modifyLiquiditiesWithPair(
                 actions, abi.encode(tokenId, liquidityToRemove, 0, 0, bytes("")), currency0, currency1, 0
             )) {
-            amount0 = _sweepableBalance(currency0);
-            amount1 = _sweepableBalance(currency1);
+            amount0 = currency0.balanceOfSelf() - before0;
+            amount1 = currency1.balanceOfSelf() - before1;
         }
     }
 
@@ -472,9 +482,9 @@ abstract contract RevertHookActionBase is RevertHookLookupBase {
     ///      accounting model assumes successful executions leave no residual balances behind.
     function _sendLeftoverTokens(uint256 tokenId, Currency currency0, Currency currency1, address recipient) internal {
         uint256 amount0 = _sweepableBalance(currency0);
+        NativeAssetLib.payWrapped(weth, currency0, recipient, amount0);
         uint256 amount1 = _sweepableBalance(currency1);
-        if (amount0 > 0) currency0.transfer(recipient, amount0);
-        if (amount1 > 0) currency1.transfer(recipient, amount1);
+        NativeAssetLib.payWrapped(weth, currency1, recipient, amount1);
         emit SendLeftoverTokens(tokenId, currency0, currency1, amount0, amount1, recipient);
     }
 
@@ -509,17 +519,14 @@ abstract contract RevertHookActionBase is RevertHookLookupBase {
         uint256 amount1,
         Mode mode
     ) internal returns (uint256) {
-        if (lendToken == currency0) {
-            if (amount1 > 0) {
-                _executeSwap(poolKey, false, amount1, tokenId, mode);
-            }
-            return _sweepableBalance(currency0);
-        } else {
-            if (amount0 > 0) {
-                _executeSwap(poolKey, true, amount0, tokenId, mode);
-            }
-            return _sweepableBalance(currency1);
+        bool zeroForOne = lendToken == currency1;
+        uint256 input = zeroForOne ? amount0 : amount1;
+        if (input != 0) {
+            (amount0, amount1) = _applyBalanceDelta(
+                _executeSwap(poolKey, zeroForOne, input, tokenId, mode), amount0, amount1
+            );
         }
+        return zeroForOne ? amount1 : amount0;
     }
 
     /// @notice Resolves the pool currency a vault's asset is held as inside this pool
@@ -558,11 +565,20 @@ abstract contract RevertHookActionBase is RevertHookLookupBase {
     ) internal returns (uint256 repaidAmount) {
         if (availableAmount > 0 && currentDebt > 0) {
             repaidAmount = availableAmount > currentDebt ? currentDebt : availableAmount;
+            if (repaidAmount < currentDebt) {
+                uint256 minimum = vault.minLoanSize();
+                if (currentDebt >= minimum && currentDebt - repaidAmount < minimum) {
+                    repaidAmount = currentDebt - minimum;
+                    if (repaidAmount == 0) return 0;
+                }
+            }
             if (lendCurrency.isAddressZero()) {
                 weth.deposit{value: repaidAmount}();
             }
             SafeERC20.forceApprove(IERC20(lendAsset), address(vault), repaidAmount);
-            vault.repay(tokenId, repaidAmount, false);
+            (uint256 assets,) = vault.repay(tokenId, repaidAmount, false);
+            if (lendCurrency.isAddressZero() && repaidAmount > assets) weth.withdraw(repaidAmount - assets);
+            repaidAmount = assets;
         }
     }
 
