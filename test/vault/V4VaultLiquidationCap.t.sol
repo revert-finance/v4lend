@@ -146,7 +146,7 @@ contract V4VaultLiquidationSubQ96CapTest is V4VaultOracleLiquidationBase {
         (uint256 valueNow,, uint256 roundedPrice0X96, uint256 roundedPrice1X96) = oracle.getValue(tokenId, asset);
         (, uint256 price0X96, uint256 price1X96, uint256 quotePriceX96) = oracle.getLiquidityForValue(tokenId, asset, 0);
         assertEq(roundedPrice0X96, Q96, "asset leg");
-        assertEq(roundedPrice1X96, 0, "token1's Q96 asset price rounds to zero");
+        assertGt(roundedPrice1X96, 0, "square root retains sub-Q96 price");
         assertGt(_rawValue(0, 1e35, price0X96, price1X96, quotePriceX96), 0, "yet token1 has value");
         (,,,, uint256 liquidationValue) = vault.loanInfo(tokenId);
         assertGt(liquidationValue, 0, "liquidatable");
@@ -180,7 +180,8 @@ contract V4VaultLiquidationSubQ96CapTest is V4VaultOracleLiquidationBase {
         pure
         returns (uint256)
     {
-        return FullMath.mulDiv(amount0, price0X96, quotePriceX96) + FullMath.mulDiv(amount1, price1X96, quotePriceX96);
+        return FullMath.mulDiv(FullMath.mulDiv(amount0, price0X96, quotePriceX96), price0X96, quotePriceX96)
+            + FullMath.mulDiv(FullMath.mulDiv(amount1, price1X96, quotePriceX96), price1X96, quotePriceX96);
     }
 
     function _setBothCollateralFactors(uint32 factorX32) internal {

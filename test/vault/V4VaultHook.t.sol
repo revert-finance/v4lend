@@ -266,6 +266,17 @@ contract V4VaultHookTest is V4ForkTestBase {
         assertEq(upperAfter, upperConfigured, "upper triggers should move, not duplicate");
     }
 
+    function testV4LE132_SamePairRemintKeepsExistingExposure() public {
+        PoolKey memory key = _createHookedPool();
+        uint256 oldId = _createPositionInHookedPool(key);
+        _setupCollateralizedPositionForAutoLeverage(oldId);
+        vault.setTokenDebtLimit(Currency.unwrap(key.currency0), 1);
+        uint256 shares = vault.loans(oldId);
+        uint256 replacement = _executeManualRangeMove(oldId, positionManager.getPositionLiquidity(oldId));
+        assertEq(vault.loans(oldId), 0);
+        assertEq(vault.loans(replacement), shares);
+    }
+
     function test_VaultRemintRejectsExplicitHookMigrationTag() public {
         PoolKey memory hookedPoolKey = _createHookedPool();
         uint256 oldTokenId = _createPositionInHookedPool(hookedPoolKey);

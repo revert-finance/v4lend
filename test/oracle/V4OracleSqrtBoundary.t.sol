@@ -140,9 +140,9 @@ contract V4OracleSqrtBoundaryTest is BaseTest {
 
         (uint256 value,,,) = oracle.getValue(tokenId, Currency.unwrap(currency1));
         assertEq(value, _expectedAmount1(), "same saturated composition below the boundary");
-        assertEq(
+        assertApproxEqRel(
             oracle.getPoolSqrtPriceX96(Currency.unwrap(currency0), Currency.unwrap(currency1)),
-            uint160(expectedSqrt),
+            uint160(expectedSqrt), 1,
             "in-range ratio is returned unchanged"
         );
     }

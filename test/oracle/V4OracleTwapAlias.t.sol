@@ -53,15 +53,24 @@ contract V4OracleTwapAliasTest is BaseTest {
 
     /// @dev Price a Chainlink-sourced read reports: 2500 reference per token in raw units.
     function _expectedFeedSqrtPriceX96() internal pure returns (uint160) {
-        uint256 priceX96 = Math.mulDiv(2500 * 10 ** 6, Q96, 10 ** 18);
-        return uint160(Math.sqrt(priceX96) * (2 ** 48));
+        uint256 priceX96 = Math.mulDiv(2500 * 10 ** 6, Q96 * Q96, 10 ** 18);
+        return uint160(Math.sqrt(priceX96));
     }
 
     /// @dev Price a TWAP-sourced read reports: the alias pool's tick price (alias is token0 there).
     function _expectedTwapSqrtPriceX96() internal pure returns (uint160) {
-        uint160 tickSqrtPriceX96 = TickMath.getSqrtPriceAtTick(TWAP_TICK);
-        uint256 priceX96 = FullMath.mulDiv(tickSqrtPriceX96, tickSqrtPriceX96, Q96);
-        return uint160(Math.sqrt(priceX96) * (2 ** 48));
+        return TickMath.getSqrtPriceAtTick(TWAP_TICK);
+    }
+
+    function testV4LE512_InvertedTwapAndSpotPreserveLowPricePrecision() public {
+        int24 tick = -680000;
+        MockUniswapV3Pool inverse = new MockUniswapV3Pool(address(referenceToken), address(token), tick);
+        for (uint32 i; i < 2; ++i) {
+            oracle.setTokenConfig(address(token), AggregatorV3Interface(address(feed)), 1 days,
+                inverse, address(token), i * 600, V4Oracle.Mode.TWAP, 0);
+            assertEq(oracle.getPoolSqrtPriceX96(address(token), address(referenceToken)),
+                Q96 * Q96 / TickMath.getSqrtPriceAtTick(tick));
+        }
     }
 
     function testHonestAliasPrices() public view {
