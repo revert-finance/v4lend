@@ -569,7 +569,8 @@ contract AutoExitTest is AutomatorTestBase {
         autoExit.configToken(id, AutoExit.PositionConfig(true, false, false, info.tickLower(), info.tickUpper(), 10000, 10000, 0, false));
         vault.approveTransform(id, address(autoExit), true);
         vm.stopPrank();
-        _swapExactInputSingleEth(key, true, 10e18, 0);
+        _swapExactInputSingleEth(key, true, 2e16, 0);
+        assertLe(_getCurrentTick(key), info.tickLower());
         _executeWithVault(_exitParams(id, bytes(""), 0));
         (uint256 debt,,,,) = vault.loanInfo(id);
         assertEq(debt, 0);
@@ -605,8 +606,9 @@ contract AutoExitTest is AutomatorTestBase {
         vm.prank(WHALE_ACCOUNT);
         vault.approveTransform(tokenId, address(autoExit), true);
 
-        // Move price out of range
-        _swapExactInputSingleEth(poolKey, true, 10e18, 0);
+        // Cross the lower bound within the symmetric oracle price window.
+        _swapExactInputSingleEth(poolKey, true, 2e16, 0);
+        assertLe(_getCurrentTick(poolKey), posInfo.tickLower());
 
         AutoExit.ExecuteParams memory params = AutoExit.ExecuteParams({
             tokenId: tokenId,
