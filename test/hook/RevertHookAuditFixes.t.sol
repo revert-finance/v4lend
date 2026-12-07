@@ -791,15 +791,12 @@ contract RevertHookAuditFixesTest is RevertHookTest {
         vm.expectRevert(abi.encodeWithSignature("InvalidConfig()"));
         hook.setPositionConfig(token3Id, _rangeConfig(-s, type(int24).max, 0, s));
 
-        // boundary: lowerDelta == lowerLimit puts the replacement trigger exactly on the fired bucket
-        vm.expectRevert(abi.encodeWithSignature("InvalidConfig()"));
-        hook.setPositionConfig(token3Id, _rangeConfig(0, type(int24).max, 0, s));
-
         (uint32 lowerAfter, uint32 upperAfter) = _getTriggerListSizes();
         assertEq(lowerAfter, lowerBefore, "no trigger armed");
         assertEq(upperAfter, upperBefore, "no trigger armed");
 
-        // one spacing further down the replacement trigger is strictly below the fired bucket: fine
+        // At equality the replacement lower trigger sits one spacing below the fired bucket.
+        hook.setPositionConfig(token3Id, _rangeConfig(0, type(int24).max, 0, s));
         hook.setPositionConfig(token3Id, _rangeConfig(-s, type(int24).max, -2 * s, 0));
         (uint8 modeFlags,,,,,,,,,,,,) = hook.positionConfigs(token3Id);
         assertEq(modeFlags, PositionModeFlags.MODE_AUTO_RANGE, "config with a reachable replacement trigger accepted");
@@ -828,7 +825,7 @@ contract RevertHookAuditFixesTest is RevertHookTest {
         RevertHookState.PositionConfig memory config = _rangeConfig(0, type(int24).max, -s, s);
         config.modeFlags = PositionModeFlags.MODE_AUTO_RANGE | PositionModeFlags.MODE_AUTO_EXIT;
         config.autoExitIsRelative = true;
-        config.autoExitTickLower = -s; // exit trigger one spacing inside the range: at B after the remint
+        config.autoExitTickLower = -2 * s; // replacement lower exit is at B
 
         vm.expectRevert(abi.encodeWithSignature("InvalidConfig()"));
         hook.setPositionConfig(token3Id, config);

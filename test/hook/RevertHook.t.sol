@@ -2943,14 +2943,14 @@ contract RevertHookTest is BaseTest {
         assertGt(token2Liquidity, 0, "token2Id should have > 0 liquidity");
 
         // Calculate the expected absolute exit tick (relative to position's tickLower)
-        int24 expectedExitTick = posTickLower - poolKey.tickSpacing;
+        int24 expectedExitTick = posTickLower - 2 * poolKey.tickSpacing;
         console.log("Position tickLower:", posTickLower);
         console.log("Position tickUpper:", posTickUpper);
         console.log("Expected exit tick (relative):", expectedExitTick);
 
         // Perform a swap to activate auto exit
         // This should trigger when price crosses (posTickLower - tickSpacing)
-        uint256 amountIn = 7e17;
+        uint256 amountIn = 15e17;
         vm.roll(block.number + 1);
         BalanceDelta swapDelta = swapRouter.swapExactTokensForTokens({
             amountIn: amountIn,
@@ -2969,7 +2969,7 @@ contract RevertHookTest is BaseTest {
         console.log("currentTick after swap:", currentTick);
 
         // Verify the exit trigger was hit
-        assertTrue(currentTick < expectedExitTick, "Current tick should be below the relative exit tick");
+        assertTrue(_getTickLower(currentTick, poolKey.tickSpacing) <= expectedExitTick, "Current tick should be below the relative exit tick");
 
         // Verify auto-exit happened: position should have 0 liquidity
         token2Liquidity = positionManager.getPositionLiquidity(token2Id);
@@ -6708,17 +6708,17 @@ contract RevertHookTest is BaseTest {
         IERC721(address(positionManager)).setApprovalForAll(address(hook), true);
 
         (, PositionInfo originalPosInfo) = positionManager.getPoolAndPositionInfo(token3Id);
-        int24 oldExitTickLower = originalPosInfo.tickLower() - config.autoExitTickLower;
+        int24 oldExitTickLower = originalPosInfo.tickLower() - config.autoExitTickLower - spacing;
 
         uint256 nextTokenIdBefore = positionManager.nextTokenId();
-        _moveTickDownUntil(originalPosInfo.tickLower(), 2e16, 120);
+        _moveTickDownUntil(originalPosInfo.tickLower() - spacing, 2e16, 120);
 
         assertEq(positionManager.getPositionLiquidity(token3Id), 0, "AUTO_RANGE should remint into a new token");
         assertEq(positionManager.nextTokenId(), nextTokenIdBefore + 1, "Remint should consume exactly one new token id");
         uint256 remintedTokenId = nextTokenIdBefore;
 
         (, PositionInfo remintedPosInfo) = positionManager.getPoolAndPositionInfo(remintedTokenId);
-        int24 newExitTickLower = remintedPosInfo.tickLower() - config.autoExitTickLower;
+        int24 newExitTickLower = remintedPosInfo.tickLower() - config.autoExitTickLower - spacing;
         assertLt(
             newExitTickLower, oldExitTickLower, "Reminted position should compute a fresh, lower relative exit tick"
         );
