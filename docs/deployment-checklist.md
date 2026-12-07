@@ -21,11 +21,17 @@ This checklist captures deployment gates that should be completed before a produ
 
 ## Vault
 
+- Set `setLiquidationDripper(hook, dripper)` to the auction or lease controller for each supported dynamic-fee hook. Verify the mapping and a successful checkpoint on a fork. The vault attempts the checkpoint before its health check and proceeds if the controller reverts. A zero address disables the checkpoint.
+- Set static collateral pool fees and dynamic controller `normalLpFee` at or below 10,000 ppm (1%). Debt-bearing replacements go through the oracle's borrowing-source recovery check.
+
 - Enable `V4Vault.setTokenConfig(...)` only after the token's oracle configuration is healthy.
 - Confirm collateral factors, per-token value limits, global limits, daily limits, and minimum loan size match the launch risk parameters.
 - Confirm every allowlisted hook and transformer is intended for the deployment chain.
 
 ## Hook And Automators
+
+- Deploy `RevertHookDispatchActions` alongside the position, lending, leverage, migration and swap targets. The position constructor deploys `RevertHookCollectActions`; verify it via `positionActions.collectActions()`. Supply the pool manager, fee controller and auction or lease controller to `RevertHookSwapActions` in that order. Verify the mined hook address and all immutable references on the target chain before initializing pools.
+- Rehearse migration from the old hooked pools into the newly deployed hook's pools. Verify each replacement's custody, approvals, lender shares and armed triggers. Obtain independent review of trigger dispatch and gas behavior before deployment.
 
 - Confirm `maxTicksFromOracle`, minimum position value, route controller entries, and fee controller parameters.
 - Confirm automation routes have slippage protection and that any `10000` slippage bypass is intentional for that specific flow.

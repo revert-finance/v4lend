@@ -26,6 +26,11 @@ abstract contract RevertHookLookupBase is RevertHookTriggers {
         return _positionManagerRef().getPoolAndPositionInfo(tokenId);
     }
 
+    function _hasRemintApproval(uint256 tokenId) internal view returns (bool) {
+        address owner = _getOwner(tokenId, false);
+        return _vaults[owner] || IERC721(address(_positionManagerRef())).isApprovedForAll(owner, address(this));
+    }
+
     function _getOwner(uint256 tokenId, bool resolveVaultOwner) internal view virtual override returns (address) {
         address owner = IERC721(address(_positionManagerRef())).ownerOf(tokenId);
         return (resolveVaultOwner && _vaults[owner]) ? IVault(owner).ownerOf(tokenId) : owner;

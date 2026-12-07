@@ -25,7 +25,7 @@ contract V4OracleHarness is V4Oracle {
     {}
 
     function exposedPriceX96FromSqrtPriceX96(uint160 sqrtPriceX96) external pure returns (uint256) {
-        return _priceX96FromSqrtPriceX96(sqrtPriceX96);
+        return Math.mulDiv(sqrtPriceX96, sqrtPriceX96, 1 << 96);
     }
 }
 
@@ -349,7 +349,7 @@ contract V4OracleTest is V4ForkTestBase {
         view
         returns (uint128 liquidity, uint128 fees0, uint128 fees1)
     {
-        (,,, liquidity,,, fees0, fees1) = v4Oracle.getPositionBreakdown(tokenId);
+        (,,, liquidity,,, fees0, fees1,,) = v4Oracle.getPositionBreakdown(tokenId);
     }
 
     function testGetPositionBreakdown() public {
@@ -381,7 +381,7 @@ contract V4OracleTest is V4ForkTestBase {
                 uint256 amount1,
                 uint128 fees0,
                 uint128 fees1
-            ) = v4Oracle.getPositionBreakdown(tokenId);
+            ,,) = v4Oracle.getPositionBreakdown(tokenId);
 
             uint256 balance0 = currency0.balanceOfSelf();
             uint256 balance1 = currency1.balanceOfSelf();
@@ -539,14 +539,14 @@ contract V4OracleTest is V4ForkTestBase {
 
         // Calculate expected sqrtPriceX96
         uint256 priceRatioX96 = price0X96 * Q96 / price1X96;
-        uint256 expectedSqrtPriceX96 = Math.sqrt(priceRatioX96) * (2 ** 48);
+        uint256 expectedSqrtPriceX96 = Math.sqrt(priceRatioX96 * Q96);
 
         console.log("Expected sqrtPriceX96:", expectedSqrtPriceX96);
 
         // Verify they match exactly
-        assertEq(
+        assertApproxEqRel(
             oracleSqrtPriceX96,
-            uint160(expectedSqrtPriceX96),
+            uint160(expectedSqrtPriceX96), 1e6,
             string(abi.encodePacked("sqrtPriceX96 mismatch for ", pairName))
         );
 

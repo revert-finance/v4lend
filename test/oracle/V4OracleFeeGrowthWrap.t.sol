@@ -137,7 +137,7 @@ contract V4OracleFeeGrowthWrapTest is BaseTest {
         assertEq(feeValue, uint256(fees0) + fees1, "fee value must reflect the wrapped-snapshot fees");
         assertGe(value, feeValue);
 
-        (,,, uint128 breakdownLiquidity,,, uint128 breakdownFees0, uint128 breakdownFees1) =
+        (,,, uint128 breakdownLiquidity,,, uint128 breakdownFees0, uint128 breakdownFees1,,) =
             oracle.getPositionBreakdown(tokenId);
         assertEq(breakdownLiquidity, POSITION_LIQUIDITY);
         assertEq(breakdownFees0, fees0);

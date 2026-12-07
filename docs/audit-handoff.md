@@ -230,7 +230,6 @@ This section is intentionally explicit because it is a recurring source of revie
 ### Whole-Balance Sweep Model
 
 The following helper/execution layers intentionally use a whole-balance accounting model:
-- hook action helpers in [`src/hook/RevertHookActionBase.sol`](/Users/kalinbas/Code/v4lend/src/hook/RevertHookActionBase.sol)
 - vault transformer helpers in [`src/vault/transformers/V4Utils.sol`](/Users/kalinbas/Code/v4lend/src/vault/transformers/V4Utils.sol)
 - leverage transformer logic in [`src/vault/transformers/LeverageTransformer.sol`](/Users/kalinbas/Code/v4lend/src/vault/transformers/LeverageTransformer.sol)
 - automators in [`src/automators/`](/Users/kalinbas/Code/v4lend/src/automators)
@@ -240,7 +239,7 @@ Intended behavior:
 - they may read or sweep whole self-balances during execution
 - any residual balance present at the start of a successful call is treated as part of the next sweep by design
 
-This is intentional and not considered a bug by itself.
+Hook action swaps that follow a liquidity decrease size their input from the action's own proceeds. FlashloanLiquidator also records operation-specific balances.
 
 ### Flat-After-Success Expectation
 
@@ -372,6 +371,17 @@ Oracle:
 - price normalization and feed selection stay coherent
 - pool/oracle deviation checks gate unsafe valuations
 
+## Cantina remediation
+
+- Hook dispatch consumes the fired trigger on a terminal action failure. A temporary condition can defer the action, preserving it for a later crossing. The fourth consecutive classified deferral consumes that trigger. Confirm this behavior and the sibling trigger state when reviewing the walk.
+- Automation pays native-denominated hook action proceeds in WETH. Subscribed position NFTs cannot be armed. Keep the hook approved for the replacement NFT when a mode needs to arm the remint.
+- Hook AutoLend records the depositor when it invests. If the NFT changes hands, automatic withdrawal defers and the depositor can force exit. A force exit redeems up to the vault’s current limit and returns any remaining ERC-4626 shares to the depositor.
+- A tagged standalone partial remint with an outstanding lending claim reverts. The claim stays with the source position. Direct hook range and lending modes require operator approval that also covers a replacement NFT.
+- Allow 3,000,000 gas for each dispatched action, plus forwarding, callback and settlement overhead. The first unfunded trigger reverts the swap. After completed work the walker can stop at the next unfunded trigger.
+- FlashloanLiquidator binds the pool and encoded callback to a single active flash operation. Its final payouts use the balances recorded before that operation.
+- The vault derives rate-model cash from recorded lender claims and debt. Deposit and mint close if the lender exchange rate falls below its resolution floor. Liquidation can still proceed when the configured dynamic-fee controller cannot checkpoint.
+- Oracle valuation callers should inspect the square-root quote fields and fee obligations when upgrading. Position breakdown reports gross amounts and separate liabilities. Aggregate value, including a shortfall charged in the other currency, determines the net collateral value.
+
 ## Tests Most Relevant To Audit
 
 Core suites:
@@ -406,7 +416,7 @@ Highest-value review areas:
 
 ## Things We Intentionally Want Auditors To Know Up Front
 
-- whole-balance accounting in hook/helpers/transformers/automators is intentional; where an operation compares its own amounts against a whole balance (the leverage transformer's added-amount checks) the subtraction saturates, so unsolicited dust pushed into a transformer can only end up with the recipient, never revert the operation
+- whole-balance accounting applies to the transformer and automator helpers listed above. Where an operation compares its own amounts against a whole balance (the leverage transformer's added-amount checks) the subtraction saturates, so unsolicited dust pushed into a transformer can only end up with the recipient, never revert the operation
 - `AutoLend` intentionally holds ERC4626 shares while a position is lent
 - the vault records the token a transform started with in transient storage (`transformOriginTokenId`); the hook's `migrateVaultPosition` accepts only that token as the retired one, so borrower-chosen transform calldata cannot point the migration at another position of the same owner
 - the hook's `_custodiedShares` reserve is honored on every balance the running action may spend, including the zero-share-deposit guard and the liquidity restore that follows it: a pool whose currency is another auto-lend vault's share token can never have another position's shares consumed by a rebuild

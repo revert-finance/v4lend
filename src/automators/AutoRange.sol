@@ -48,6 +48,12 @@ contract AutoRange is Automator {
 
     mapping(uint256 => PositionConfig) public positionConfigs;
 
+    function _migrateConfig(uint256 oldTokenId, uint256 newTokenId) internal override {
+        positionConfigs[newTokenId] = positionConfigs[oldTokenId];
+        delete positionConfigs[oldTokenId];
+    }
+
+
     struct ExecuteParams {
         uint256 tokenId;
         bool swap0To1;
@@ -65,7 +71,6 @@ contract AutoRange is Automator {
     }
 
     struct ExecuteState {
-        uint160 sqrtPriceX96;
         uint256 amount0;
         uint256 amount1;
         uint256 protocolFee0;
@@ -139,10 +144,9 @@ contract AutoRange is Automator {
         Currency token0 = poolKey.currency0;
         Currency token1 = poolKey.currency1;
 
-        // Reuse the current slot0 for both planning and liquidity math.
         ExecuteState memory state;
         int24 currentTick;
-        (state.sqrtPriceX96, currentTick,,) = StateLibrary.getSlot0(poolManager, PoolIdLibrary.toId(poolKey));
+        (, currentTick,,) = StateLibrary.getSlot0(poolManager, PoolIdLibrary.toId(poolKey));
         int24 tickLower = positionInfo.tickLower();
         int24 tickUpper = positionInfo.tickUpper();
 
@@ -208,8 +212,7 @@ contract AutoRange is Automator {
             state.amount0,
             state.amount1,
             state.protocolFee0,
-            state.protocolFee1,
-            state.sqrtPriceX96
+            state.protocolFee1
         );
 
         _finalizeRangeChange(
@@ -243,8 +246,7 @@ contract AutoRange is Automator {
             IERC721(address(positionManager)).transferFrom(address(this), owner, newTokenId);
         }
 
-        positionConfigs[newTokenId] = positionConfigs[oldTokenId];
-        delete positionConfigs[oldTokenId];
+        _migrateConfig(oldTokenId, newTokenId);
 
         _sendProtocolFees(token0, token1, protocolFee0, protocolFee1);
         _sendRemainingBalances(owner, token0, token1);
@@ -293,10 +295,9 @@ contract AutoRange is Automator {
         uint256 amount0,
         uint256 amount1,
         uint256 protocolFee0,
-        uint256 protocolFee1,
-        uint160 sqrtPriceX96
+        uint256 protocolFee1
     ) internal returns (uint256 newTokenId) {
-        uint128 liquidity = _calculateLiquidity(sqrtPriceX96, tickLower, tickUpper, amount0, amount1);
+        uint128 liquidity = _calculateLiquidity(tickLower, tickUpper, poolKey, amount0, amount1);
         if (liquidity == 0) {
             revert NoLiquidity();
         }
@@ -304,21 +305,22 @@ contract AutoRange is Automator {
         _handleApproval(permit2, token0, amount0);
         _handleApproval(permit2, token1, amount1);
 
+        uint256 nativeValue = _getNativeAmount(token0, token1, amount0, amount1);
         (bytes memory actions, bytes[] memory paramsArray) =
-            _buildActionsForIncreasingLiquidity(uint8(Actions.MINT_POSITION), token0, token1);
+            _buildActionsForIncreasingLiquidity(uint8(Actions.MINT_POSITION), token0, token1, nativeValue);
         paramsArray[0] = abi.encode(
             poolKey, tickLower, tickUpper, liquidity, type(uint128).max, type(uint128).max, address(this), params.mintHookData
         );
 
-        positionManager.modifyLiquidities{value: _getNativeAmount(token0, token1, amount0, amount1)}(
+        positionManager.modifyLiquidities{value: nativeValue}(
             abi.encode(actions, paramsArray), params.deadline
         );
 
         newTokenId = positionManager.nextTokenId() - 1;
 
         // Check minimum amounts added
-        uint256 added0 = amount0 - _netBalanceAfterReserved(token0, protocolFee0);
-        uint256 added1 = amount1 - _netBalanceAfterReserved(token1, protocolFee1);
+        uint256 added0 = _amountSpent(amount0, _netBalanceAfterReserved(token0, protocolFee0));
+        uint256 added1 = _amountSpent(amount1, _netBalanceAfterReserved(token1, protocolFee1));
         if (added0 < params.amountAddMin0 || added1 < params.amountAddMin1) {
             revert InsufficientAmountAdded();
         }

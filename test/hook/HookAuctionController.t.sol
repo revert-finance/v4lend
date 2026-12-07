@@ -26,6 +26,8 @@ import {IPositionManager} from "@uniswap/v4-periphery/src/interfaces/IPositionMa
 
 import {EasyPosm} from "test/utils/libraries/EasyPosm.sol";
 
+import {RevertHookState} from "src/hook/RevertHookState.sol";
+import {PositionModeFlags} from "src/hook/lib/PositionModeFlags.sol";
 import {RevertHook} from "src/RevertHook.sol";
 import {RevertHookPositionActions} from "src/hook/RevertHookPositionActions.sol";
 import {RevertHookAutoLeverageActions} from "src/hook/RevertHookAutoLeverageActions.sol";
@@ -275,7 +277,47 @@ contract HookAuctionControllerTest is BaseTest {
 
     function _bid(address bidder, address executor, uint256 amount) internal {
         vm.prank(bidder);
-        auctionController.bidNext(auctionPoolKey, executor, amount);
+        auctionController.bidNext(auctionPoolKey, executor, uint64((vm.getBlockTimestamp() - startTime) / EPOCH_LENGTH) + 1, amount);
+    }
+
+    function testV4LE1137_QuoteBindsBidToExpectedEpoch() public {
+        (uint64 epoch, uint256 amount) = auctionController.nextBidQuote(auctionPoolId);
+        _warpToEpoch(epoch);
+        vm.expectRevert(abi.encodeWithSelector(HookAuctionController.StaleEpoch.selector, epoch, epoch + 1));
+        vm.prank(bidderA);
+        auctionController.bidNext(auctionPoolKey, address(winnerSwapper), epoch, amount);
+        (epoch, amount) = auctionController.nextBidQuote(auctionPoolId);
+        vm.prank(bidderA);
+        auctionController.bidNext(auctionPoolKey, address(winnerSwapper), epoch, amount);
+    }
+
+    function testV4LE783_HarvestCheckpointsDynamicPoolBeforeItsSwap() public {
+        v4Oracle.setPoolKey(Currency.unwrap(currency0), Currency.unwrap(currency1), auctionPoolKey);
+        IERC721(address(positionManager)).approve(address(hook), fullRangeTokenId);
+        RevertHookState.PositionConfig memory config;
+        config.modeFlags = PositionModeFlags.MODE_AUTO_COLLECT;
+        config.autoCollectMode = RevertHookState.AutoCollectMode.HARVEST_TOKEN_1;
+        hook.setPositionConfig(fullRangeTokenId, config);
+
+        otherSwapper.swapExactIn(auctionPoolKey, true, 1 ether);
+        uint256[] memory ids = new uint256[](1);
+        ids[0] = fullRangeTokenId;
+        // The fee-only liquidity touch and the ensuing harvest swap each checkpoint the lease.
+        vm.expectCall(address(auctionController),
+            abi.encodeCall(IHookAuctionController.beforeLiquidityChange, (auctionPoolKey)), 2);
+        hook.autoCollect(ids);
+    }
+
+    function testV4LE783_CheckpointIdempotentAtSameTimestamp() public {
+        _bid(bidderA, address(winnerSwapper), RESERVE);
+        _warpToEpoch(1);
+        vm.prank(address(hook));
+        auctionController.beforeLiquidityChange(auctionPoolKey);
+        (,, uint256 beforePending) = auctionController.getPoolAuctionState(auctionPoolId);
+        vm.prank(address(hook));
+        auctionController.beforeLiquidityChange(auctionPoolKey);
+        (,, uint256 afterPending) = auctionController.getPoolAuctionState(auctionPoolId);
+        assertEq(afterPending, beforePending);
     }
 
     function _warpToEpoch(uint64 epoch) internal {
@@ -384,6 +426,16 @@ contract HookAuctionControllerTest is BaseTest {
         assertApproxEqAbs(token1.balanceOf(address(auctionController)), 0, 5, "controller fully settled");
     }
 
+    function testV4LE4_NormalFeeBound() public {
+        HookAuctionController.PoolAuctionConfig memory config = _defaultConfig();
+        config.normalLpFee = 10_001;
+        vm.expectRevert(HookAuctionController.InvalidConfig.selector);
+        auctionController.configurePool(auctionPoolKey, config);
+        vm.expectRevert(HookAuctionController.InvalidConfig.selector);
+        auctionController.setNormalLpFee(auctionPoolKey, 10_001);
+        auctionController.setNormalLpFee(auctionPoolKey, 10_000);
+    }
+
     function testConfigureValidations() public {
         HookAuctionController.PoolAuctionConfig memory config = _defaultConfig();
 
@@ -470,7 +522,7 @@ contract HookAuctionControllerTest is BaseTest {
         // but no bids are accepted while staged
         vm.expectRevert(HookAuctionController.BiddingDisabled.selector);
         vm.prank(bidderA);
-        auctionController.bidNext(auctionPoolKey, address(winnerSwapper), 1e18);
+        auctionController.bidNext(auctionPoolKey, address(winnerSwapper), 1, 1e18);
 
         // flip the switch: the auction starts without touching the pool or the fee
         auctionController.setBiddingEnabled(auctionPoolKey, true);
@@ -663,7 +715,7 @@ contract HookAuctionControllerTest is BaseTest {
         auctionController.setExecutorDenied(sharedRouter, true);
         vm.prank(bidderB);
         vm.expectRevert(HookAuctionController.InvalidExecutor.selector);
-        auctionController.bidNext(auctionPoolKey, sharedRouter, RESERVE * 2);
+        auctionController.bidNext(auctionPoolKey, sharedRouter, 1, RESERVE * 2);
 
         // a normal executor is unaffected
         _bid(bidderB, address(otherSwapper), RESERVE * 2);
@@ -1004,7 +1056,7 @@ contract HookAuctionControllerTest is BaseTest {
             vm.prank(bidderA);
             token1.approve(address(auctionController), huge);
             vm.prank(bidderA);
-            auctionController.bidNext(auctionPoolKey, address(winnerSwapper), huge);
+            auctionController.bidNext(auctionPoolKey, address(winnerSwapper), e + 1, huge);
             _warpToEpoch(e + 1);
             auctionController.drip(auctionPoolKey); // carries prior epoch into pending, no revert
         }
@@ -1373,7 +1425,7 @@ contract HookAuctionControllerTest is BaseTest {
         vm.prank(bidderA);
         bt.approve(address(auctionController), type(uint256).max);
         vm.prank(bidderA);
-        auctionController.bidNext(key, address(winnerSwapper), 1e18);
+        auctionController.bidNext(key, address(winnerSwapper), 1, 1e18);
 
         // fund the swappers to trade on this pool
         bt.mint(address(winnerSwapper), 100e18);
@@ -1446,7 +1498,7 @@ contract HookAuctionControllerTest is BaseTest {
         vm.prank(bidderA);
         bt.approve(address(auctionController), type(uint256).max);
         vm.prank(bidderA);
-        auctionController.bidNext(key, address(winnerSwapper), bid);
+        auctionController.bidNext(key, address(winnerSwapper), 1, bid);
 
         // won epoch: one successful drip right at the start, then the currency blacklists the controller
         uint256 t = uint256(s) + EPOCH_LENGTH + 1;
@@ -1539,7 +1591,7 @@ contract HookAuctionControllerTest is BaseTest {
         vm.prank(bidderA);
         fot.approve(address(auctionController), type(uint256).max);
         vm.prank(bidderA);
-        auctionController.bidNext(key, address(winnerSwapper), 1e18);
+        auctionController.bidNext(key, address(winnerSwapper), 1, 1e18);
 
         fot.mint(address(otherSwapper), 100e18);
         partner.mint(address(otherSwapper), 100e18);
@@ -1609,7 +1661,7 @@ contract HookAuctionControllerTest is BaseTest {
         vm.prank(bidderA);
         fot.approve(address(auctionController), type(uint256).max);
         vm.prank(bidderA);
-        auctionController.bidNext(key, address(winnerSwapper), 1e18);
+        auctionController.bidNext(key, address(winnerSwapper), 1, 1e18);
         fot.mint(address(otherSwapper), 100e18);
         partner.mint(address(otherSwapper), 100e18);
 
@@ -1670,9 +1722,9 @@ contract HookAuctionControllerTest is BaseTest {
         vm.prank(bidderB);
         fot.approve(address(auctionController), type(uint256).max);
         vm.prank(bidderA);
-        auctionController.bidNext(key, address(winnerSwapper), RESERVE);
+        auctionController.bidNext(key, address(winnerSwapper), 1, RESERVE);
         vm.prank(bidderB);
-        auctionController.bidNext(key, address(otherSwapper), RESERVE * 2);
+        auctionController.bidNext(key, address(otherSwapper), 1, RESERVE * 2);
 
         // surcharge on: the claim must revert (protecting other claimants' backing), and succeed
         // again once the surcharge is off - the claim is preserved, not consumed

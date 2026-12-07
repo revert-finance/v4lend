@@ -88,6 +88,7 @@ contract V4VaultTransferLoanApprovalTest is RevertHookTest {
         uint128 liquidityBefore = positionManager.getPositionLiquidity(token2Id);
         assertGt(liquidityBefore, 0);
 
+        vm.roll(vm.getBlockNumber() + 1);
         // a public swap crosses the exit trigger; the hook transforms through the vault as the new owner's approved caller
         vm.recordLogs();
         swapRouter.swapExactTokensForTokens({
@@ -111,7 +112,7 @@ contract V4VaultTransferLoanApprovalTest is RevertHookTest {
     }
 
     function _sawActionFailed(Vm.Log[] memory logs, uint256 forTokenId) internal pure returns (bool) {
-        bytes32 topic = RevertHookState.HookActionFailed.selector;
+        bytes32 topic = keccak256("HookActionFailed(uint256,uint8)");
         for (uint256 i = 0; i < logs.length; i++) {
             if (logs[i].topics.length > 1 && logs[i].topics[0] == topic && uint256(logs[i].topics[1]) == forTokenId) {
                 return true;

@@ -9,6 +9,10 @@ import {PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {IPositionManager} from "@uniswap/v4-periphery/src/interfaces/IPositionManager.sol";
+import {AutoLeverageLib} from "src/shared/planning/AutoLeverageLib.sol";
+import {SqrtPriceMath} from "@uniswap/v4-core/src/libraries/SqrtPriceMath.sol";
+import {ModifyLiquidityParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
+import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {Constants} from "@uniswap/v4-core/test/utils/Constants.sol";
 import {Vm} from "forge-std/Vm.sol";
@@ -23,7 +27,7 @@ import {InterestRateModel} from "src/vault/InterestRateModel.sol";
 
 /// @notice External audit: a hook-driven deleverage removes liquidity first and only then learns
 ///         what it can repay. When the position carries deferred protocol fees (from earlier
-///         fee-only collections) at least as large as the removed principal in BOTH currencies,
+///         fee-only collections) equal to the one-sided principal the decrease returns,
 ///         the whole TAKE_PAIR credit goes to the fee recipient, `_decreaseLeverage` saw `(0, 0)`
 ///         and soft-failed without restoring anything, and the vault transform committed reduced
 ///         collateral against unchanged debt because it only checks loan health. The action must
@@ -81,17 +85,28 @@ contract RevertHookDeleverageCarriedFeesTest is RevertHookTest {
         lendVault.approveTransform(leveredTokenId, address(hook), true);
 
         (,, uint256 collateralValue,,) = lendVault.loanInfo(leveredTokenId);
-        lendVault.borrow(leveredTokenId, collateralValue * 7490 / 10000);
+        // Land exactly on target before arming; a one-wei shortfall would trigger an immediate adjustment.
+        lendVault.borrow(leveredTokenId, (collateralValue * 7490 + 9999) / 10000);
         hook.setPositionConfig(leveredTokenId, _autoLeverageConfig(7490));
+        assertFalse(hook.autoLeverageNeedsAttention(leveredTokenId));
         lendVault.borrow(leveredTokenId, collateralValue / 1000);
 
-        // carried protocol fees larger than any partial removal, in both currencies
-        uint128 carried = type(uint128).max / 4;
+        // Use a payable carry equal to the removal's token1 proceeds. The fee-first collect
+        // can settle against the later decrease so the zero-net rollback path is reached.
+        (uint256 debt, uint256 fullValue, uint256 collateral,,) = lendVault.loanInfo(leveredTokenId);
+        uint256 removal = AutoLeverageLib.removalToTarget(debt, fullValue, collateral, 7490, key.fee / 100);
+        uint128 liquidityRemoved = AutoLeverageLib.liquidityToRemove(
+            positionManager.getPositionLiquidity(leveredTokenId), removal, fullValue
+        );
+        uint128 carried = uint128(SqrtPriceMath.getAmount1Delta(
+            TickMath.getSqrtPriceAtTick(-120), TickMath.getSqrtPriceAtTick(-60), liquidityRemoved, false
+        ));
+        assertGt(carried, 0);
         uint256 slot = stdstore_.target(address(hook)).sig(hook.pendingProtocolFees.selector).with_key(leveredTokenId)
             .find();
-        vm.store(address(hook), bytes32(slot), bytes32((uint256(carried) << 128) | uint256(carried)));
+        vm.store(address(hook), bytes32(slot), bytes32(uint256(carried) << 128));
         (uint128 pending0, uint128 pending1) = hook.pendingProtocolFees(leveredTokenId);
-        assertEq(pending0, carried);
+        assertEq(pending0, 0);
         assertEq(pending1, carried);
 
         uint128 liquidityBefore = positionManager.getPositionLiquidity(leveredTokenId);
@@ -99,10 +114,14 @@ contract RevertHookDeleverageCarriedFeesTest is RevertHookTest {
         uint256 recipient0Before = IERC20(Currency.unwrap(currency0)).balanceOf(protocolFeeRecipient);
         uint256 recipient1Before = IERC20(Currency.unwrap(currency1)).balanceOf(protocolFeeRecipient);
 
-        // the public swap crosses the auto-leverage trigger and fires the deleverage
+        // The public crossing occurs in a later block than registration.
+        vm.roll(vm.getBlockNumber() + 1);
+        vm.expectCall(address(poolManager), abi.encodeCall(IPoolManager.modifyLiquidity, (
+            key, ModifyLiquidityParams(-120, -60, -int256(uint256(liquidityRemoved)), bytes32(leveredTokenId)), bytes("")
+        )));
         vm.recordLogs();
         swapRouter.swapExactTokensForTokens({
-            amountIn: 5431e16,
+            amountIn: 25e16,
             amountOutMin: 0,
             zeroForOne: false,
             poolKey: key,
@@ -127,7 +146,7 @@ contract RevertHookDeleverageCarriedFeesTest is RevertHookTest {
         );
         assertEq(IERC20(Currency.unwrap(currency1)).balanceOf(protocolFeeRecipient), recipient1Before);
         (pending0, pending1) = hook.pendingProtocolFees(leveredTokenId);
-        assertEq(pending0, carried, "carried fee still owed, not settled from removed collateral");
+        assertEq(pending0, 0, "carried fee still owed, not settled from removed collateral");
         assertEq(pending1, carried);
     }
 
@@ -170,7 +189,7 @@ contract RevertHookDeleverageCarriedFeesTest is RevertHookTest {
     }
 
     function _sawActionFailed(Vm.Log[] memory logs, uint256 forTokenId) internal pure returns (bool) {
-        bytes32 topic = RevertHookState.HookActionFailed.selector;
+        bytes32 topic = keccak256("HookActionFailed(uint256,uint8)");
         for (uint256 i = 0; i < logs.length; i++) {
             if (logs[i].topics.length > 1 && logs[i].topics[0] == topic && uint256(logs[i].topics[1]) == forTokenId) {
                 return true;

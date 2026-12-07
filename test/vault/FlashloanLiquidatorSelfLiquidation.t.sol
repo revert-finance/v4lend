@@ -32,6 +32,11 @@ contract FlashloanLiquidatorSelfLiquidationTest is V4VaultLocalBase {
         });
     }
 
+    function testV4LE3197_CallbackRequiresPendingFlash() public {
+        vm.expectRevert(abi.encodeWithSignature("Unauthorized()"));
+        helper.uniswapV3FlashCallback(0, 0, "");
+    }
+
     function testV4LE97_HelperRefusesLoanOwner() public {
         uint256 id = _createLoan(10e18);
         _borrow(id, 500e18);

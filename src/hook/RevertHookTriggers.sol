@@ -60,21 +60,23 @@ abstract contract RevertHookTriggers is RevertHookState {
         return int24(result);
     }
 
-    /// @notice Calculates AUTO_RANGE trigger ticks based on position range and limits
+    /// @notice Lower range actions fire strictly below the threshold bucket, upper actions at or above it.
     /// @param tickLower Position's lower tick
     /// @param tickUpper Position's upper tick
     /// @param autoRangeLowerLimit Lower limit config (type(int24).min means disabled)
     /// @param autoRangeUpperLimit Upper limit config (type(int24).max means disabled)
+    /// @param tickSpacing Pool tick spacing
     /// @return rangeLower Lower trigger tick (type(int24).min if disabled)
     /// @return rangeUpper Upper trigger tick (type(int24).max if disabled)
     function _calculateRangeTriggerTicks(
         int24 tickLower,
         int24 tickUpper,
         int24 autoRangeLowerLimit,
-        int24 autoRangeUpperLimit
+        int24 autoRangeUpperLimit,
+        int24 tickSpacing
     ) internal pure returns (int24 rangeLower, int24 rangeUpper) {
         rangeLower = autoRangeLowerLimit != type(int24).min
-            ? _offsetTick(tickLower, -int256(autoRangeLowerLimit))
+            ? _offsetTick(tickLower, -int256(autoRangeLowerLimit) - tickSpacing)
             : type(int24).min;
         rangeUpper = autoRangeUpperLimit != type(int24).max
             ? _offsetTick(tickUpper, int256(autoRangeUpperLimit))
@@ -144,8 +146,8 @@ abstract contract RevertHookTriggers is RevertHookState {
         }
 
         // The replacement AutoRangeLib.plan mints from a trigger fired in bucket B is
-        // [B + lowerDelta, B + upperDelta], so its own triggers sit at B + lowerDelta - lowerLimit
-        // and B + upperDelta + upperLimit, and a relative exit at B + lowerDelta - exitLower and
+        // [B + lowerDelta, B + upperDelta], so its own triggers sit at B + lowerDelta - lowerLimit - tickSpacing
+        // and B + upperDelta + upperLimit, and a relative exit at B + lowerDelta - exitLower - tickSpacing and
         // B + upperDelta + exitUpper: whether one of them is already satisfied at B does not depend
         // on B at all, only on the config. Such a trigger would be inserted at or behind the
         // traversal cursor (which rests on the fired bucket and searches strictly past it) and lie
@@ -153,7 +155,7 @@ abstract contract RevertHookTriggers is RevertHookState {
         // vault remint path re-checks the live tick because a manual range change is arbitrary;
         // the hook's own remint is fully determined here, so refuse the configuration up front.
         if (
-            (config.autoRangeLowerLimit != type(int24).min && config.autoRangeLowerDelta >= config.autoRangeLowerLimit)
+            (config.autoRangeLowerLimit != type(int24).min && config.autoRangeLowerDelta > config.autoRangeLowerLimit)
                 || (
                     config.autoRangeUpperLimit != type(int24).max
                         && int256(config.autoRangeUpperDelta) + int256(config.autoRangeUpperLimit) <= 0
@@ -163,7 +165,7 @@ abstract contract RevertHookTriggers is RevertHookState {
         }
         if (PositionModeFlags.hasAutoExit(config.modeFlags) && config.autoExitIsRelative) {
             if (
-                (config.autoExitTickLower != type(int24).min && config.autoExitTickLower <= config.autoRangeLowerDelta)
+                (config.autoExitTickLower != type(int24).min && config.autoExitTickLower < config.autoRangeLowerDelta)
                     || (
                         config.autoExitTickUpper != type(int24).max
                             && int256(config.autoExitTickUpper) + int256(config.autoRangeUpperDelta) <= 0
@@ -174,7 +176,7 @@ abstract contract RevertHookTriggers is RevertHookState {
         }
 
         (int24 rangeLower, int24 rangeUpper) = _calculateRangeTriggerTicks(
-            positionTickLower, positionTickUpper, config.autoRangeLowerLimit, config.autoRangeUpperLimit
+            positionTickLower, positionTickUpper, config.autoRangeLowerLimit, config.autoRangeUpperLimit, tickSpacing
         );
 
         if (
@@ -293,6 +295,8 @@ abstract contract RevertHookTriggers is RevertHookState {
     /// @notice Marks position as activated (triggers are now active)
     function _activatePosition(uint256 tokenId) internal {
         if (_positionStates[tokenId].lastActivated == 0) {
+            _positionStates[tokenId].lastCollect = uint32(block.timestamp);
+            _positionStates[tokenId].accumulatedActiveTime = 0;
             _positionStates[tokenId].lastActivated = uint32(block.timestamp);
         }
     }
@@ -315,6 +319,10 @@ abstract contract RevertHookTriggers is RevertHookState {
 
     /// @notice Adds position triggers based on the current position configuration
     function _addPositionTriggers(uint256 tokenId, PoolKey memory poolKey) internal {
+        _addPositionTriggers(tokenId, poolKey, false);
+    }
+
+    function _addPositionTriggers(uint256 tokenId, PoolKey memory poolKey, bool limitNewTicks) internal {
         PositionConfig storage config = _positionConfigs[tokenId];
 
         if (!PositionModeFlags.hasTriggers(config.modeFlags)) {
@@ -323,6 +331,7 @@ abstract contract RevertHookTriggers is RevertHookState {
 
         PoolId poolId = poolKey.toId();
 
+        _positionStates[tokenId].lastArmedBlock = uint48(block.number);
         // The afterSwap loop leaves the tick cursor stale while a pool has never registered a
         // trigger (it skips all trigger bookkeeping for gas). Re-baseline the cursor to the
         // current bucket when the first trigger registers, so price movement from before
@@ -337,7 +346,7 @@ abstract contract RevertHookTriggers is RevertHookState {
 
         (, PositionInfo posInfo) = _getPoolAndPositionInfo(tokenId);
         int24[4] memory ticks = _computeTriggerTicks(tokenId, poolKey, config, posInfo.tickLower(), posInfo.tickUpper());
-        _insertTriggerTicks(poolId, tokenId, ticks);
+        _insertTriggerTicks(poolId, tokenId, ticks, limitNewTicks);
     }
 
     /// @dev Registration guard for the external arming paths (setPositionConfig, a vault remint).
@@ -360,7 +369,7 @@ abstract contract RevertHookTriggers is RevertHookState {
     }
 
     /// @notice Inserts precomputed trigger ticks into the linked lists
-    function _insertTriggerTicks(PoolId poolId, uint256 tokenId, int24[4] memory ticks) internal {
+    function _insertTriggerTicks(PoolId poolId, uint256 tokenId, int24[4] memory ticks, bool limitNewTicks) internal {
         TickLinkedList.List storage lowerList = _lowerTriggerAfterSwap[poolId];
         TickLinkedList.List storage upperList = _upperTriggerAfterSwap[poolId];
 
@@ -368,10 +377,17 @@ abstract contract RevertHookTriggers is RevertHookState {
             upperList.increasing = true;
         }
 
-        if (ticks[0] != type(int24).min) lowerList.insert(ticks[0], tokenId);
-        if (ticks[1] != type(int24).min) lowerList.insert(ticks[1], tokenId);
-        if (ticks[2] != type(int24).max) upperList.insert(ticks[2], tokenId);
-        if (ticks[3] != type(int24).max) upperList.insert(ticks[3], tokenId);
+        if (ticks[0] != type(int24).min) _insertTrigger(lowerList, ticks[0], tokenId, limitNewTicks);
+        if (ticks[1] != type(int24).min) _insertTrigger(lowerList, ticks[1], tokenId, limitNewTicks);
+        if (ticks[2] != type(int24).max) _insertTrigger(upperList, ticks[2], tokenId, limitNewTicks);
+        if (ticks[3] != type(int24).max) _insertTrigger(upperList, ticks[3], tokenId, limitNewTicks);
+    }
+
+    function _insertTrigger(TickLinkedList.List storage list, int24 tick, uint256 tokenId, bool limitNewTicks) private {
+        if (limitNewTicks && list.size >= 256 && list.tokenIds[tick].length == 0) {
+            revert TickLinkedList.TickLimitExceeded();
+        }
+        list.insert(tick, tokenId);
     }
 
     /// @notice Removes position triggers based on the current position configuration
@@ -550,7 +566,7 @@ abstract contract RevertHookTriggers is RevertHookState {
         int24 rangeUpper = type(int24).max;
         if (hasAutoRange) {
             (rangeLower, rangeUpper) =
-                _calculateRangeTriggerTicks(tickLower, tickUpper, autoRangeLowerLimit, autoRangeUpperLimit);
+                _calculateRangeTriggerTicks(tickLower, tickUpper, autoRangeLowerLimit, autoRangeUpperLimit, poolKey.tickSpacing);
         }
 
         // Compute AUTO_LEVERAGE trigger ticks
@@ -583,7 +599,7 @@ abstract contract RevertHookTriggers is RevertHookState {
             int24 exitUpper;
             if (autoExitIsRelative) {
                 exitLower = autoExitTickLower != type(int24).min
-                    ? _offsetTick(tickLower, -int256(autoExitTickLower))
+                    ? _offsetTick(tickLower, -int256(autoExitTickLower) - poolKey.tickSpacing)
                     : type(int24).min;
                 exitUpper = autoExitTickUpper != type(int24).max
                     ? _offsetTick(tickUpper, int256(autoExitTickUpper))

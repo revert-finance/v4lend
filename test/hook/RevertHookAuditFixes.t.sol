@@ -108,6 +108,7 @@ contract RevertHookAuditFixesTest is RevertHookTest {
     }
 
     function _swap(PoolKey memory key, bool zeroForOne, uint256 amountIn) internal {
+        vm.roll(vm.getBlockNumber() + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: amountIn,
             amountOutMin: 0,
@@ -791,15 +792,12 @@ contract RevertHookAuditFixesTest is RevertHookTest {
         vm.expectRevert(abi.encodeWithSignature("InvalidConfig()"));
         hook.setPositionConfig(token3Id, _rangeConfig(-s, type(int24).max, 0, s));
 
-        // boundary: lowerDelta == lowerLimit puts the replacement trigger exactly on the fired bucket
-        vm.expectRevert(abi.encodeWithSignature("InvalidConfig()"));
-        hook.setPositionConfig(token3Id, _rangeConfig(0, type(int24).max, 0, s));
-
         (uint32 lowerAfter, uint32 upperAfter) = _getTriggerListSizes();
         assertEq(lowerAfter, lowerBefore, "no trigger armed");
         assertEq(upperAfter, upperBefore, "no trigger armed");
 
-        // one spacing further down the replacement trigger is strictly below the fired bucket: fine
+        // At equality the replacement lower trigger sits one spacing below the fired bucket.
+        hook.setPositionConfig(token3Id, _rangeConfig(0, type(int24).max, 0, s));
         hook.setPositionConfig(token3Id, _rangeConfig(-s, type(int24).max, -2 * s, 0));
         (uint8 modeFlags,,,,,,,,,,,,) = hook.positionConfigs(token3Id);
         assertEq(modeFlags, PositionModeFlags.MODE_AUTO_RANGE, "config with a reachable replacement trigger accepted");
@@ -816,7 +814,7 @@ contract RevertHookAuditFixesTest is RevertHookTest {
         vm.expectRevert(abi.encodeWithSignature("InvalidConfig()"));
         hook.setPositionConfig(token3Id, _rangeConfig(type(int24).min, 0, -s, 0));
 
-        hook.setPositionConfig(token3Id, _rangeConfig(type(int24).min, -s, 0, 2 * s));
+        hook.setPositionConfig(token3Id, _rangeConfig(type(int24).min, 0, 0, 2 * s));
         (uint8 modeFlags,,,,,,,,,,,,) = hook.positionConfigs(token3Id);
         assertEq(modeFlags, PositionModeFlags.MODE_AUTO_RANGE, "config with a reachable replacement trigger accepted");
     }
@@ -828,7 +826,7 @@ contract RevertHookAuditFixesTest is RevertHookTest {
         RevertHookState.PositionConfig memory config = _rangeConfig(0, type(int24).max, -s, s);
         config.modeFlags = PositionModeFlags.MODE_AUTO_RANGE | PositionModeFlags.MODE_AUTO_EXIT;
         config.autoExitIsRelative = true;
-        config.autoExitTickLower = -s; // exit trigger one spacing inside the range: at B after the remint
+        config.autoExitTickLower = -2 * s; // replacement lower exit is at B
 
         vm.expectRevert(abi.encodeWithSignature("InvalidConfig()"));
         hook.setPositionConfig(token3Id, config);
@@ -894,7 +892,7 @@ contract RevertHookAuditFixesTest is RevertHookTest {
             ""
         );
         vm.expectRevert(abi.encodeWithSignature("InvalidConfig()"));
-        hook.setPositionConfig(lowEdgeId, _rangeConfig(0, type(int24).max, -60, 60));
+        hook.setPositionConfig(lowEdgeId, _rangeConfig(-60, type(int24).max, -60, 60));
     }
 
     /// @dev Run-time: a pool driven to its price ceiling fires an upper trigger at bucket
@@ -1184,14 +1182,14 @@ contract RevertHookAuditFixesTest is RevertHookTest {
         hook.setPositionConfig(id, _rangeConfig(0, 0, -60, 60));
         uint256 nextTokenIdBefore = positionManager.nextTokenId();
 
-        // The lower trigger sits at tick -60, i.e. bucket -60 = any tick below 0. One swap that
-        // lands mid-bucket makes the replacement [-120, 0] two-sided, so the rebalance swap is a
+        // A zero lower limit fires in bucket -120. Landing inside that bucket makes the
+        // replacement [-180, -60] two-sided, so the rebalance swap is a
         // sizeable share of the removed principal and a mis-sized plan shows up as leftover.
         vm.recordLogs();
-        _swap(poolKey, true, 45e16);
+        _swap(poolKey, true, 110e16);
         Vm.Log[] memory logs = vm.getRecordedLogs();
-        assertLt(_currentTick(poolKey), -15, "landed inside bucket -60");
-        assertGe(_currentTick(poolKey), -60, "landed inside bucket -60");
+        assertLt(_currentTick(poolKey), -60, "landed inside bucket -120");
+        assertGe(_currentTick(poolKey), -120, "landed inside bucket -120");
 
         assertEq(positionManager.nextTokenId(), nextTokenIdBefore + 1, "remint happened");
         assertGt(positionManager.getPositionLiquidity(nextTokenIdBefore), 0, "replacement funded");

@@ -1084,7 +1084,7 @@ contract V4VaultTest is V4ForkTestBase {
         assertEq(vault.debtSharesTotal(), 0);
     }
 
-    function test_Liquidate_ReentrancyOnNativeRecipientFailsWhilePositionManagerIsLocked() external {
+    function testV4LE15_GlobalLockCoversIndependentLoanDuringNativePayout() external {
         _deposit(500000000, WHALE_ACCOUNT);
 
         vm.prank(nft1Owner);
@@ -1114,12 +1114,13 @@ contract V4VaultTest is V4ForkTestBase {
         vm.prank(WHALE_ACCOUNT);
         usdc.transfer(address(liquidator), 40000000);
 
-        liquidator.arm(nft2TokenId);
+        liquidator.arm(nft1TokenId);
         liquidator.attack(nft2TokenId);
 
         assertTrue(liquidator.reentered(), "Expected reentrant liquidation to be attempted");
         assertFalse(liquidator.reenterSucceeded(), "Expected reentrant liquidation to fail");
-        assertEq(liquidator.debtSharesDuringReentry(), 0, "Loan debt should be cleaned before recipient callback");
+        assertEq(liquidator.reentryError(), bytes4(keccak256("Reentrancy()")));
+        assertEq(liquidator.debtSharesDuringReentry(), 100000000, "Other loan remains intact during payout");
 
         assertEq(vault.loans(nft2TokenId), 0, "Victim loan should be cleaned up");
         assertEq(vault.loans(nft1TokenId), 100000000, "Other loan debt shares should be unchanged");
@@ -1140,7 +1141,7 @@ contract V4VaultTest is V4ForkTestBase {
         assertEq(liquidationCost, 127038436);
         assertEq(liquidationValue, 140380064);
 
-        (Currency token0, Currency token1,,,,,,) = v4Oracle.getPositionBreakdown(nft1TokenId);
+        (Currency token0, Currency token1,,,,,,,,) = v4Oracle.getPositionBreakdown(nft1TokenId);
 
         console.log("token0:", Currency.unwrap(token0));
         console.log("token1:", Currency.unwrap(token1));
@@ -2584,6 +2585,7 @@ contract NativeLiquidationReenter {
 
     bool public reentered;
     bool public reenterSucceeded;
+    bytes4 public reentryError;
     uint256 public debtSharesDuringReentry;
     bytes internal reenterCallData;
     uint256 internal armedTokenId;
@@ -2609,7 +2611,9 @@ contract NativeLiquidationReenter {
         if (!reentered) {
             reentered = true;
             debtSharesDuringReentry = vault.loans(armedTokenId);
-            (reenterSucceeded,) = address(vault).call(reenterCallData);
+            bytes memory reason;
+            (reenterSucceeded, reason) = address(vault).call(reenterCallData);
+            reentryError = bytes4(reason);
         }
     }
 }

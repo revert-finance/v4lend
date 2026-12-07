@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.30;
 
+import {clampPartialRepayment} from "src/hook/RevertHookActionBase.sol";
 import {RevertHookTest} from "./RevertHook.t.sol";
 import {RevertHookState} from "src/hook/RevertHookState.sol";
 import {PositionModeFlags} from "src/hook/lib/PositionModeFlags.sol";
@@ -13,6 +14,31 @@ import {IWETH9} from "@uniswap/v4-periphery/src/interfaces/external/IWETH9.sol";
 
 /// @notice Exercises real vault debt repayment and hook swaps without an RPC fork.
 contract RevertHookDebtExitTest is RevertHookTest {
+    function testV4LE295_OnlySwapsTheRepaymentShortfall() public {
+        _assertDebtExit(false, true, true, false);
+        _assertNoHookDustAfterExit();
+    }
+
+    function _assertNoHookDustAfterExit() private view {
+        assertEq(currency0.balanceOf(address(hook)) + currency1.balanceOf(address(hook)), 0);
+    }
+
+    function testV4LE1479_ConsolidationSettlesVaultDebt() public {
+        _assertDebtExit(true, true, true, true);
+    }
+
+    function testV4LE829_PartialRepaymentPreservesMinimum() public pure {
+        assertEq(clampPartialRepayment(100, 95, 10), 90);
+        assertEq(clampPartialRepayment(100, 90, 10), 90);
+        assertEq(clampPartialRepayment(10, 9, 10), 0);
+        assertEq(clampPartialRepayment(9, 8, 10), 8);
+        assertEq(clampPartialRepayment(10, 10, 10), 10);
+    }
+
+    function testV4LE829_FullRepaymentClearsMinimumSizedLoan() public {
+        _assertDebtExit(false, false, true, true);
+    }
+
     function testDebtExitAllDirectionsAndLendAssets() public {
         for (uint256 i; i < 8; ++i) {
             uint256 snapshot = vm.snapshotState();
@@ -39,7 +65,7 @@ contract RevertHookDebtExitTest is RevertHookTest {
         uint32 collateralFactor = uint32((uint256(1) << 32) * 9 / 10);
         vault.setTokenConfig(Currency.unwrap(currency0), collateralFactor, type(uint32).max);
         vault.setTokenConfig(Currency.unwrap(currency1), collateralFactor, type(uint32).max);
-        vault.setLimits(0, 100 ether, 100 ether, 100 ether, 100 ether);
+        vault.setLimits(0.005 ether, 100 ether, 100 ether, 100 ether, 100 ether);
         vault.setHookAllowList(address(hook), true);
         vault.setTransformer(address(hook), true);
         hook.setVault(address(vault));
@@ -72,8 +98,8 @@ contract RevertHookDebtExitTest is RevertHookTest {
         uint256 received0 = currency0.balanceOf(address(this)) - before0;
         uint256 received1 = currency1.balanceOf(address(this)) - before1;
         if (!swapOnExit) {
-            assertGt(received0, 0, "preserve existing token0 residual");
-            assertGt(received1, 0, "preserve existing token1 residual");
+            if (!needsRepaymentSwap || !lendIsToken0) assertGt(received0, 0, "preserve token0 residual");
+            if (!needsRepaymentSwap || lendIsToken0) assertGt(received1, 0, "preserve token1 residual");
         } else if (upper) {
             assertGt(received0, 0, "upper exit settles in token0");
             assertEq(received1, 0, "upper exit must sell token1 residual");

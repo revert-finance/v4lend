@@ -177,7 +177,8 @@ contract RevertHookMigrationActions is RevertHookActionBase {
                 // and the restore paths re-add liquidity right after the fired trigger emptied the
                 // position, so its condition is satisfied by construction and removed again by the
                 // caller.
-                if (IMsgSender(address(positionManager)).msgSender() != address(this)) {
+                bool externalArming = !_inTriggerDispatch() || IMsgSender(address(positionManager)).msgSender() != address(this);
+                if (externalArming) {
                     _requireTriggerCursorFresh(key.toId(), key.tickSpacing);
                     // The position was deactivated by a removal (empty, or below the value minimum)
                     // and the price may have crossed its trigger since. A fresh cursor sits on the
@@ -200,7 +201,7 @@ contract RevertHookMigrationActions is RevertHookActionBase {
                         revert TriggerAlreadySatisfied();
                     }
                 }
-                _addPositionTriggers(tokenId, key);
+                _addPositionTriggers(tokenId, key, externalArming);
                 _activatePosition(tokenId);
             }
         }
@@ -227,9 +228,7 @@ contract RevertHookMigrationActions is RevertHookActionBase {
     function _migrateMintedPosition(uint256 oldTokenId, uint256 newTokenId, int256 liquidityDelta) internal {
         IERC721 nft = IERC721(address(positionManager));
         address oldOwner = nft.ownerOf(oldTokenId);
-        if (_vaults[oldOwner]) {
-            return;
-        }
+        if (_vaults[oldOwner]) revert InvalidConfig();
         address locker = IMsgSender(address(positionManager)).msgSender();
         if (oldOwner != locker && nft.getApproved(oldTokenId) != locker && !nft.isApprovedForAll(oldOwner, locker)) {
             revert Unauthorized();
@@ -247,6 +246,11 @@ contract RevertHookMigrationActions is RevertHookActionBase {
         ) {
             revert InvalidConfig();
         }
+        SwapProtectionConfig storage source = _swapProtectionConfigs[oldTokenId];
+        PendingProtocolFee storage pending = _pendingProtocolFees[oldTokenId];
+        if (PositionModeFlags.isNone(_positionConfigs[oldTokenId].modeFlags)
+            && source.sqrtPriceMultiplier0 == 0 && source.sqrtPriceMultiplier1 == 0
+            && pending.amount0 == 0 && pending.amount1 == 0) revert InvalidConfig();
         _migratePositionState(oldTokenId, newTokenId, true);
     }
 
@@ -300,6 +304,7 @@ contract RevertHookMigrationActions is RevertHookActionBase {
         // behind it remains owed there and is taken on that position's next removal.
         _swapProtectionConfigs[newTokenId] = _swapProtectionConfigs[oldTokenId];
         if (oldDrained) {
+            delete _swapProtectionConfigs[oldTokenId];
             _migratePendingProtocolFee(newPoolKey, oldTokenId, newTokenId);
         }
 
@@ -341,7 +346,7 @@ contract RevertHookMigrationActions is RevertHookActionBase {
         (uint256 positionValueNative,,,) = v4Oracle.getValue(newTokenId, address(0));
         if (positionValueNative >= _minPositionValueNative) {
             _requireTriggerCursorFresh(newPoolKey.toId(), newPoolKey.tickSpacing);
-            _addPositionTriggers(newTokenId, newPoolKey);
+            _addPositionTriggers(newTokenId, newPoolKey, true);
             _activatePosition(newTokenId);
         }
         emit SetPositionConfig(newTokenId, config);

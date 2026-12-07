@@ -46,7 +46,7 @@ graph TD
 
 ## Delegatecall Action Targets
 
-The action contracts are not in the deployed hook runtime chain. They branch off from the shared storage and lookup base:
+The Cantina hook has seven delegatecall targets. DispatchActions selects and runs a mode, classifies the result and tracks deferrals. CollectActions executes fee collection. All targets run against hook storage and must match its storage layout.
 
 ```text
 Constants
@@ -54,7 +54,9 @@ Constants
    └─ RevertHookState
       └─ RevertHookTriggers
          └─ RevertHookLookupBase
+            ├─ RevertHookDispatchActions
             └─ RevertHookActionBase
+               ├─ RevertHookCollectActions
                ├─ RevertHookPositionActions
                ├─ RevertHookAutoLendActions
                ├─ RevertHookAutoLeverageActions
@@ -63,7 +65,7 @@ Constants
 Constants
 └─ RevertHookAccess
    └─ RevertHookState
-      └─ RevertHookSwapActions   (fifth delegatecall target; shares the spine only up to RevertHookState)
+      └─ RevertHookSwapActions   (shares the spine up to RevertHookState)
 ```
 
 Mermaid view:
@@ -75,7 +77,9 @@ graph TD
     S --> T["RevertHookTriggers"]
     T --> L["RevertHookLookupBase"]
 
+    L --> DA["RevertHookDispatchActions"]
     L --> AB["RevertHookActionBase"]
+    AB --> CA["RevertHookCollectActions"]
     AB --> PA["RevertHookPositionActions"]
     AB --> AL["RevertHookAutoLendActions"]
     AB --> AV["RevertHookAutoLeverageActions"]
@@ -112,10 +116,10 @@ RevertHookTriggers
 RevertHookLookupBase
 ```
 
-All five delegatecall targets (`RevertHookPositionActions`, `RevertHookAutoLendActions`, `RevertHookAutoLeverageActions`, `RevertHookMigrationActions`, `RevertHookSwapActions`) must produce a `forge inspect <C> storage-layout` byte-identical to `RevertHook`'s. Note `RevertHookSwapActions` stops at `RevertHookState`, so a field added to `RevertHookTriggers` or `RevertHookLookupBase` does not shift it, while a field added to `RevertHookSwapActions` itself would collide with the hook's `RevertHookTriggers` slots.
+All seven delegatecall targets (`RevertHookDispatchActions`, `RevertHookPositionActions`, `RevertHookCollectActions`, `RevertHookAutoLendActions`, `RevertHookAutoLeverageActions`, `RevertHookMigrationActions`, `RevertHookSwapActions`) must use the same field types, slots, and byte offsets as `RevertHook`, including the fields nested in mappings and structs. Note `RevertHookSwapActions` stops at `RevertHookState`, so a field added to `RevertHookTriggers` or `RevertHookLookupBase` does not shift it, while a field added to `RevertHookSwapActions` itself would collide with the hook's `RevertHookTriggers` slots.
 
 That means future mutable storage changes must be made carefully:
-- safe: add shared mutable storage at the END of `RevertHookState` (all four targets see it)
+- safe: add shared mutable storage at the END of `RevertHookState` (all seven targets inherit it)
 - risky: add mutable storage directly in `RevertHookBase`
 - risky: add mutable storage directly in `RevertHookActionBase`
 - forbidden: add mutable storage in `RevertHookSwapActions`
@@ -154,3 +158,5 @@ Controllers hold their own storage (the auction and lease controllers custody de
 - `src/hook/HookRouteController.sol`
 - `src/hook/HookAuctionController.sol`
 - `src/hook/HookLeaseController.sol`
+
+The PositionActions constructor deploys RevertHookCollectActions with the same action dependencies. The hook reads its address at construction and delegates fee collection directly to it. Both sidecars share the hook storage layout.

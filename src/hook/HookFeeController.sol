@@ -17,6 +17,7 @@ interface IHookSystemContractGetters {
 interface IHookFeeState {
     function positionStates(uint256 tokenId) external view returns
         (uint32,uint32,uint32,address,uint256,uint256,address,int24);
+    function inactiveFees(uint256 tokenId) external view returns (uint128,uint128);
     function pendingProtocolFees(uint256 tokenId) external view returns (uint128,uint128);
 }
 
@@ -44,6 +45,8 @@ contract HookFeeController is HookOwnedControllerBase, IHookFeeController {
     ///         automation swaps, i.e. from principal, so they are held an order of magnitude tighter.
     uint16 public constant MAX_SWAP_FEE_BPS = 1_000;
 
+    // A quoter deployed for an existing pre-checkpoint hook must mirror that hook's fee clock.
+    bool private immutable _legacyFeeClock;
     address internal _protocolFeeRecipient;
     uint16 internal _lpFeeBps;
     uint16 internal _autoLendFeeBps;
@@ -53,6 +56,10 @@ contract HookFeeController is HookOwnedControllerBase, IHookFeeController {
     constructor(address hook_, address protocolFeeRecipient_, uint16 lpFeeBps_, uint16 autoLendFeeBps_)
         HookOwnedControllerBase(hook_)
     {
+        if (hook_.code.length != 0) {
+            (bool ok, bytes memory result) = hook_.staticcall(abi.encodeCall(IHookFeeState.inactiveFees, (0)));
+            _legacyFeeClock = !ok || result.length != 64;
+        }
         _validateGainFeeBps(lpFeeBps_);
         _validateGainFeeBps(autoLendFeeBps_);
         _validateProtocolFeeRecipient(protocolFeeRecipient_);
@@ -69,11 +76,20 @@ contract HookFeeController is HookOwnedControllerBase, IHookFeeController {
         uint32 now32 = uint32(block.timestamp);
         if (lastActivated != 0) active += now32 - lastActivated;
         uint32 elapsed = lastCollect == 0 ? 0 : now32 - lastCollect;
+        if (!_legacyFeeClock && elapsed == 0 && lastActivated != 0) {
+            elapsed = 1;
+            active = 1;
+        }
         if (active > elapsed) active = elapsed;
         (uint128 pending0,uint128 pending1) = IHookFeeState(hook).pendingProtocolFees(tokenId);
         owed0 = pending0;
         owed1 = pending1;
         if (elapsed != 0 && active != 0) {
+            if (!_legacyFeeClock) {
+                (uint128 exempt0, uint128 exempt1) = IHookFeeState(hook).inactiveFees(tokenId);
+                grossFees0 = grossFees0 > exempt0 ? grossFees0 - exempt0 : 0;
+                grossFees1 = grossFees1 > exempt1 ? grossFees1 - exempt1 : 0;
+            }
             uint256 denominator = 10000 * uint256(elapsed);
             owed0 += uint256(grossFees0) * active * _lpFeeBps / denominator;
             owed1 += uint256(grossFees1) * active * _lpFeeBps / denominator;
