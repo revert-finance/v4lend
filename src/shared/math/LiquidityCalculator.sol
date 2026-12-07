@@ -704,7 +704,7 @@ contract LiquidityCalculator is ILiquidityCalculator {
                     } else {
                         // Swap to lower bound and update state
                         lastAmount1 -= SqrtPriceMath.getAmount1Delta(sqrtPriceLast, sqrtLower, lastLiquidity, true)
-                            .mulDiv(MAX_FEE_PIPS, MAX_FEE_PIPS - state.feeRate);
+                            .mulDivRoundingUp(MAX_FEE_PIPS, MAX_FEE_PIPS - state.feeRate);
                         lastAmount0 += SqrtPriceMath.getAmount0Delta(sqrtPriceLast, sqrtLower, lastLiquidity, false);
                         sqrtPriceLast = sqrtLower;
                         state.sqrtPrice = sqrtPriceLast;
@@ -717,7 +717,7 @@ contract LiquidityCalculator is ILiquidityCalculator {
                     sqrtPrice = _calculateSwap1to0(state);
                     inputAmount = amount1Target - lastAmount1
                         + SqrtPriceMath.getAmount1Delta(sqrtPrice, sqrtPriceLast, lastLiquidity, true)
-                            .mulDiv(MAX_FEE_PIPS, MAX_FEE_PIPS - state.feeRate);
+                            .mulDivRoundingUp(MAX_FEE_PIPS, MAX_FEE_PIPS - state.feeRate);
                 }
                 outputAmount = lastAmount0 - amount0Target
                     + SqrtPriceMath.getAmount0Delta(sqrtPrice, sqrtPriceLast, lastLiquidity, false);
@@ -737,7 +737,7 @@ contract LiquidityCalculator is ILiquidityCalculator {
                     } else {
                         // Swap to upper bound and update state
                         lastAmount0 -= SqrtPriceMath.getAmount0Delta(sqrtUpper, sqrtPriceLast, lastLiquidity, true)
-                            .mulDiv(MAX_FEE_PIPS, MAX_FEE_PIPS - state.feeRate);
+                            .mulDivRoundingUp(MAX_FEE_PIPS, MAX_FEE_PIPS - state.feeRate);
                         lastAmount1 += SqrtPriceMath.getAmount1Delta(sqrtUpper, sqrtPriceLast, lastLiquidity, false);
                         sqrtPriceLast = sqrtUpper;
                         state.sqrtPrice = sqrtPriceLast;
@@ -750,12 +750,13 @@ contract LiquidityCalculator is ILiquidityCalculator {
                     sqrtPrice = _calculateSwap0to1(state);
                     inputAmount = amount0Target - lastAmount0
                         + SqrtPriceMath.getAmount0Delta(sqrtPrice, sqrtPriceLast, lastLiquidity, true)
-                            .mulDiv(MAX_FEE_PIPS, MAX_FEE_PIPS - state.feeRate);
+                            .mulDivRoundingUp(MAX_FEE_PIPS, MAX_FEE_PIPS - state.feeRate);
                 }
                 outputAmount = lastAmount1 - amount1Target
                     + SqrtPriceMath.getAmount1Delta(sqrtPrice, sqrtPriceLast, lastLiquidity, false);
             }
         }
+        inputAmount = Math.min(inputAmount, swapDir0to1 ? amount0Target : amount1Target);
     }
 
     /// @notice Find the next initialized tick in the given direction

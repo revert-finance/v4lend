@@ -62,4 +62,14 @@ contract LiquidityCalculatorPropertiesTest is Test {
         assertGt(output, 0);
         assertLe(end, price);
     }
+
+    function testV4LE3769_GrossInputReachesThePlannedPrice(uint16 fee) public {
+        uint160 price = Q96 - 1;
+        _pool(price, 1e26, uint24(fee));
+        (uint256 input,, bool down, uint160 end) = calculator.calculateSamePool(pool, -60, 0, 0, 1 ether);
+        assertFalse(down);
+        assertLe(input, 1 ether);
+        (uint160 realized,,,) = SwapMath.computeSwapStep(price, Q96, 1e26, -int256(input), uint24(fee));
+        assertGe(realized, end);
+    }
 }
