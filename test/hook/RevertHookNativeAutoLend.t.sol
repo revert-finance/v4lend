@@ -199,15 +199,18 @@ contract RevertHookNativeAutoLendTest is BaseTest {
         assertEq(weth.balanceOf(address(hook)), 0, "hook should not retain WETH after reentry");
     }
 
-    function testAutoLend_ForceExitUnwrapsNativePosition() public {
+    function testV4LE3197_ForceExitPaysExactlyRedeemedWeth() public {
         _swapExactInputSingleEth(poolKey, true, 2e18, 0);
 
         (,,, address autoLendToken, uint256 autoLendShares,,,) = hook.positionStates(tokenId);
         assertEq(autoLendToken, address(0), "position should be parked in native auto-lend");
         assertGt(autoLendShares, 0, "position should hold vault shares before force exit");
 
+        uint256 expected = wethVault.previewRedeem(autoLendShares);
+        uint256 beforeWeth = weth.balanceOf(address(this));
         hook.autoLendForceExit(tokenId);
 
+        assertEq(weth.balanceOf(address(this)) - beforeWeth, expected);
         (,,, address autoLendTokenAfter, uint256 autoLendSharesAfter,,,) = hook.positionStates(tokenId);
         assertEq(autoLendTokenAfter, address(0), "force exit should clear parked token state");
         assertEq(autoLendSharesAfter, 0, "force exit should clear parked shares");

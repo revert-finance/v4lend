@@ -283,11 +283,11 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
             Currency lendCurrency = Currency.wrap(autoLendToken);
             uint256 redeemedAmount = IERC4626(state.autoLendVault).redeem(shares, address(this), address(this));
             (, uint256 protocolFee) = _processLendingGain(redeemedAmount, autoLendAmount);
-            NativeAssetLib.unwrapIfNative(weth, lendCurrency, redeemedAmount);
             _resetAutoLendState(tokenId);
             _disablePosition(tokenId);
-            _sendLendingProtocolFee(tokenId, poolKey, lendCurrency, protocolFee);
-            _sendLeftoverTokens(tokenId, poolKey.currency0, poolKey.currency1, owner);
+            Currency payout = lendCurrency.isAddressZero() ? Currency.wrap(address(weth)) : lendCurrency;
+            _sendLendingProtocolFee(tokenId, poolKey, lendCurrency, payout, protocolFee);
+            payout.transfer(owner, redeemedAmount - protocolFee);
 
             emit AutoLendForceExit(tokenId, lendCurrency, redeemedAmount, shares);
             return;
@@ -455,7 +455,7 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
             _disablePosition(tokenId);
             _reportFailure(tokenId, Mode.AUTO_LEND);
         }
-        _sendLendingProtocolFee(tokenId, poolKey, lendCurrency, protocolFee);
+        _sendLendingProtocolFee(tokenId, poolKey, lendCurrency, lendCurrency, protocolFee);
         _sendLeftoverTokens(tokenId, poolKey.currency0, poolKey.currency1, beneficiary);
 
         emit AutoLendWithdraw(tokenId, lendCurrency, redeemedAmount, shares);
@@ -481,12 +481,13 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
         uint256 tokenId,
         PoolKey memory poolKey,
         Currency lendCurrency,
+        Currency payout,
         uint256 protocolFee
     ) internal {
         if (protocolFee == 0) return;
 
         address protocolFeeRecipient = hookFeeController.protocolFeeRecipient();
-        NativeAssetLib.payWrapped(weth, lendCurrency, protocolFeeRecipient, protocolFee);
+        NativeAssetLib.payWrapped(weth, payout, protocolFeeRecipient, protocolFee);
 
         bool isToken0 = poolKey.currency0 == lendCurrency;
         emit SendProtocolFee(
