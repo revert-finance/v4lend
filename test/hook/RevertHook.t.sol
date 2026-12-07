@@ -1310,6 +1310,21 @@ contract RevertHookTest is BaseTest {
         assertEq(activated, 0);
     }
 
+    function testV4LE259_HarvestPreservesAdjacentTriggerBucket() public {
+        _setupAutoCollectTest(RevertHookState.AutoCollectMode.HARVEST_TOKEN_1);
+        (, int24 tick,,) = poolManager.getSlot0(poolId);
+        int24 bucket = _getTickLower(tick, poolKey.tickSpacing);
+        RevertHookState.PositionConfig memory config = _relativeExitConfig();
+        config.autoExitIsRelative = false;
+        config.autoExitTickLower = bucket - poolKey.tickSpacing;
+        hook.setPositionConfig(token3Id, config);
+        uint256[] memory ids = new uint256[](1);
+        ids[0] = token2Id;
+        hook.autoCollect(ids);
+        (, tick,,) = poolManager.getSlot0(poolId);
+        assertGe(tick, bucket);
+    }
+
     function testBasicAutoCollect() public {
         uint128 token2Liquidity = _setupAutoCollectTest(RevertHookState.AutoCollectMode.AUTO_COLLECT);
         BalanceSnapshot memory before = _recordBalancesBeforeAutoCollect();

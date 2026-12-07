@@ -18,6 +18,7 @@ import {FeeFirstRemovalLib} from "../shared/FeeFirstRemovalLib.sol";
 import {IHookAuctionController} from "./interfaces/IHookAuctionController.sol";
 import {LPFeeLibrary} from "@uniswap/v4-core/src/libraries/LPFeeLibrary.sol";
 import {IHookFeeController} from "./interfaces/IHookFeeController.sol";
+import {TickLinkedList} from "./lib/TickLinkedList.sol";
 import {RevertHookState} from "./RevertHookState.sol";
 
 /// @title RevertHookSwapActions
@@ -204,6 +205,11 @@ contract RevertHookSwapActions is RevertHookState {
             }
         }
 
+        if (mode == Mode.AUTO_COLLECT && address(poolKey.hooks) == address(this)) {
+            sqrtPriceLimitX96 = _collectLimit(poolKey, zeroForOne, sqrtPriceLimitX96);
+            if (sqrtPriceLimitX96 == 0) return delta;
+        }
+
         SwapParams memory params = SwapParams({
             zeroForOne: zeroForOne,
             // forge-lint: disable-next-line(unsafe-typecast)
@@ -228,6 +234,33 @@ contract RevertHookSwapActions is RevertHookState {
             // and events are the intended recovery surface.
             emit HookSwapFailed(poolKey, params, reason);
         }
+    }
+
+    /// @dev Stop before the first price that would enter an armed bucket. A lower trigger
+    /// fires as the price drops below its bucket's upper edge. Upper triggers fire at entry.
+    function _collectLimit(PoolKey memory key, bool zeroForOne, uint160 limit) private view returns (uint160) {
+        PoolId id = key.toId();
+        TickLinkedList.List storage list = zeroForOne ? _lowerTriggerAfterSwap[id] : _upperTriggerAfterSwap[id];
+        if (list.size == 0) return limit;
+        (uint160 current, int24 tick,,) = StateLibrary.getSlot0(poolManager, id);
+        int24 bucket = tick / key.tickSpacing;
+        if (tick < 0 && tick % key.tickSpacing != 0) --bucket;
+        bucket *= key.tickSpacing;
+        TriggerCursor storage cursor = _triggerCursors[id];
+        if (cursor.tickLowerLast != bucket || cursor.tickLowerOpposite != bucket) return 0;
+        (bool exists, int24 trigger) = TickLinkedList.searchFirstAfter(list, bucket);
+        if (!exists) return limit;
+        int256 edge = zeroForOne ? int256(trigger) + key.tickSpacing : int256(trigger);
+        if (edge < TickMath.MIN_TICK || edge > TickMath.MAX_TICK) return limit;
+        uint160 boundary = TickMath.getSqrtPriceAtTick(int24(edge));
+        if (zeroForOne) {
+            ++boundary;
+            if (boundary >= current) return 0;
+            return boundary > limit ? boundary : limit;
+        }
+        --boundary;
+        if (boundary <= current) return 0;
+        return boundary < limit ? boundary : limit;
     }
 
     function _settleSwapDeltas(PoolKey memory poolKey, BalanceDelta delta, uint256 tokenId, Mode mode)
