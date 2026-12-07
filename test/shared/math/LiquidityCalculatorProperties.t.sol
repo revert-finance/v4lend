@@ -114,4 +114,21 @@ contract LiquidityCalculatorPropertiesTest is Test {
         assertEq(input, 0);
         assertEq(output, 0);
     }
+
+    function testV4LE6441_SamePoolAndRouteObserveExecutionStop(bool down) public {
+        _pool(Q96, 1e16, 3000);
+        uint160 limit = TickMath.getSqrtPriceAtTick(down ? int24(-1) : int24(1));
+        uint256 a0 = down ? 1 ether : 0;
+        uint256 a1 = down ? 0 : 1 ether;
+        (uint256 input, uint256 output,, uint160 end) = calculator.calculateSamePool(pool, -600, 600, a0, a1, 0, limit);
+        assertEq(end, limit);
+        (uint160 realized, uint256 paid, uint256 received, uint256 fee) =
+            SwapMath.computeSwapStep(Q96, limit, 1e16, -int256(input), 3000);
+        assertEq(realized, limit);
+        assertEq(paid + fee, input);
+        assertEq(received, output);
+        (uint256 routeInput, uint256 routeOut,) = calculator.calculateSimple(Q96, pool, -600, 600, a0, a1, 0, limit);
+        assertEq(routeInput, input);
+        assertEq(routeOut, output);
+    }
 }
