@@ -154,3 +154,5 @@ Controllers hold their own storage (the auction and lease controllers custody de
 - `src/hook/HookRouteController.sol`
 - `src/hook/HookAuctionController.sol`
 - `src/hook/HookLeaseController.sol`
+
+The PositionActions constructor deploys RevertHookCollectActions with the same action dependencies. The hook reads its address at construction and delegates fee collection directly to it. Both sidecars share the hook storage layout.

@@ -1268,6 +1268,13 @@ contract RevertHookTest is BaseTest {
         );
     }
 
+    function testV4LE787_ConfigRequiresMatchingCollectFlagAndMode() public {
+        RevertHookState.PositionConfig memory config = _relativeExitConfig();
+        config.autoCollectMode = RevertHookState.AutoCollectMode.HARVEST_TOKENS;
+        vm.expectRevert(abi.encodeWithSignature("InvalidConfig()"));
+        hook.setPositionConfig(token3Id, config);
+    }
+
     function testBasicAutoCollect() public {
         uint128 token2Liquidity = _setupAutoCollectTest(RevertHookState.AutoCollectMode.AUTO_COLLECT);
         BalanceSnapshot memory before = _recordBalancesBeforeAutoCollect();

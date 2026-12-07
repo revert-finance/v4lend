@@ -206,11 +206,11 @@ abstract contract RevertHookExecution is RevertHookConfig {
     }
 
     function autoCollect(uint256[] calldata tokenIds) external payable {
-        _delegatecallPositionActionsPassthrough(abi.encodeCall(positionActions.autoCollect, (tokenIds)));
+        _delegatecallPassthrough(address(collectActions), abi.encodeCall(collectActions.autoCollect, (tokenIds)));
     }
 
     function autoCollectForVault(uint256 tokenId, address caller) external payable {
-        _delegatecallPositionActionsPassthrough(abi.encodeCall(positionActions.autoCollectForVault, (tokenId, caller)));
+        _delegatecallPassthrough(address(collectActions), abi.encodeCall(collectActions.autoCollectForVault, (tokenId, caller)));
     }
 
     function unlockCallback(bytes calldata data) external returns (bytes memory) {
@@ -242,7 +242,7 @@ abstract contract RevertHookExecution is RevertHookConfig {
     }
 
     function _executeAutoCollect(uint256 tokenId, address caller) internal {
-        if (!_tryDelegatecallPositionActions(abi.encodeCall(positionActions.executeAutoCollect, (tokenId, caller)))) {
+        if (!_tryDelegatecall(address(collectActions), abi.encodeCall(collectActions.executeAutoCollect, (tokenId, caller)))) {
             _emitActionFailed(tokenId, Mode.AUTO_COLLECT);
         }
     }

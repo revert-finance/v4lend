@@ -16,6 +16,7 @@ import {IHookAuctionController} from "./interfaces/IHookAuctionController.sol";
 import {RevertHookAutoLendActions} from "./RevertHookAutoLendActions.sol";
 import {RevertHookMigrationActions} from "./RevertHookMigrationActions.sol";
 import {RevertHookAutoLeverageActions} from "./RevertHookAutoLeverageActions.sol";
+import {RevertHookCollectActions} from "./RevertHookCollectActions.sol";
 import {RevertHookPositionActions} from "./RevertHookPositionActions.sol";
 import {RevertHookLookupBase} from "./RevertHookLookupBase.sol";
 
@@ -32,6 +33,7 @@ abstract contract RevertHookBase is RevertHookLookupBase, BaseHook, IUnlockCallb
     IHookAuctionController internal immutable hookAuctionController;
 
     RevertHookPositionActions internal immutable positionActions;
+    RevertHookCollectActions internal immutable collectActions;
     RevertHookAutoLeverageActions internal immutable autoLeverageActions;
     RevertHookAutoLendActions internal immutable autoLendActions;
     RevertHookMigrationActions internal immutable migrationActions;
@@ -59,6 +61,7 @@ abstract contract RevertHookBase is RevertHookLookupBase, BaseHook, IUnlockCallb
         hookFeeController = _hookFeeController;
         hookAuctionController = _hookAuctionController;
         positionActions = _positionActions;
+        collectActions = _positionActions.collectActions();
         autoLeverageActions = _autoLeverageActions;
         autoLendActions = _autoLendActions;
         migrationActions = _migrationActions;
