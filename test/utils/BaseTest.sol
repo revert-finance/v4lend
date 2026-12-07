@@ -72,7 +72,7 @@ contract BaseTest is Test, Deployers {
         stack.routeController = new HookRouteController(flags);
         stack.auctionController = HookAuctionController(auctionController);
 
-        RevertHookSwapActions swapActions = new RevertHookSwapActions(v4Oracle.poolManager(), stack.feeController);
+        RevertHookSwapActions swapActions = new RevertHookSwapActions(v4Oracle.poolManager(), stack.feeController, stack.auctionController);
         RevertHookPositionActions positionActions = new RevertHookPositionActions(
             permit2, v4Oracle, stack.liquidityCalculator, stack.routeController, swapActions
         );

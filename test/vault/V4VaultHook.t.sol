@@ -97,7 +97,7 @@ contract V4VaultHookTest is V4ForkTestBase {
         feeController = new HookFeeController(hookFlags, address(this), 200, 200);
         routeController = new HookRouteController(hookFlags);
         HookAuctionController auctionController = new HookAuctionController(hookFlags, v4Oracle.poolManager());
-        RevertHookSwapActions swapActions = new RevertHookSwapActions(v4Oracle.poolManager(), feeController);
+        RevertHookSwapActions swapActions = new RevertHookSwapActions(v4Oracle.poolManager(), feeController, auctionController);
         RevertHookPositionActions positionActions =
             new RevertHookPositionActions(permit2, v4Oracle, liquidityCalculator, routeController, swapActions);
         RevertHookAutoLeverageActions autoLeverageActions =

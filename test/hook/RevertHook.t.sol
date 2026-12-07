@@ -1637,7 +1637,7 @@ contract RevertHookTest is BaseTest {
     }
 
     function testTakeProtocolFeesRejectsDirectCall() public {
-        RevertHookSwapActions swapActions = new RevertHookSwapActions(v4Oracle.poolManager(), feeController);
+        RevertHookSwapActions swapActions = new RevertHookSwapActions(v4Oracle.poolManager(), feeController, auctionController);
         RevertHookAutoLendActions sidecar = new RevertHookAutoLendActions(
             permit2, v4Oracle, liquidityCalculator, feeController, routeController, swapActions
         );

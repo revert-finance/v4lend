@@ -228,7 +228,7 @@ contract DeployMainnet is Script {
         HookRouteController routeController = new HookRouteController(expectedHookAddress);
         require(address(routeController) == predictedRouteController, "Route controller address mismatch");
         console.log("  HookRouteController deployed at:", address(routeController));
-        RevertHookSwapActions swapActions = new RevertHookSwapActions(oracle.poolManager(), feeController);
+        RevertHookSwapActions swapActions = new RevertHookSwapActions(oracle.poolManager(), feeController, HookAuctionController(predictedAuctionController));
         require(address(swapActions) == predictedSwapActions, "Swap actions address mismatch");
         console.log("  RevertHookSwapActions deployed at:", address(swapActions));
 

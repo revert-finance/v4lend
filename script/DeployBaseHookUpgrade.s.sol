@@ -154,7 +154,7 @@ contract DeployBaseHookUpgrade is Script {
         routeController = new HookRouteController(expectedHookAddress);
         require(address(routeController) == predictedRouteController, "route controller address mismatch");
 
-        swapActions = new RevertHookSwapActions(oracle.poolManager(), feeController);
+        swapActions = new RevertHookSwapActions(oracle.poolManager(), feeController, HookAuctionController(predictedAuctionController));
         require(address(swapActions) == predictedSwapActions, "swap actions address mismatch");
 
         positionActions = new RevertHookPositionActions(

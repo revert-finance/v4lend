@@ -226,7 +226,7 @@ contract UnichainForkHookathonE2E is Script {
         require(
             address(deployment.routeController) == predictedRouteController, "Demo: route controller address mismatch"
         );
-        RevertHookSwapActions swapActions = new RevertHookSwapActions(deployment.oracle.poolManager(), feeController);
+        RevertHookSwapActions swapActions = new RevertHookSwapActions(deployment.oracle.poolManager(), feeController, HookAuctionController(predictedAuctionController));
         require(address(swapActions) == predictedSwapActions, "Demo: swap actions address mismatch");
 
         deployment.positionActions = new RevertHookPositionActions(

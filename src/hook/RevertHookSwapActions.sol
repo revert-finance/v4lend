@@ -15,6 +15,8 @@ import {IPositionManager} from "@uniswap/v4-periphery/src/interfaces/IPositionMa
 import {Actions} from "@uniswap/v4-periphery/src/libraries/Actions.sol";
 import {ILiquidityCalculator} from "../shared/math/LiquidityCalculator.sol";
 import {FeeFirstRemovalLib} from "../shared/FeeFirstRemovalLib.sol";
+import {IHookAuctionController} from "./interfaces/IHookAuctionController.sol";
+import {LPFeeLibrary} from "@uniswap/v4-core/src/libraries/LPFeeLibrary.sol";
 import {IHookFeeController} from "./interfaces/IHookFeeController.sol";
 import {RevertHookState} from "./RevertHookState.sol";
 
@@ -32,7 +34,10 @@ contract RevertHookSwapActions is RevertHookState {
     ///      caller-chosen PositionManager and emit spoofable events from this address.
     address private immutable _selfAddress;
 
-    constructor(IPoolManager _poolManager, IHookFeeController _hookFeeController) {
+    IHookAuctionController private immutable auctionController;
+
+    constructor(IPoolManager _poolManager, IHookFeeController _hookFeeController, IHookAuctionController _auctionController) {
+        auctionController = _auctionController;
         poolManager = _poolManager;
         hookFeeController = _hookFeeController;
         _selfAddress = address(this);
@@ -193,6 +198,10 @@ contract RevertHookSwapActions is RevertHookState {
             sqrtPriceLimitX96: sqrtPriceLimitX96
         });
 
+        if (address(poolKey.hooks) == address(this) && poolKey.fee == LPFeeLibrary.DYNAMIC_FEE_FLAG
+            && address(auctionController) != address(0)) {
+            auctionController.beforeLiquidityChange(poolKey);
+        }
         try poolManager.swap(poolKey, params, "") returns (BalanceDelta result) {
             delta = _settleSwapDeltas(poolKey, result, tokenId, mode);
             uint256 actualSwapped = uint256(int256(-(zeroForOne ? result.amount0() : result.amount1())));
