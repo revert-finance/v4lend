@@ -59,7 +59,7 @@ contract RevertHookAutoLeverageActions is RevertHookActionBase {
 
         if (!success) {
             autoLeverageNeedsAttention[tokenId] = true;
-            emit HookActionFailed(tokenId, Mode.AUTO_LEVERAGE);
+            _reportFailure(tokenId, Mode.AUTO_LEVERAGE);
             return;
         }
 

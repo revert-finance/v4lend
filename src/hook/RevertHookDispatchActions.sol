@@ -3,6 +3,7 @@ pragma solidity ^0.8.30;
 
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {IPositionManager} from "@uniswap/v4-periphery/src/interfaces/IPositionManager.sol";
+import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {PositionInfo} from "@uniswap/v4-periphery/src/libraries/PositionInfoLibrary.sol";
 import {IV4Oracle} from "../oracle/interfaces/IV4Oracle.sol";
@@ -42,6 +43,29 @@ contract RevertHookDispatchActions is RevertHookLookupBase {
         if (address(this) == self) revert Unauthorized();
         PositionConfig storage config = _positionConfigs[id];
         Mode mode = immediateLeverage ? Mode.AUTO_LEVERAGE : _selectMode(key, id, upper, tick, config);
+        _setDispatchStatus(DispatchStatus.EXECUTED);
+        status = _run(key, id, upper, mode);
+        _setDispatchStatus(DispatchStatus.EXECUTED);
+        if (status == DispatchStatus.CONSUMED) {
+            emit HookActionFailed(id, mode, upper, tick);
+            if (_isActivated(id) && !_hasArmedTrigger(key, id)) {
+                _deactivatePosition(id);
+                emit AutomationDisarmed(id);
+            }
+        }
+    }
+
+    function _hasArmedTrigger(PoolKey calldata key, uint256 id) private view returns (bool) {
+        (, PositionInfo info) = positionManager.getPoolAndPositionInfo(id);
+        int24[4] memory ticks = _computeTriggerTicks(id, key, _positionConfigs[id], info.tickLower(), info.tickUpper());
+        PoolId pool = PoolIdLibrary.toId(key);
+        return _lowerTriggerAfterSwap[pool].slotOf[ticks[0]][id] != 0
+            || _lowerTriggerAfterSwap[pool].slotOf[ticks[1]][id] != 0
+            || _upperTriggerAfterSwap[pool].slotOf[ticks[2]][id] != 0
+            || _upperTriggerAfterSwap[pool].slotOf[ticks[3]][id] != 0;
+    }
+
+    function _run(PoolKey calldata key, uint256 id, bool upper, Mode mode) private returns (DispatchStatus) {
         (address owner, bool exists) = _tryGetOwner(id, false);
         if (!exists || (mode == Mode.AUTO_LEVERAGE && !_vaults[owner]) || (mode == Mode.AUTO_LEND && _vaults[owner])) {
             return DispatchStatus.CONSUMED;
@@ -76,7 +100,7 @@ contract RevertHookDispatchActions is RevertHookLookupBase {
         } else {
             (success,) = target.delegatecall(data);
         }
-        if (success) return DispatchStatus.EXECUTED;
+        if (success) return _dispatchStatus();
         if (mode == Mode.AUTO_LEVERAGE) autoLeverageNeedsAttention[id] = true;
         emit HookActionFailed(id, mode);
         return DispatchStatus.CONSUMED;

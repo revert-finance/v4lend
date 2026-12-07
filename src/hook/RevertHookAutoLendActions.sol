@@ -312,7 +312,7 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
         }
         if (address(lendVault) == address(0)) {
             emit HookAutoLendFailed(address(0), lendCurrency, abi.encodeWithSignature("InvalidConfig()"));
-            emit HookActionFailed(tokenId, Mode.AUTO_LEND);
+            _reportFailure(tokenId, Mode.AUTO_LEND);
             return;
         }
 
@@ -320,7 +320,7 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
             _decreaseLiquidity(poolKey, tokenId, false);
         uint256 lendAmount = isUpperTrigger ? amount1 : amount0;
         if (amount0 == 0 && amount1 == 0) {
-            emit HookActionFailed(tokenId, Mode.AUTO_LEND);
+            _reportFailure(tokenId, Mode.AUTO_LEND);
             return;
         }
 
@@ -342,7 +342,7 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
                     tokenId, poolKey, positionInfo, currency0, currency1, amount0, amount1, owner, isUpperTrigger
                 );
                 emit HookAutoLendFailed(address(lendVault), lendCurrency, abi.encodeWithSignature("InvalidConfig()"));
-                emit HookActionFailed(tokenId, Mode.AUTO_LEND);
+                _reportFailure(tokenId, Mode.AUTO_LEND);
                 return;
             }
 
@@ -365,7 +365,7 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
                 tokenId, poolKey, positionInfo, currency0, currency1, amount0, amount1, owner, isUpperTrigger
             );
             emit HookAutoLendFailed(address(lendVault), lendCurrency, reason);
-            emit HookActionFailed(tokenId, Mode.AUTO_LEND);
+            _reportFailure(tokenId, Mode.AUTO_LEND);
             return;
         }
         SafeERC20.forceApprove(IERC20(depositToken), address(lendVault), 0);
@@ -382,7 +382,7 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
             _processLendWithdraw(poolKey, tokenId, state.autoLendToken, amount, state.autoLendAmount);
         } catch (bytes memory reason) {
             emit HookAutoLendFailed(state.autoLendVault, Currency.wrap(state.autoLendToken), reason);
-            emit HookActionFailed(tokenId, Mode.AUTO_LEND);
+            _reportFailure(tokenId, Mode.AUTO_LEND);
         }
     }
 
@@ -452,7 +452,7 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
             _addPositionTriggers(tokenId, poolKey);
         } else {
             _disablePosition(tokenId);
-            emit HookActionFailed(tokenId, Mode.AUTO_LEND);
+            _reportFailure(tokenId, Mode.AUTO_LEND);
         }
         _sendLendingProtocolFee(tokenId, poolKey, lendCurrency, protocolFee);
         _sendLeftoverTokens(tokenId, poolKey.currency0, poolKey.currency1, beneficiary);

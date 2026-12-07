@@ -15,6 +15,26 @@ import {RevertHookAccess} from "./RevertHookAccess.sol";
 abstract contract RevertHookState is RevertHookAccess {
     // ==================== Enums ====================
 
+    event AutomationDisarmed(uint256 indexed tokenId);
+    event HookActionFailed(uint256 indexed tokenId, Mode mode, bool upper, int24 tick);
+
+    bytes32 private constant DISPATCH_STATUS_SLOT = keccak256("RevertHook.dispatchStatus");
+
+    function _setDispatchStatus(DispatchStatus value) internal {
+        bytes32 slot = DISPATCH_STATUS_SLOT;
+        assembly ("memory-safe") { tstore(slot, value) }
+    }
+
+    function _dispatchStatus() internal view returns (DispatchStatus value) {
+        bytes32 slot = DISPATCH_STATUS_SLOT;
+        assembly ("memory-safe") { value := tload(slot) }
+    }
+
+    function _reportFailure(uint256 id, Mode mode) internal {
+        _setDispatchStatus(DispatchStatus.CONSUMED);
+        emit HookActionFailed(id, mode);
+    }
+
     enum DispatchStatus { EXECUTED, CONSUMED, DEFERRED }
 
     enum Mode {

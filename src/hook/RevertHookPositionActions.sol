@@ -61,7 +61,7 @@ contract RevertHookPositionActions is RevertHookActionBase {
                 (, bool lendInPool) = _lendCurrency(poolKey, lendAsset);
                 if (!lendInPool) {
                     emit AutoExitIncompatibleVaultAsset(tokenId, owner, lendAsset);
-                    emit HookActionFailed(tokenId, Mode.AUTO_EXIT);
+                    _reportFailure(tokenId, Mode.AUTO_EXIT);
                     _removePositionTriggers(tokenId, poolKey);
                     _disablePosition(tokenId);
                     return;
@@ -73,7 +73,7 @@ contract RevertHookPositionActions is RevertHookActionBase {
         (Currency currency0, Currency currency1, uint256 amount0, uint256 amount1) =
             _decreaseLiquidity(poolKey, tokenId, false);
         if (amount0 == 0 && amount1 == 0) {
-            emit HookActionFailed(tokenId, Mode.AUTO_EXIT);
+            _reportFailure(tokenId, Mode.AUTO_EXIT);
             return;
         }
 
@@ -188,7 +188,7 @@ contract RevertHookPositionActions is RevertHookActionBase {
         (Currency currency0, Currency currency1, uint256 amount0, uint256 amount1) =
             _decreaseLiquidity(poolKey, tokenId, false);
         if (amount0 == 0 && amount1 == 0) {
-            emit HookActionFailed(tokenId, Mode.AUTO_RANGE);
+            _reportFailure(tokenId, Mode.AUTO_RANGE);
             return;
         }
 
@@ -230,7 +230,7 @@ contract RevertHookPositionActions is RevertHookActionBase {
             } else {
                 _disablePosition(tokenId);
             }
-            emit HookActionFailed(tokenId, Mode.AUTO_RANGE);
+            _reportFailure(tokenId, Mode.AUTO_RANGE);
             return;
         }
 

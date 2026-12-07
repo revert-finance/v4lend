@@ -3153,6 +3153,18 @@ contract RevertHookTest is BaseTest {
         _verifyNoLeftoverBalances("asymmetric auto-exit routing");
     }
 
+    function testV4LE3663_FinalFailedExitStopsFeeClock() public {
+        hook.setMaxTicksFromOracle(1000);
+        int24 lower = tickLower2 - poolKey.tickSpacing;
+        hook.setPositionConfig(token2Id, _buildNonVaultModeConfig(
+            PositionModeFlags.MODE_AUTO_EXIT, false, true, lower, type(int24).max
+        ));
+        _moveTickDownUntil(lower, 2e16, 160);
+        (,,uint32 activeSince,,,,,) = hook.positionStates(token2Id);
+        assertEq(activeSince, 0);
+        assertGt(positionManager.getPositionLiquidity(token2Id), 0);
+    }
+
     function testV4LE307_FailedExitPreservesOppositeNode() public {
         // Set up autoExit config for token2Id
         hook.setPositionConfig(
