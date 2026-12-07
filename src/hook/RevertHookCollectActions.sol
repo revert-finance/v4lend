@@ -76,6 +76,8 @@ contract RevertHookCollectActions is RevertHookActionBase {
 
         if (address(poolKey.hooks) != address(this)) return;
 
+        _validateSwapPoolPrice(poolKey);
+
         // Collect fees only (no liquidity removal)
         (,, uint256 fees0, uint256 fees1) = _decreaseLiquidity(poolKey, tokenId, true);
         if (fees0 == 0 && fees1 == 0) return;

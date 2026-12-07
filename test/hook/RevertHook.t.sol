@@ -1653,6 +1653,19 @@ contract RevertHookTest is BaseTest {
     /// @notice AUTO_COLLECT arms no trigger, so it never passes through the oracle-bounded traversal
     ///         in afterSwap; `autoCollect` is permissionless, so its swap is price-checked directly.
     ///         A pool pushed outside the window must make the action decline rather than swap there.
+    function testV4LE1376_HarvestRequiresFairPositionPrice() public {
+        _setupAutoCollectTest(RevertHookState.AutoCollectMode.HARVEST_TOKENS);
+        v4Oracle.setPoolKey(Currency.unwrap(currency0), Currency.unwrap(currency1), nonHookedPoolKey);
+        swapRouter.swapExactTokensForTokens(5e18, 0, true, poolKey, Constants.ZERO_BYTES, address(this), block.timestamp);
+        uint256 before0 = currency0.balanceOf(address(this));
+        uint256 before1 = currency1.balanceOf(address(this));
+        uint256[] memory ids = new uint256[](1);
+        ids[0] = token2Id;
+        hook.autoCollect(ids);
+        assertEq(currency0.balanceOf(address(this)), before0);
+        assertEq(currency1.balanceOf(address(this)), before1);
+    }
+
     function testAutoCollectRefusesSwapWhilePoolIsOffOracle() public {
         uint128 token2Liquidity = _setupAutoCollectTest(RevertHookState.AutoCollectMode.AUTO_COLLECT);
 
