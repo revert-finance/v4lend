@@ -304,21 +304,22 @@ contract AutoRange is Automator {
         _handleApproval(permit2, token0, amount0);
         _handleApproval(permit2, token1, amount1);
 
+        uint256 nativeValue = _getNativeAmount(token0, token1, amount0, amount1);
         (bytes memory actions, bytes[] memory paramsArray) =
-            _buildActionsForIncreasingLiquidity(uint8(Actions.MINT_POSITION), token0, token1);
+            _buildActionsForIncreasingLiquidity(uint8(Actions.MINT_POSITION), token0, token1, nativeValue);
         paramsArray[0] = abi.encode(
             poolKey, tickLower, tickUpper, liquidity, type(uint128).max, type(uint128).max, address(this), params.mintHookData
         );
 
-        positionManager.modifyLiquidities{value: _getNativeAmount(token0, token1, amount0, amount1)}(
+        positionManager.modifyLiquidities{value: nativeValue}(
             abi.encode(actions, paramsArray), params.deadline
         );
 
         newTokenId = positionManager.nextTokenId() - 1;
 
         // Check minimum amounts added
-        uint256 added0 = amount0 - _netBalanceAfterReserved(token0, protocolFee0);
-        uint256 added1 = amount1 - _netBalanceAfterReserved(token1, protocolFee1);
+        uint256 added0 = _amountSpent(amount0, _netBalanceAfterReserved(token0, protocolFee0));
+        uint256 added1 = _amountSpent(amount1, _netBalanceAfterReserved(token1, protocolFee1));
         if (added0 < params.amountAddMin0 || added1 < params.amountAddMin1) {
             revert InsufficientAmountAdded();
         }
