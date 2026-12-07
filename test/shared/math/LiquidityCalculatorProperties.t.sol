@@ -51,4 +51,15 @@ contract LiquidityCalculatorPropertiesTest is Test {
         assertGt(output, 0);
         assertLt(input, 1 ether);
     }
+
+    function testV4LE1424_SamePoolFeePlanBuysOutputNearRangeBoundary(uint32 offset) public {
+        uint160 price = Q96 + uint160(offset) + 1;
+        _pool(price, 1e34, 3000);
+        (uint256 input, uint256 output, bool down, uint160 end) =
+            calculator.calculateSamePool(pool, 0, 120, 1 ether, 0, 100);
+        assertTrue(down);
+        assertGt(input, 0);
+        assertGt(output, 0);
+        assertLe(end, price);
+    }
 }

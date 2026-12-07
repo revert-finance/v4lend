@@ -436,7 +436,7 @@ contract LiquidityCalculator is ILiquidityCalculator {
                 sqrtLower,
                 sqrtUpper
             );
-            if (stillExcess0 == zeroForOne) {
+            if (stillExcess0 == zeroForOne || (out == 0 && (zeroForOne ? amount1 : amount0) == 0)) {
                 low = mid;
                 lowBuysOutput = out != 0;
             } else {
@@ -552,7 +552,7 @@ contract LiquidityCalculator is ILiquidityCalculator {
                 sqrtLower,
                 sqrtUpper
             );
-            if (stillExcess0 == swapDir0to1) {
+            if (stillExcess0 == swapDir0to1 || (out == 0 && (swapDir0to1 ? amount1 : amount0) == 0)) {
                 lo = mid;
                 lowBuysOutput = out != 0;
             } else {
