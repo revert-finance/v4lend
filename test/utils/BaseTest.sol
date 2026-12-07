@@ -28,6 +28,11 @@ contract BaseTest is Test, Deployers {
         HookAuctionController auctionController;
         LiquidityCalculator liquidityCalculator;
         RevertHookAutoLendActions autoLendActions;
+        RevertHookSwapActions swapActions;
+        RevertHookPositionActions positionActions;
+        RevertHookAutoLeverageActions autoLeverageActions;
+        RevertHookMigrationActions migrationActions;
+        RevertHookDispatchActions dispatchActions;
     }
 
     function deployArtifactsAndLabel() internal {
@@ -73,31 +78,41 @@ contract BaseTest is Test, Deployers {
         stack.routeController = new HookRouteController(flags);
         stack.auctionController = HookAuctionController(auctionController);
 
-        RevertHookSwapActions swapActions = new RevertHookSwapActions(v4Oracle.poolManager(), stack.feeController, stack.auctionController);
-        RevertHookPositionActions positionActions = new RevertHookPositionActions(
-            permit2, v4Oracle, stack.liquidityCalculator, stack.routeController, swapActions
+        stack.swapActions = RevertHookSwapActions(deployCode(
+            "RevertHookSwapActions.sol:RevertHookSwapActions",
+            abi.encode(v4Oracle.poolManager(), stack.feeController, stack.auctionController)
+        ));
+        bytes memory actionArgs = abi.encode(
+            permit2, v4Oracle, stack.liquidityCalculator, stack.routeController, stack.swapActions
         );
-        RevertHookAutoLeverageActions autoLeverageActions = new RevertHookAutoLeverageActions(
-            permit2, v4Oracle, stack.liquidityCalculator, stack.routeController, swapActions
-        );
-        stack.autoLendActions = new RevertHookAutoLendActions(
-            permit2, v4Oracle, stack.liquidityCalculator, stack.feeController, stack.routeController, swapActions
-        );
-        RevertHookMigrationActions migrationActions = new RevertHookMigrationActions(
-            permit2, v4Oracle, stack.liquidityCalculator, stack.routeController, swapActions
-        );
-
-        RevertHookDispatchActions dispatchActions = new RevertHookDispatchActions(v4Oracle, positionActions, autoLeverageActions, stack.autoLendActions);
+        stack.positionActions = RevertHookPositionActions(deployCode(
+            "RevertHookPositionActions.sol:RevertHookPositionActions", actionArgs
+        ));
+        stack.autoLeverageActions = RevertHookAutoLeverageActions(deployCode(
+            "RevertHookAutoLeverageActions.sol:RevertHookAutoLeverageActions", actionArgs
+        ));
+        stack.autoLendActions = RevertHookAutoLendActions(deployCode(
+            "RevertHookAutoLendActions.sol:RevertHookAutoLendActions",
+            abi.encode(permit2, v4Oracle, stack.liquidityCalculator, stack.feeController,
+                stack.routeController, stack.swapActions)
+        ));
+        stack.migrationActions = RevertHookMigrationActions(deployCode(
+            "RevertHookMigrationActions.sol:RevertHookMigrationActions", actionArgs
+        ));
+        stack.dispatchActions = RevertHookDispatchActions(deployCode(
+            "RevertHookDispatchActions.sol:RevertHookDispatchActions",
+            abi.encode(v4Oracle, stack.positionActions, stack.autoLeverageActions, stack.autoLendActions)
+        ));
         bytes memory constructorArgs = abi.encode(
             address(this),
             v4Oracle,
             stack.feeController,
             auctionController,
-            positionActions,
-            autoLeverageActions,
+            stack.positionActions,
+            stack.autoLeverageActions,
             stack.autoLendActions,
-            migrationActions,
-            dispatchActions
+            stack.migrationActions,
+            stack.dispatchActions
         );
         deployCodeTo("RevertHook.sol:RevertHook", constructorArgs, flags);
         stack.hook = RevertHook(payable(flags));
