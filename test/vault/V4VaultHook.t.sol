@@ -2005,14 +2005,8 @@ contract V4VaultHookTest is V4ForkTestBase {
 
         uint256 leverageTokenId = _createPositionInHookedPool(hookedPoolKey);
         (uint256 leverageDebtBeforeConfig,) = _setupCollateralizedPositionForAutoLeverage(leverageTokenId);
-        _configurePositionForAutoLeverage(leverageTokenId, 1500);
-        (uint256 leverageDebtAfterConfig,,,,) = vault.loanInfo(leverageTokenId);
-        if (leverageDebtAfterConfig < leverageDebtBeforeConfig) {
-            vm.prank(WHALE_ACCOUNT);
-            vault.borrow(leverageTokenId, leverageDebtBeforeConfig - leverageDebtAfterConfig);
-        }
-
-        (,,,,,,, int24 leverageBaseTick) = revertHook.positionStates(leverageTokenId);
+        (, int24 liveTick,,) = StateLibrary.getSlot0(poolManager, PoolIdLibrary.toId(hookedPoolKey));
+        int24 leverageBaseTick = _getTickLower(liveTick, spacing);
         int24 sharedLowerTrigger = leverageBaseTick - int24(revertHook.LEVERAGE_TICK_OFFSET_MULTIPLIER()) * spacing;
 
         uint256 lowerExitTokenId1 = _createPositionInHookedPoolForAutoRange(hookedPoolKey);
@@ -2038,6 +2032,14 @@ contract V4VaultHookTest is V4ForkTestBase {
         revertHook.setPositionConfig(lowerExitTokenId1, sharedLowerExitConfig);
         revertHook.setPositionConfig(lowerExitTokenId2, sharedLowerExitConfig);
         vm.stopPrank();
+
+        // The reversing action must be armed last to execute first at this LIFO tick.
+        _configurePositionForAutoLeverage(leverageTokenId, 1500);
+        (uint256 leverageDebtAfterConfig,,,,) = vault.loanInfo(leverageTokenId);
+        if (leverageDebtAfterConfig < leverageDebtBeforeConfig) {
+            vm.prank(WHALE_ACCOUNT);
+            vault.borrow(leverageTokenId, leverageDebtBeforeConfig - leverageDebtAfterConfig);
+        }
 
         uint128 lowerExitLiquidity1Before = positionManager.getPositionLiquidity(lowerExitTokenId1);
         uint128 lowerExitLiquidity2Before = positionManager.getPositionLiquidity(lowerExitTokenId2);

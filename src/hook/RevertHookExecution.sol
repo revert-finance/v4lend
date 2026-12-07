@@ -290,12 +290,10 @@ abstract contract RevertHookExecution is RevertHookConfig {
         uint256[] memory tokenIds,
         uint256 startIndex
     ) internal {
-        uint256 length = tokenIds.length;
-        for (uint256 i = startIndex; i < length;) {
+        // Restore the unprocessed suffix in its original pop order.
+        for (uint256 i = tokenIds.length; i > startIndex;) {
+            unchecked { --i; }
             list.insert(tick, tokenIds[i]);
-            unchecked {
-                ++i;
-            }
         }
     }
 }

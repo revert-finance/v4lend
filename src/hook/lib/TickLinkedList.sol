@@ -13,7 +13,7 @@ library TickLinkedList {
         uint32 size; // number of initialized ticks
         int24 head; // First element in the list (n/a if size is 0)
         mapping(int24 => int24) next; // Next initialized tick in order
-        mapping(int24 => uint256) tokenIdStart; // First active token ID index for each tick
+        mapping(int24 => uint256) tokenIdStart; // Reserved former FIFO cursor (storage layout)
         mapping(int24 => uint256[]) tokenIds; // Token IDs for each tick
         mapping(int24 => int24) prev;
         mapping(int24 => mapping(uint256 => uint256)) slotOf; // Array index plus one, zero when absent
@@ -102,7 +102,7 @@ library TickLinkedList {
         if (self.slotOf[_tick][_tokenId] != 0) return false;
         self.tokenIds[_tick].push(_tokenId);
         self.slotOf[_tick][_tokenId] = self.tokenIds[_tick].length;
-        if (self.tokenIds[_tick].length - self.tokenIdStart[_tick] > 1) return true;
+        if (self.tokenIds[_tick].length > 1) return true;
 
         int24 current = self.head;
         int24 previous;
@@ -146,9 +146,7 @@ library TickLinkedList {
         self.slotOf[_tick][moved] = slot;
         ids.pop();
         delete self.slotOf[_tick][_tokenId];
-        if (ids.length == self.tokenIdStart[_tick]) {
-            delete self.tokenIds[_tick];
-            delete self.tokenIdStart[_tick];
+        if (ids.length == 0) {
             return _unlinkTick(self, _tick);
         }
 
@@ -166,21 +164,16 @@ library TickLinkedList {
             return false;
         }
 
-        for (uint256 i = self.tokenIdStart[_tick]; i < self.tokenIds[_tick].length; ++i) {
+        for (uint256 i; i < self.tokenIds[_tick].length; ++i) {
             delete self.slotOf[_tick][self.tokenIds[_tick][i]];
         }
         delete self.tokenIds[_tick];
-        delete self.tokenIdStart[_tick];
         return _unlinkTick(self, _tick);
     }
 
     /**
      * @dev Pops up to maxCount tokenIds from a tick without copying the full tick array.
-     * Popped entries are not cleared - tokenIdStart just advances past them. Because add()
-     * only dedups against the active region [tokenIdStart, length), a popped tokenId that is
-     * re-inserted at the same tick (e.g. requeued after a partial pop) is appended again,
-     * temporarily duplicating it in the array. This is accepted: duplicates are bounded by
-     * the per-swap execution cap and the whole array is deleted once the tick fully drains.
+     * Entries are consumed from the end and their membership slots are cleared immediately.
      * @param self Stored linked list from contract.
      * @param _tick The tick value.
      * @param maxCount Maximum number of tokenIds to pop.
@@ -191,33 +184,18 @@ library TickLinkedList {
         internal
         returns (uint256[] memory tokenIds, bool tickDrained)
     {
-        uint256 startIndex = self.tokenIdStart[_tick];
-        uint256 length = self.tokenIds[_tick].length;
-        uint256 activeLength = length > startIndex ? length - startIndex : 0;
-        if (activeLength == 0 || maxCount == 0) {
-            tickDrained = activeLength == 0;
-            return (new uint256[](0), tickDrained);
-        }
-
-        uint256 count = activeLength < maxCount ? activeLength : maxCount;
+        uint256[] storage ids = self.tokenIds[_tick];
+        uint256 length = ids.length;
+        uint256 count = length < maxCount ? length : maxCount;
         tokenIds = new uint256[](count);
-        for (uint256 i; i < count;) {
-            tokenIds[i] = self.tokenIds[_tick][startIndex + i];
-            delete self.slotOf[_tick][tokenIds[i]];
-            unchecked {
-                ++i;
-            }
+        for (uint256 i; i < count; ++i) {
+            uint256 id = ids[ids.length - 1];
+            tokenIds[i] = id;
+            ids.pop();
+            delete self.slotOf[_tick][id];
         }
-
-        startIndex += count;
-        tickDrained = startIndex == length;
-        if (tickDrained) {
-            delete self.tokenIds[_tick];
-            delete self.tokenIdStart[_tick];
-            _unlinkTick(self, _tick);
-        } else {
-            self.tokenIdStart[_tick] = startIndex;
-        }
+        tickDrained = count == length;
+        if (tickDrained && length != 0) _unlinkTick(self, _tick);
     }
 
     /// @notice Removes a tick node from the linked list
