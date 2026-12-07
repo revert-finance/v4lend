@@ -118,6 +118,7 @@ contract HookLeaseController is HookExecutorRegistry, IHookAuctionController, IU
         // Entry-price minimum rent still owed. Time-accrued rent pays it down; termination
         // charges any remainder before refunding rentBalance. Always <= rentBalance.
         uint128 minimumRentRemaining;
+        uint256 throttledRent; // net rent due to LPs at the next unthrottled touch
     }
 
     // ==================== State ====================
@@ -564,7 +565,7 @@ contract HookLeaseController is HookExecutorRegistry, IHookAuctionController, IU
         }
 
         PoolLeaseState storage state = _poolStates[poolId];
-        if (state.lessee != address(0) || state.pendingDonation != 0) {
+        if (state.lessee != address(0) || state.pendingDonation != 0 || state.throttledRent != 0) {
             revert PoolStateNotClean();
         }
         delete _poolStates[poolId];
@@ -708,7 +709,8 @@ contract HookLeaseController is HookExecutorRegistry, IHookAuctionController, IU
             revert LeaseAlreadyActive();
         }
 
-        amount = state.pendingDonation;
+        amount = state.pendingDonation + state.throttledRent;
+        delete state.throttledRent;
         if (amount == 0) {
             revert NothingToClaim();
         }
@@ -729,6 +731,10 @@ contract HookLeaseController is HookExecutorRegistry, IHookAuctionController, IU
     ///         unaccrued elapsed rent is applied. Price changes cannot reduce this commitment.
     function minimumRentRemaining(PoolId poolId) external view returns (uint256) {
         return _poolStates[poolId].minimumRentRemaining;
+    }
+
+    function throttledRent(PoolId poolId) external view returns (uint256) {
+        return _poolStates[poolId].throttledRent;
     }
 
     function getPoolLeaseState(PoolId poolId)
@@ -988,9 +994,10 @@ contract HookLeaseController is HookExecutorRegistry, IHookAuctionController, IU
     ///      minimum payment to liquidity inserted in the same transaction as the exit.
     function _settleMinimumRent(PoolId poolId, PoolLeaseConfig storage config, PoolLeaseState storage state) internal {
         uint256 remaining = state.minimumRentRemaining;
-        if (remaining != 0) {
-            _addPending(config, state, _chargeRent(poolId, config, state, remaining));
-        }
+        uint256 pending = state.throttledRent;
+        delete state.throttledRent;
+        if (remaining != 0) pending += _chargeRent(poolId, config, state, remaining);
+        _addPending(config, state, pending);
     }
 
     /// @dev Lease actions (buyout, fundRent, setPrice, exitLease, evictLease) accrue outside the hook
@@ -1001,7 +1008,7 @@ contract HookLeaseController is HookExecutorRegistry, IHookAuctionController, IU
     ///      allows. Parking it instead would let a lessee front-run an LP's removal with a 1-wei
     ///      fundRent: the parked bucket re-inits the drip clock, the removal's touch is throttled,
     ///      and the departing LP loses the rent of its whole tenure. Inside a throttle window the
-    ///      slice (at most minDripSeconds of rent) is parked, the granularity accepted everywhere.
+    ///      net rent remains due in the direct stream until the next unthrottled touch.
     function _settleAccrualForLeaseAction(
         PoolKey calldata key,
         PoolId poolId,
@@ -1015,7 +1022,7 @@ contract HookLeaseController is HookExecutorRegistry, IHookAuctionController, IU
             poolManager.unlock(abi.encode(key));
             return;
         }
-        _addPending(config, state, _accrue(poolId, config, state));
+        state.throttledRent += _accrue(poolId, config, state);
     }
 
     /// @dev Adds to the pending bucket, maintaining the hasPending slot-0 mirror and
@@ -1077,9 +1084,10 @@ contract HookLeaseController is HookExecutorRegistry, IHookAuctionController, IU
             return 0;
         }
 
-        uint256 fresh;
+        uint256 fresh = state.throttledRent;
+        if (fresh != 0) delete state.throttledRent;
         if (state.executor != address(0)) {
-            fresh = _accrue(poolId, config, state);
+            fresh += _accrue(poolId, config, state);
         }
 
         bool zeroLiquidity = StateLibrary.getLiquidity(poolManager, poolId) == 0;
@@ -1128,7 +1136,7 @@ contract HookLeaseController is HookExecutorRegistry, IHookAuctionController, IU
         if (fresh != 0) {
             uint256 freshDonated;
             if (!zeroLiquidity) {
-                freshDonated = _donate(key, poolId, config, fresh);
+                freshDonated = _donate(key, poolId, config, fresh > MAX_ESCROW_AMOUNT ? MAX_ESCROW_AMOUNT : fresh);
                 if (freshDonated != 0) {
                     amountToDonate += freshDonated;
                     emit RentDripped(poolId, freshDonated);
