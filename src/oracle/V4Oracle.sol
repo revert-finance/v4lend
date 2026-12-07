@@ -359,8 +359,8 @@ contract V4Oracle is IV4Oracle, Ownable2Step, Constants {
         }
         _requireSequencerUp();
 
-        (uint256 sqrtPrice0X96, uint256 chainlinkReferencePriceX96) = _getReferenceTokenSqrtPriceX96(token0, 0);
-        (uint256 sqrtPrice1X96,) = _getReferenceTokenSqrtPriceX96(token1, chainlinkReferencePriceX96);
+        (uint256 sqrtPrice0X96, uint256 referenceAnswer) = _getReferenceTokenSqrtPriceX96(token0, 0);
+        (uint256 sqrtPrice1X96,) = _getReferenceTokenSqrtPriceX96(token1, referenceAnswer);
         uint256 sqrtPriceX96 = FullMath.mulDiv(sqrtPrice0X96, Q96, sqrtPrice1X96);
         // Callers use this value numerically (swap floors, oracle ticks), so a ratio outside the
         // sqrt-price domain is reported as such instead of surfacing as a SafeCast revert (above)
@@ -401,7 +401,7 @@ contract V4Oracle is IV4Oracle, Ownable2Step, Constants {
     function _quoteTokenPrice(PositionState memory state, address token) internal view returns (uint256 price) {
         if (state.currency0 == Currency.wrap(token)) return state.sqrtPrice0X96;
         if (state.currency1 == Currency.wrap(token)) return state.sqrtPrice1X96;
-        (price,) = _getReferenceTokenSqrtPriceX96(token, state.cachedChainlinkReferencePriceX96);
+        (price,) = _getReferenceTokenSqrtPriceX96(token, state.cachedReferenceAnswer);
     }
 
     /// @notice Gets liquidity and uncollected fees for a V4 position by tokenId
@@ -578,16 +578,16 @@ contract V4Oracle is IV4Oracle, Ownable2Step, Constants {
     /// @notice Gets configured price for a token in reference token terms with caching support
     /// @dev Internal function that calculates relative price between a token and the reference token
     /// @param token Token address to get price for (use address(0) for native ETH)
-    /// @param cachedChainlinkReferencePriceX96 Cached price of reference token to avoid redundant Chainlink calls
+    /// @param cachedReferenceAnswer Cached price of reference token to avoid redundant Chainlink calls
     /// @return priceX96 Price of token relative to reference token in Q96 format
-    /// @return chainlinkReferencePriceX96 Chainlink price of reference token used for calculation
-    function _getReferenceTokenSqrtPriceX96(address token, uint256 cachedChainlinkReferencePriceX96)
+    /// @return referenceAnswer Chainlink price of reference token used for calculation
+    function _getReferenceTokenSqrtPriceX96(address token, uint256 cachedReferenceAnswer)
         internal
         view
-        returns (uint256 priceX96, uint256 chainlinkReferencePriceX96)
+        returns (uint256 priceX96, uint256 referenceAnswer)
     {
         if (token == referenceToken) {
-            return (Q96, cachedChainlinkReferencePriceX96);
+            return (Q96, cachedReferenceAnswer);
         }
 
         TokenConfig memory feedConfig = feedConfigs[token];
@@ -604,11 +604,11 @@ contract V4Oracle is IV4Oracle, Ownable2Step, Constants {
         // (a 10^k mis-scaling always exceeds any representable maxDifference) and pays nothing.
         bool unverified = !_isTwoSourceMode(mode) || feedConfig.maxDifference == type(uint16).max;
         if (_usesChainlink(mode)) {
-            uint256 chainlinkPriceX96 = _getChainlinkPriceX96(token, unverified);
-            if (cachedChainlinkReferencePriceX96 == 0) {
-                chainlinkReferencePriceX96 = _getChainlinkPriceX96(referenceToken, unverified);
+            uint256 tokenAnswer = _getChainlinkAnswer(token, unverified);
+            if (cachedReferenceAnswer == 0) {
+                referenceAnswer = _getChainlinkAnswer(referenceToken, unverified);
             } else {
-                chainlinkReferencePriceX96 = cachedChainlinkReferencePriceX96;
+                referenceAnswer = cachedReferenceAnswer;
                 // The cached denominator comes from the other leg's read. When that was a verified
                 // two-source read it checked only the ratio of its two feeds, not the reference feed's own
                 // scale (a coordinated precision migration of both feeds passes it), so an unverified read
@@ -622,7 +622,7 @@ contract V4Oracle is IV4Oracle, Ownable2Step, Constants {
                 _requireTokenDecimals(token, feedConfig.tokenDecimals);
             }
             uint256 referencePriceX96 =
-                _sqrtPriceFromRatio(_normalizeChainlinkPrice(feedConfig, chainlinkPriceX96, chainlinkReferencePriceX96), Q96);
+                _chainlinkSqrtPrice(token, feedConfig, tokenAnswer, referenceAnswer);
 
             if (mode == Mode.TWAP_CHAINLINK_VERIFY) {
                 verifyPriceX96 = referencePriceX96;
@@ -701,9 +701,9 @@ contract V4Oracle is IV4Oracle, Ownable2Step, Constants {
     /// @param checkDecimals Re-read the feed's `decimals()` and reject a value that differs from the one
     ///        cached at configuration (an upgraded feed proxy would otherwise be scaled with the old exponent)
     /// @return uint256 Chainlink price normalized to Q96 format (decimal adjustment included)
-    function _getChainlinkPriceX96(address token, bool checkDecimals) internal view returns (uint256) {
+    function _getChainlinkAnswer(address token, bool checkDecimals) internal view returns (uint256) {
         if (token == chainlinkReferenceToken) {
-            return Q96;
+            return 1;
         }
 
         TokenConfig memory feedConfig = feedConfigs[token];
@@ -729,10 +729,10 @@ contract V4Oracle is IV4Oracle, Ownable2Step, Constants {
             revert ChainlinkPriceError();
         }
 
-        return FullMath.mulDiv(SafeCast.toUint256(answer), Q96, 10 ** feedConfig.feedDecimals);
+        return SafeCast.toUint256(answer);
     }
 
-    /// @dev Reference-feed counterpart of the `checkDecimals` re-read in `_getChainlinkPriceX96`, for a read
+    /// @dev Reference-feed counterpart of the `checkDecimals` re-read in `_getChainlinkAnswer`, for a read
     ///      that reuses a cached reference price instead of reading the feed.
     function _requireReferenceFeedDecimals() internal view {
         if (referenceToken == chainlinkReferenceToken) {
@@ -754,27 +754,27 @@ contract V4Oracle is IV4Oracle, Ownable2Step, Constants {
         }
     }
 
-    function _normalizeChainlinkPrice(
-        TokenConfig memory feedConfig,
-        uint256 chainlinkPriceX96,
-        uint256 chainlinkReferencePriceX96
-    ) internal view returns (uint256 priceX96) {
-        if (referenceTokenDecimals > feedConfig.tokenDecimals) {
-            priceX96 = FullMath.mulDiv(
-                (10 ** (referenceTokenDecimals - feedConfig.tokenDecimals)) * chainlinkPriceX96,
-                Q96,
-                chainlinkReferencePriceX96
-            );
-        } else if (referenceTokenDecimals < feedConfig.tokenDecimals) {
-            // 512-bit product: a valid in-domain ratio (a 6-decimal reference against an 18-decimal token
-            // at a raw price of 2^64 has a feed price of ~2^200 in Q96) overflowed the checked
-            // `chainlinkPriceX96 * Q96` although the quotient fits (V4LE-135). Dividing by the reference
-            // price first and by the decimal scale second yields the same floor as one division.
-            priceX96 = FullMath.mulDiv(chainlinkPriceX96, Q96, chainlinkReferencePriceX96)
-                / (10 ** (feedConfig.tokenDecimals - referenceTokenDecimals));
+    /// @dev Raw reference units / raw token units. Cancel decimal exponents before
+    /// scaling either answer. Combined gaps up to 36 fit for every uint128 answer.
+    /// Wider answers are supported whenever the actual scaled operand fits uint256.
+    function _chainlinkSqrtPrice(address token, TokenConfig memory config, uint256 num, uint256 den)
+        internal view returns (uint256 sqrtPrice)
+    {
+        uint256 refScale = uint256(referenceTokenDecimals)
+            + (referenceToken == chainlinkReferenceToken ? 0 : feedConfigs[referenceToken].feedDecimals);
+        uint256 tokenScale = uint256(config.tokenDecimals) + (token == chainlinkReferenceToken ? 0 : config.feedDecimals);
+        uint256 gap = refScale > tokenScale ? refScale - tokenScale : tokenScale - refScale;
+        if (gap > 36) revert InvalidConfig();
+        uint256 scale = 10 ** gap;
+        if (refScale > tokenScale) {
+            if (num > type(uint256).max / scale) revert SqrtPriceOutOfRange();
+            num *= scale;
         } else {
-            priceX96 = FullMath.mulDiv(chainlinkPriceX96, Q96, chainlinkReferencePriceX96);
+            if (den > type(uint256).max / scale) revert SqrtPriceOutOfRange();
+            den *= scale;
         }
+        sqrtPrice = _sqrtPriceFromRatio(num, den);
+        if (sqrtPrice == 0) revert SqrtPriceOutOfRange();
     }
 
     function _getTWAPPriceX96(TokenConfig memory feedConfig) internal view returns (uint256 poolTWAPPriceX96) {
@@ -889,7 +889,7 @@ contract V4Oracle is IV4Oracle, Ownable2Step, Constants {
         uint256 sqrtPrice0X96;
         uint256 sqrtPrice1X96;
         uint160 derivedSqrtPriceX96;
-        uint256 cachedChainlinkReferencePriceX96;
+        uint256 cachedReferenceAnswer;
     }
 
     /// @notice Loads complete position state and price data from V4 position manager using tokenId
@@ -919,10 +919,10 @@ contract V4Oracle is IV4Oracle, Ownable2Step, Constants {
         (state.sqrtPriceX96, state.tick,,) = StateLibrary.getSlot0(poolManager, state.poolId);
 
         // Get price data from chainlink feeds
-        (state.sqrtPrice0X96, state.cachedChainlinkReferencePriceX96) =
-            _getReferenceTokenSqrtPriceX96(Currency.unwrap(state.currency0), state.cachedChainlinkReferencePriceX96);
+        (state.sqrtPrice0X96, state.cachedReferenceAnswer) =
+            _getReferenceTokenSqrtPriceX96(Currency.unwrap(state.currency0), state.cachedReferenceAnswer);
         (state.sqrtPrice1X96,) =
-            _getReferenceTokenSqrtPriceX96(Currency.unwrap(state.currency1), state.cachedChainlinkReferencePriceX96);
+            _getReferenceTokenSqrtPriceX96(Currency.unwrap(state.currency1), state.cachedReferenceAnswer);
 
         // Check derived pool price for manipulation attacks
         uint256 derivedSqrtPriceX96 = FullMath.mulDiv(state.sqrtPrice0X96, Q96, state.sqrtPrice1X96);

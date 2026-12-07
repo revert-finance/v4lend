@@ -53,15 +53,15 @@ contract V4OracleTwapAliasTest is BaseTest {
 
     /// @dev Price a Chainlink-sourced read reports: 2500 reference per token in raw units.
     function _expectedFeedSqrtPriceX96() internal pure returns (uint160) {
-        uint256 priceX96 = Math.mulDiv(2500 * 10 ** 6, Q96, 10 ** 18);
-        return uint160(Math.sqrt(priceX96) * (2 ** 48));
+        uint256 priceX96 = Math.mulDiv(2500 * 10 ** 6, Q96 * Q96, 10 ** 18);
+        return uint160(Math.sqrt(priceX96));
     }
 
     /// @dev Price a TWAP-sourced read reports: the alias pool's tick price (alias is token0 there).
     function _expectedTwapSqrtPriceX96() internal pure returns (uint160) {
         uint160 tickSqrtPriceX96 = TickMath.getSqrtPriceAtTick(TWAP_TICK);
         uint256 priceX96 = FullMath.mulDiv(tickSqrtPriceX96, tickSqrtPriceX96, Q96);
-        return uint160(Math.sqrt(priceX96) * (2 ** 48));
+        return uint160(Math.sqrt(priceX96));
     }
 
     function testHonestAliasPrices() public view {

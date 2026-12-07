@@ -7,6 +7,8 @@ import {V4OracleChainlinkNormalizationTest} from "./V4OracleChainlinkNormalizati
 
 import {SqrtPriceQuote} from "src/oracle/interfaces/IV4Oracle.sol";
 
+import {MutableChainlinkFeed} from "test/oracle/support/OracleMocks.sol";
+
 contract OraclePrecisionHarness is V4Oracle {
     constructor(IPositionManager manager, address reference_) V4Oracle(manager, reference_, address(0xdead)) {}
     function sqrtRatio(uint256 num, uint256 den) external pure returns (uint256) {
@@ -15,6 +17,12 @@ contract OraclePrecisionHarness is V4Oracle {
 }
 
 contract V4OraclePricePrecisionTest is V4OracleChainlinkNormalizationTest {
+    function testV4LE511_SubQ96RawFeedPriceRetainsPrecision() public {
+        // Raw price 10^-30 after normalizing the 12-decimal token unit gap.
+        _configure(address(token), new MutableChainlinkFeed(1, 18));
+        assertEq(oracle.getPoolSqrtPriceX96(address(token), address(referenceToken)), Q96 / 1e15);
+    }
+
     function testV4LE509_FuzzValuesAtFinalQuotePrecision(uint64 amount, uint64 numerator, uint64 denominator) public pure {
         if (denominator == 0) return;
         uint256 n = uint256(amount) * numerator * numerator;

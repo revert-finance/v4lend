@@ -57,8 +57,8 @@ contract V4OracleDecimalsConsistencyTest is BaseTest {
 
     /// @dev 2500 reference per token in raw units: 2500 * 10^6 / 10^18, as a Q96 sqrt price.
     function _expectedSqrtPriceX96(uint8 tokenDecimals) internal view returns (uint160) {
-        uint256 priceX96 = Math.mulDiv(2500 * 10 ** referenceToken.decimals(), Q96, 10 ** tokenDecimals);
-        return uint160(Math.sqrt(priceX96) * (2 ** 48));
+        uint256 priceX96 = Math.mulDiv(2500 * 10 ** referenceToken.decimals(), Q96 * Q96, 10 ** tokenDecimals);
+        return uint160(Math.sqrt(priceX96));
     }
 
     function testHonestConfigurationPrices() public view {
