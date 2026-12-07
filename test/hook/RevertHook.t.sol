@@ -1818,6 +1818,14 @@ contract RevertHookTest is BaseTest {
         assertEq(positionManager.getPositionLiquidity(newTokenId), 0, "carried auto-exit should have fired");
     }
 
+    function testV4LE45_TaggedConfigMovesOnlyOnce() public {
+        hook.setPositionConfig(token2Id, _relativeExitConfig());
+        hook.setSwapProtectionConfig(token2Id, 300, 400);
+        _drainAndRemint(_migrationHookData(token2Id), address(this));
+        vm.expectRevert(_afterAddLiquidityRevert(abi.encodeWithSignature("InvalidConfig()")));
+        _mintRaw(tickLower2, tickUpper2, 1e12, address(this), _migrationHookData(token2Id));
+    }
+
     function testManualRemintWithoutHookDataLeavesAutomationBehind() public {
         hook.setPositionConfig(token2Id, _relativeExitConfig());
 

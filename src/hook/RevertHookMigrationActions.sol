@@ -245,6 +245,11 @@ contract RevertHookMigrationActions is RevertHookActionBase {
         ) {
             revert InvalidConfig();
         }
+        SwapProtectionConfig storage source = _swapProtectionConfigs[oldTokenId];
+        PendingProtocolFee storage pending = _pendingProtocolFees[oldTokenId];
+        if (PositionModeFlags.isNone(_positionConfigs[oldTokenId].modeFlags)
+            && source.sqrtPriceMultiplier0 == 0 && source.sqrtPriceMultiplier1 == 0
+            && pending.amount0 == 0 && pending.amount1 == 0) revert InvalidConfig();
         _migratePositionState(oldTokenId, newTokenId, true);
     }
 
@@ -298,6 +303,7 @@ contract RevertHookMigrationActions is RevertHookActionBase {
         // behind it remains owed there and is taken on that position's next removal.
         _swapProtectionConfigs[newTokenId] = _swapProtectionConfigs[oldTokenId];
         if (oldDrained) {
+            delete _swapProtectionConfigs[oldTokenId];
             _migratePendingProtocolFee(newPoolKey, oldTokenId, newTokenId);
         }
 
