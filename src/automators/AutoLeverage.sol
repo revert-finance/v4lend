@@ -299,15 +299,17 @@ contract AutoLeverage is Automator {
         uint128 liquidityToRemove;
         uint256 netFeeLendValue;
         {
-            uint256 repayAmount = AutoLeverageLib.repayAmountToTarget(
-                ctx.currentDebt, ctx.fullValue, ctx.collateralValue, config.targetLeverageBps
-            );
-
-            // Net fees that can be conservatively converted into the lend token reduce how much liquidity must be removed.
+            // Once collected, these fees can repay debt without removing any further LP collateral.
             netFeeLendValue =
                 _quoteConservativeLendValue(ctx.token0, ctx.lendToken, state.netFee0, config.maxSwapSlippageBps)
                 + _quoteConservativeLendValue(ctx.token1, ctx.lendToken, state.netFee1, config.maxSwapSlippageBps);
-            repayAmount = repayAmount > netFeeLendValue ? repayAmount - netFeeLendValue : 0;
+            (, uint256 fullValue, uint256 collateralValue,,) = vault.loanInfo(params.tokenId);
+            uint256 remainingDebt = ctx.currentDebt > netFeeLendValue ? ctx.currentDebt - netFeeLendValue : 0;
+            // With oracle slippage disabled, budget 3% for execution costs.
+            uint256 costBps = config.maxSwapSlippageBps == 10000 ? 300 : config.maxSwapSlippageBps;
+            uint256 repayAmount = AutoLeverageLib.removalToTarget(
+                remainingDebt, fullValue, collateralValue, config.targetLeverageBps, costBps
+            );
 
             if (repayAmount > 0) {
                 uint128 currentLiquidity = positionManager.getPositionLiquidity(params.tokenId);

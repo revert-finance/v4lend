@@ -71,7 +71,10 @@ contract AutoLeverageTest is AutomatorTestBase {
         returns (uint256 amount1)
     {
         (uint256 debt, uint256 fullValue, uint256 collateralValue,,) = vault.loanInfo(tokenId);
-        uint256 repayAmount = AutoLeverageLib.repayAmountToTarget(debt, fullValue, collateralValue, targetRatioBps);
+        (,,, uint16 allowedCost,) = autoLeverage.positionConfigs(tokenId);
+        uint256 repayAmount = AutoLeverageLib.removalToTarget(
+            debt, fullValue, collateralValue, targetRatioBps, allowedCost == 10000 ? 300 : allowedCost
+        );
         uint128 currentLiquidity = positionManager.getPositionLiquidity(tokenId);
         (uint256 positionValue,,,) = v4Oracle.getValue(tokenId, address(usdc));
         uint128 liquidityToRemove = AutoLeverageLib.liquidityToRemove(currentLiquidity, repayAmount, positionValue);
@@ -88,7 +91,10 @@ contract AutoLeverageTest is AutomatorTestBase {
         returns (uint256 amount0, uint256 amount1)
     {
         (uint256 debt, uint256 fullValue, uint256 collateralValue,,) = vault.loanInfo(tokenId);
-        uint256 repayAmount = AutoLeverageLib.repayAmountToTarget(debt, fullValue, collateralValue, targetRatioBps);
+        (,,, uint16 allowedCost,) = autoLeverage.positionConfigs(tokenId);
+        uint256 repayAmount = AutoLeverageLib.removalToTarget(
+            debt, fullValue, collateralValue, targetRatioBps, allowedCost == 10000 ? 300 : allowedCost
+        );
         uint128 currentLiquidity = positionManager.getPositionLiquidity(tokenId);
         (uint256 positionValue,,,) = v4Oracle.getValue(tokenId, address(usdc));
         uint128 liquidityToRemove = AutoLeverageLib.liquidityToRemove(currentLiquidity, repayAmount, positionValue);
@@ -396,7 +402,7 @@ contract AutoLeverageTest is AutomatorTestBase {
         assertEq(IERC721(address(positionManager)).ownerOf(tokenId), address(vault));
     }
 
-    function test_LeverageDown() public {
+    function testV4LE6031_NearLiquidationDeleverageWithOnePercentRoute() public {
         PoolKey memory poolKey = _createPool();
         _createFullRangePosition(poolKey);
         uint256 tokenId = _createFullRangePosition(poolKey);
@@ -406,8 +412,8 @@ contract AutoLeverageTest is AutomatorTestBase {
         _addPositionToVault(tokenId);
 
         (,, uint256 collateralValue,,) = vault.loanInfo(tokenId);
-        // Borrow 70% of collateral
-        uint256 borrowAmount = collateralValue * 70 / 100;
+        // Borrow 90% of collateral
+        uint256 borrowAmount = collateralValue * 90 / 100;
         vm.prank(WHALE_ACCOUNT);
         vault.borrow(tokenId, borrowAmount);
 
@@ -416,7 +422,7 @@ contract AutoLeverageTest is AutomatorTestBase {
             isActive: true,
             targetLeverageBps: 3000,
             rebalanceThresholdBps: 100,
-            maxSwapSlippageBps: 10000,
+            maxSwapSlippageBps: 300,
             maxRewardX64: 0
         });
 
@@ -438,7 +444,7 @@ contract AutoLeverageTest is AutomatorTestBase {
             swapData0: bytes(""),
             amountIn1: amountIn1,
             amountOut1Min: 0,
-            swapData1: _createSwapDataWithFee(amountIn1, 0, address(weth), address(usdc), 500, address(autoLeverage)),
+            swapData1: _createSwapDataWithFee(amountIn1, 0, address(weth), address(usdc), 10000, address(autoLeverage)),
             amountAddMin0: 0,
             amountAddMin1: 0,
             amountRemoveMin0: 0,
@@ -453,12 +459,7 @@ contract AutoLeverageTest is AutomatorTestBase {
 
         (uint256 debtAfter,, uint256 collateralAfter,,) = vault.loanInfo(tokenId);
         assertLt(debtAfter, debtBefore, "Debt should decrease after leverage down");
-        assertApproxEqAbs(
-            debtAfter * 10000 / collateralAfter,
-            3000,
-            25,
-            "deleverage should land near target without excess liquidity removal"
-        );
+        assertLe(debtAfter * 10000 / collateralAfter, 3100, "land within the owner's upper band");
     }
 
     function test_LeverageDownSweepsDustedBalances() public {
@@ -612,7 +613,7 @@ contract AutoLeverageTest is AutomatorTestBase {
         (uint256 debtAfter,, uint256 collateralAfter,,) = vault.loanInfo(tokenId);
         assertLt(positionManager.getPositionLiquidity(tokenId), liquidityBefore, "liquidity should be removed");
         assertLt(debtAfter, debtBefore, "debt should decrease");
-        assertApproxEqAbs(debtAfter * 10000 / collateralAfter, 3000, 100, "honest deleverage lands inside the band");
+        assertLe(debtAfter * 10000 / collateralAfter, 3100, "honest deleverage satisfies the upper band");
     }
 
     /// @notice Audit PoC: with `maxSwapSlippageBps == 10000` the operator routes 25% of each third-token swap

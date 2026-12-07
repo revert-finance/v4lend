@@ -160,12 +160,13 @@ contract RevertHookAutoLeverageActions is RevertHookActionBase {
         uint256 collateralValue,
         uint16 targetRatioBps
     ) internal returns (bool) {
-        uint256 repayAmount = AutoLeverageLib.repayAmountToTarget(
-            currentDebt, fullValue, collateralValue, targetRatioBps
-        );
-
         address lendAsset = vault.asset();
         (Currency lendToken,) = _lendCurrency(poolKey, lendAsset);
+        bool zeroForOne = lendToken == poolKey.currency1;
+        (PoolKey memory route,) = _resolveSwapPool(poolKey, zeroForOne);
+        uint256 repayAmount = AutoLeverageLib.removalToTarget(
+            currentDebt, fullValue, collateralValue, targetRatioBps, swapActions.swapCostBps(route, zeroForOne, Mode.AUTO_LEVERAGE)
+        );
         uint128 currentLiquidity = positionManager.getPositionLiquidity(tokenId);
         (uint256 positionValue,,,) = v4Oracle.getValue(tokenId, lendAsset);
         (, PositionInfo positionInfo) = positionManager.getPoolAndPositionInfo(tokenId);
