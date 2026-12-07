@@ -19,17 +19,29 @@ abstract contract RevertHookExecution is RevertHookConfig {
     using TickLinkedList for TickLinkedList.List;
 
     function autoExit(PoolKey calldata poolKey, uint256 tokenId, bool isUpper) external payable {
-        _delegatecallPositionActionsPassthrough(abi.encodeCall(positionActions.autoExit, (poolKey, tokenId, isUpper)));
+        _runVaultAction(address(positionActions), tokenId, abi.encodeCall(positionActions.autoExit, (poolKey, tokenId, isUpper)));
     }
 
     function autoRange(PoolKey calldata poolKey, uint256 tokenId) external payable {
-        _delegatecallPositionActionsPassthrough(abi.encodeCall(positionActions.autoRange, (poolKey, tokenId)));
+        _runVaultAction(address(positionActions), tokenId, abi.encodeCall(positionActions.autoRange, (poolKey, tokenId)));
     }
 
     function autoLeverage(PoolKey calldata poolKey, uint256 tokenId, bool isUpperTrigger) external payable {
-        _delegatecallAutoLeverageActionsPassthrough(
+        _runVaultAction(address(autoLeverageActions), tokenId,
             abi.encodeCall(autoLeverageActions.autoLeverage, (poolKey, tokenId, isUpperTrigger))
         );
+    }
+
+    /// @dev V4Vault wraps transformer reverts. Catch an environmental failure after the EVM
+    /// has rolled back every action-side state change at the delegatecall boundary.
+    function _runVaultAction(address target, uint256 id, bytes memory data) private {
+        (bool success, bytes memory reason) = target.delegatecall(data);
+        if (success) return;
+        if (_hookTransformToken() == id && _vaults[msg.sender] && _isEnvironmental(bytes4(reason))) {
+            _setDispatchStatus(DispatchStatus.DEFERRED);
+            return;
+        }
+        assembly ("memory-safe") { revert(add(reason, 32), mload(reason)) }
     }
 
     function autoLendForceExit(uint256 tokenId) external payable {

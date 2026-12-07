@@ -97,17 +97,19 @@ contract RevertHookDispatchActions is RevertHookLookupBase {
         }
 
         bool success;
+        bytes memory reason;
         if (_vaults[owner]) {
             if (IVault(owner).transformedTokenId() != 0) return DispatchStatus.DEFERRED;
             _setHookTransformToken(id);
             try IVault(owner).transform(id, address(this), data) {
                 success = true;
-            } catch {}
+            } catch (bytes memory err) { reason = err; }
             _setHookTransformToken(0);
         } else {
-            (success,) = target.delegatecall(data);
+            (success, reason) = target.delegatecall(data);
         }
         if (success) return _dispatchStatus();
+        if (_isEnvironmental(bytes4(reason))) return DispatchStatus.DEFERRED;
         if (mode == Mode.AUTO_LEVERAGE) autoLeverageNeedsAttention[id] = true;
         emit HookActionFailed(id, mode);
         return DispatchStatus.CONSUMED;

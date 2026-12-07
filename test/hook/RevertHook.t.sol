@@ -3153,6 +3153,21 @@ contract RevertHookTest is BaseTest {
         _verifyNoLeftoverBalances("asymmetric auto-exit routing");
     }
 
+    function testV4LE3896_RouteOutsideWindowDefersExit() public {
+        hook.setMaxTicksFromOracle(1000);
+        PoolKey memory route = PoolKey(currency0, currency1, 500, 60, IHooks(address(0)));
+        poolManager.initialize(route, TickMath.getSqrtPriceAtTick(-2000));
+        _setBidirectionalRoute(route);
+        int24 lower = tickLower2 - poolKey.tickSpacing;
+        hook.setPositionConfig(token2Id, _buildNonVaultModeConfig(PositionModeFlags.MODE_AUTO_EXIT, false, true, lower, type(int24).max));
+        IERC721(address(positionManager)).approve(address(hook), token2Id);
+        _moveTickDownUntil(lower, 2e16, 160);
+        assertGt(positionManager.getPositionLiquidity(token2Id), 0);
+        _setBidirectionalRoute(nonHookedPoolKey);
+        swapRouter.swapExactTokensForTokens(2e16, 0, true, poolKey, Constants.ZERO_BYTES, address(this), block.timestamp);
+        assertEq(positionManager.getPositionLiquidity(token2Id), 0);
+    }
+
     function testV4LE14_BusyVaultDefersUntilNextSwap() public {
         hook.setMaxTicksFromOracle(1000);
         int24 lower = tickLower2 - poolKey.tickSpacing;

@@ -32,6 +32,10 @@ abstract contract RevertHookState is RevertHookAccess {
         assembly ("memory-safe") { value := tload(slot) }
     }
 
+    function _isEnvironmental(bytes4 selector) internal pure returns (bool) {
+        return selector == bytes4(keccak256("SwapPoolPriceOutOfBounds(int24,int24)"));
+    }
+
     function _reportFailure(uint256 id, Mode mode) internal {
         _setDispatchStatus(DispatchStatus.CONSUMED);
         emit HookActionFailed(id, mode);
