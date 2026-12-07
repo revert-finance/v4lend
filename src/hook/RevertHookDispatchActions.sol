@@ -7,6 +7,7 @@ import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {PositionInfo} from "@uniswap/v4-periphery/src/libraries/PositionInfoLibrary.sol";
 import {IV4Oracle} from "../oracle/interfaces/IV4Oracle.sol";
+import {AutoLeverageLib} from "../shared/planning/AutoLeverageLib.sol";
 import {IVault} from "../vault/interfaces/IVault.sol";
 import {PositionModeFlags} from "./lib/PositionModeFlags.sol";
 import {RevertHookLookupBase} from "./RevertHookLookupBase.sol";
@@ -115,10 +116,16 @@ contract RevertHookDispatchActions is RevertHookLookupBase {
             if (IVault(owner).transformedTokenId() != 0) return DispatchStatus.DEFERRED;
             _setHookTransformToken(id);
             data = abi.encodeCall(IVault.transform, (id, address(this), data));
+            uint256 replacementId;
             assembly ("memory-safe") {
-                success := call(budget, owner, 0, add(data, 32), mload(data), 0, 0)
+                success := call(budget, owner, 0, add(data, 32), mload(data), 0, 32)
+                if and(success, eq(returndatasize(), 32)) { replacementId := mload(0) }
             }
             _setHookTransformToken(0);
+            if (mode == Mode.AUTO_RANGE && success && replacementId != id
+                && PositionModeFlags.hasAutoLeverage(_positionConfigs[replacementId].modeFlags)) {
+                _catchUpLeverage(key, replacementId, owner);
+            }
         } else {
             assembly ("memory-safe") {
                 success := delegatecall(budget, target, add(data, 32), mload(data), 0, 0)
@@ -135,6 +142,21 @@ contract RevertHookDispatchActions is RevertHookLookupBase {
         if (mode == Mode.AUTO_LEVERAGE) autoLeverageNeedsAttention[id] = true;
         emit HookActionFailed(id, mode);
         return DispatchStatus.CONSUMED;
+    }
+
+    function _catchUpLeverage(PoolKey calldata key, uint256 id, address owner) private {
+        int24 bucket = _getTickLower(_getCurrentTick(PoolIdLibrary.toId(key)), key.tickSpacing);
+        (int24 lower, int24 upper) = _calculateLeverageTriggerTicks(_positionStates[id].autoLeverageBaseTick, key.tickSpacing);
+        (uint256 debt,, uint256 collateral,,) = IVault(owner).loanInfo(id);
+        uint256 ratio = AutoLeverageLib.currentRatio(debt, collateral);
+        uint16 target = _positionConfigs[id].autoLeverageTargetBps;
+        if (lower < bucket && bucket < upper && ratio == target) return;
+        if (gasleft() < DISPATCH_GAS_FLOOR) revert InsufficientGasForAutomation();
+        if (_run(key, id, ratio == target ? bucket >= upper : ratio < target, Mode.AUTO_LEVERAGE) != DispatchStatus.EXECUTED) {
+            autoLeverageNeedsAttention[id] = true;
+        }
+        // The range action completed. Its old token ID must never be requeued.
+        _setDispatchStatus(DispatchStatus.EXECUTED);
     }
 
     function _selectMode(PoolKey calldata key, uint256 id, bool upper, int24 tick, PositionConfig storage config)

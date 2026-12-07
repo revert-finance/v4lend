@@ -1523,7 +1523,7 @@ contract V4VaultHookTest is V4ForkTestBase {
         assertEq(farModeAfter, PositionModeFlags.MODE_NONE, "Config should clear after deferred trigger execution");
     }
 
-    function testModeRV_TieBreakerPrefersRangeWhenLowerTriggersEqual() public {
+    function testV4LE2047_RangeRemintRunsDueLeverageOnReplacement() public {
         v4Oracle.setMaxPoolPriceDifference(10000);
         revertHook.setMaxTicksFromOracle(10000);
 
@@ -1538,7 +1538,7 @@ contract V4VaultHookTest is V4ForkTestBase {
         (, int24 currentTick,,) = StateLibrary.getSlot0(poolManager, PoolIdLibrary.toId(hookedPoolKey));
         int24 baseTick = _getTickLower(currentTick, spacing);
         int24 leverageLower = baseTick - 10 * spacing;
-        int24 autoRangeLowerLimit = posInfo.tickLower() - leverageLower;
+        int24 autoRangeLowerLimit = posInfo.tickLower() - leverageLower - spacing;
 
         vm.prank(WHALE_ACCOUNT);
         revertHook.setPositionConfig(
@@ -1566,7 +1566,8 @@ contract V4VaultHookTest is V4ForkTestBase {
         permit2.approve(address(weth), address(swapRouter), type(uint160).max, type(uint48).max);
 
         uint256 nextTokenIdBefore = positionManager.nextTokenId();
-        (uint256 debtBefore,,,,) = vault.loanInfo(tokenId);
+        vm.roll(block.number + 1);
+        vm.recordLogs();
         _moveTickDownUntil(hookedPoolKey, leverageLower, 40e6, 50);
 
         uint256 remintedTokenId = nextTokenIdBefore;
@@ -1575,8 +1576,14 @@ contract V4VaultHookTest is V4ForkTestBase {
             positionManager.getPositionLiquidity(remintedTokenId), 0, "Tie-break should produce reminted range position"
         );
 
-        (uint256 debtAfter,,,,) = vault.loanInfo(remintedTokenId);
-        assertEq(debtAfter, debtBefore, "Range path should preserve debt");
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        bool adjusted;
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter == address(revertHook) && logs[i].topics.length > 1
+                && logs[i].topics[0] == keccak256("AutoLeverage(uint256,bool,uint256,uint256)")
+                && uint256(logs[i].topics[1]) == remintedTokenId) adjusted = true;
+        }
+        assertTrue(adjusted, "replacement leverage checkpoint must run");
         (uint256 oldDebt,,,,) = vault.loanInfo(tokenId);
         assertEq(oldDebt, 0, "Old token debt should be cleared after remint");
     }
