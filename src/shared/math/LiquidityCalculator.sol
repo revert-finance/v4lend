@@ -199,6 +199,7 @@ contract LiquidityCalculator is ILiquidityCalculator {
         uint256 sqrtUpper; // offset 0xc0
         uint256 feeRate; // offset 0xe0
         int24 tickSpacing; // offset 0x100
+        uint160 lastPaidPrice;
     }
 
     /// @notice Route pool state the external-route planner quotes against
@@ -636,7 +637,7 @@ contract LiquidityCalculator is ILiquidityCalculator {
         // The ending price of every candidate's quote fixes the ratio the range needs there.
         inputAmount = _solveInputOnQuote(route, amount0, amount1, 0, lower, upper);
         (outputAmount, sqrtPrice,,) = _quoteThroughTicksState(route, inputAmount);
-        if (outputAmount == 0) inputAmount = 0;
+        if (outputAmount == 0) return (0, 0, zeroForOne, route.sqrtPrice);
     }
 
     function calculateSamePool(
@@ -690,6 +691,8 @@ contract LiquidityCalculator is ILiquidityCalculator {
         }
         if ((swapDir0to1 ? amount0Target : amount1Target) == 0) return (0, 0, swapDir0to1, sqrtPrice);
         // Simulate optimal swap by crossing ticks until direction reverses
+        uint160 startingPrice = sqrtPrice;
+        state.lastPaidPrice = sqrtPrice;
         bool stopped = _traverseTicks(TraverseTicksParams({pool: pool, state: state, sqrtPrice: sqrtPrice, swapDir0to1: swapDir0to1}));
         // Load final state after crossing ticks
         uint128 lastLiquidity;
@@ -712,10 +715,10 @@ contract LiquidityCalculator is ILiquidityCalculator {
         // with the pool's current price - so the caller gets a deterministic plan.
         if (lastLiquidity == 0 || stopped) {
             unchecked {
-                if (swapDir0to1) {
-                    return (amount0Target - lastAmount0, lastAmount1 - amount1Target, true, sqrtPriceLast);
-                }
-                return (amount1Target - lastAmount1, lastAmount0 - amount0Target, false, sqrtPriceLast);
+                inputAmount = swapDir0to1 ? amount0Target - lastAmount0 : amount1Target - lastAmount1;
+                outputAmount = swapDir0to1 ? lastAmount1 - amount1Target : lastAmount0 - amount0Target;
+                if (outputAmount == 0) return (0, 0, swapDir0to1, sqrtPrice);
+                return (inputAmount, outputAmount, swapDir0to1, state.lastPaidPrice);
             }
         }
         // Calculate final swap amounts based on direction
@@ -786,6 +789,7 @@ contract LiquidityCalculator is ILiquidityCalculator {
                     + SqrtPriceMath.getAmount1Delta(sqrtPrice, sqrtPriceLast, lastLiquidity, false);
             }
         }
+        if (outputAmount == 0 || inputAmount == 0) return (0, 0, swapDir0to1, startingPrice);
         inputAmount = Math.min(inputAmount, swapDir0to1 ? amount0Target : amount1Target);
     }
 
@@ -940,6 +944,9 @@ contract LiquidityCalculator is ILiquidityCalculator {
                 bool swapDir0to1 = params.swapDir0to1;
                 SwapState memory state = params.state;
                 uint160 sqrtPrice = params.sqrtPrice;
+                if (swapDir0to1 ? amount0Target < state.amount0Target : amount1Target < state.amount1Target) {
+                    state.lastPaidPrice = sqrtPrice;
+                }
                 assembly ("memory-safe") {
                     // Adjust liquidity net based on swap direction
                     // If swapping left (zeroForOne), flip the sign of liquidityNet
