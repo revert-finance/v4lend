@@ -165,6 +165,7 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
     uint256 public globalLendLimit;
 
     // minimal size of loan (to protect from non-liquidatable positions because of gas-cost)
+    uint256 public constant MIN_LEND_EXCHANGE_RATE_X96 = Q96 >> 32;
     uint256 public minLoanSize;
 
     // daily lend increase limit handling
@@ -361,7 +362,7 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
     /// @inheritdoc IERC4626
     function maxDeposit(address) external view override returns (uint256) {
         (, uint256 lendExchangeRateX96) = _calculateGlobalInterest();
-        if (lendExchangeRateX96 == 0) {
+        if (lendExchangeRateX96 < MIN_LEND_EXCHANGE_RATE_X96) {
             return 0;
         }
         uint256 value = _convertToAssets(totalSupply(), lendExchangeRateX96, Math.Rounding.Ceil);
@@ -380,7 +381,7 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
     /// @inheritdoc IERC4626
     function maxMint(address) external view override returns (uint256) {
         (, uint256 lendExchangeRateX96) = _calculateGlobalInterest();
-        if (lendExchangeRateX96 == 0) {
+        if (lendExchangeRateX96 < MIN_LEND_EXCHANGE_RATE_X96) {
             return 0;
         }
         uint256 value = _convertToAssets(totalSupply(), lendExchangeRateX96, Math.Rounding.Ceil);
@@ -1168,7 +1169,7 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
     {
         (, uint256 newLendExchangeRateX96) = _updateGlobalInterest();
 
-        if (newLendExchangeRateX96 == 0) {
+        if (newLendExchangeRateX96 < MIN_LEND_EXCHANGE_RATE_X96) {
             revert InvalidConfig();
         }
 
