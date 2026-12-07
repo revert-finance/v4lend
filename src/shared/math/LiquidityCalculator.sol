@@ -22,10 +22,6 @@ interface ILiquidityCalculator {
     error Invalid_Tick_Range();
     error Invalid_Fee();
     error Math_Overflow();
-    /// @notice The balancing swap crosses more initialized ticks of the pool than one quote walks
-    ///         (LiquidityCalculator.MAX_ROUTE_QUOTE_CROSSINGS), so no exact plan can be sized
-    error Quote_Truncated();
-
     /// @notice Pool configuration struct containing pool manager, pool ID, and tick spacing
     struct V4PoolInfo {
         IPoolManager poolMgr;
@@ -84,8 +80,8 @@ interface ILiquidityCalculator {
     ///      monotone in the input); out of range the whole surplus side is swapped. A plan never
     ///      exceeds what the quote actually consumed: a route whose ticks or price bound stop the
     ///      swap early gets the consumed input, and an in-range balancing swap that would cross
-    ///      more ticks than one quote walks (MAX_ROUTE_QUOTE_CROSSINGS) reverts Quote_Truncated
-    ///      instead of returning an under-sized plan as if it balanced. A route with no active
+    ///      more ticks than one quote walks (MAX_ROUTE_QUOTE_CROSSINGS) is limited to the deepest
+    ///      fully quoted prefix. A route with no active
     ///      liquidity at its price is walked to the first initialized tick ahead, as Pool.swap does.
     ///      The route's fee is read from its slot0 for the planned direction.
     /// @param positionSqrtPrice Current sqrt price of the position pool
@@ -382,14 +378,8 @@ contract LiquidityCalculator is ILiquidityCalculator {
     ///      token and (in the same pool) moves the price and with it the ratio the range needs, so
     ///      the input token stays in surplus below the root and is in deficit above it, and
     ///      bisection finds the root to ROUTE_SOLVE_PRECISION_SHIFT. Every candidate is quoted
-    ///      with _quoteThroughTicksState, including initialized tick crossings. A candidate the
-    ///      pool cannot take in full is treated as beyond the root, so the result is always fully
-    ///      quotable: when that is because the pool's price bound was reached, the result is the
-    ///      most the pool can absorb, the same partial swap the pool would execute; when it is
-    ///      because the quote's step bound was reached and the bracket closes on that bound with
-    ///      the input still in surplus, the root lies beyond what can be quoted and the planner
-    ///      reverts Quote_Truncated rather than return a plan that leaves the range unbalanced
-    ///      while reporting success (external audit V4LE-114, V4LE-95).
+    ///      with _quoteThroughTicksState. The reachable prefix bounds the search even when the
+    ///      read budget runs out before the balance root.
     /// @param positionSqrtPrice Price fixing the range's ratio; zero to use the quote's ending
     ///        price (same-pool swap), nonzero for a route into another pool (position price fixed)
     function _solveInputOnQuote(
@@ -403,21 +393,19 @@ contract LiquidityCalculator is ILiquidityCalculator {
         bool zeroForOne = route.zeroForOne;
         uint256 low;
         uint256 high = zeroForOne ? amount0 : amount1;
+        (uint256 maxOut, uint160 maxPrice, uint256 unspent,) = _quoteThroughTicksState(route, high);
+        high -= unspent;
+        if (high == 0 || maxOut == 0) return 0;
+        // The cap or a price stop may leave even the largest quotable input in surplus.
+        if (_shouldSwap0to1(zeroForOne ? amount0 - high : amount0 + maxOut,
+                zeroForOne ? amount1 + maxOut : amount1 - high,
+                positionSqrtPrice == 0 ? maxPrice : positionSqrtPrice, sqrtLower, sqrtUpper) == zeroForOne) return high;
         uint256 tolerance = (high >> ROUTE_SOLVE_PRECISION_SHIFT) + 1;
-        // whether `high` was last lowered by a step-bound truncation rather than by the balance
-        // flipping (or the pool's price bound)
-        bool highTruncated;
-        bool highBalanced;
+        bool highBalanced = true;
         bool lowBuysOutput;
         while (high - low > (lowBuysOutput ? tolerance : 1)) {
             uint256 mid = low + (high - low) / 2;
-            (uint256 out, uint160 price, uint256 unspent, bool truncated) = _quoteThroughTicksState(route, mid);
-            if (unspent != 0) {
-                high = mid;
-                highTruncated = truncated;
-                highBalanced = false;
-                continue;
-            }
+            (uint256 out, uint160 price,,) = _quoteThroughTicksState(route, mid);
             bool stillExcess0 = _shouldSwap0to1(
                 zeroForOne ? amount0 - mid : amount0 + out,
                 zeroForOne ? amount1 + out : amount1 - mid,
@@ -430,11 +418,9 @@ contract LiquidityCalculator is ILiquidityCalculator {
                 lowBuysOutput = out != 0;
             } else {
                 high = mid;
-                highTruncated = false;
                 highBalanced = out != 0;
             }
         }
-        if (highTruncated) revert Quote_Truncated();
         inputAmount = !lowBuysOutput && highBalanced ? high : low;
     }
 
