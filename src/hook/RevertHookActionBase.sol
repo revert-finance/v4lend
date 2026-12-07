@@ -30,6 +30,14 @@ import {IHookRouteController} from "./interfaces/IHookRouteController.sol";
 import {RevertHookLookupBase} from "./RevertHookLookupBase.sol";
 import {RevertHookSwapActions} from "./RevertHookSwapActions.sol";
 
+/// @dev The vault permits full repayment and accepts partial payments on grandfathered
+/// loans below its current minimum. Other partial repayments must leave at least the minimum.
+function clampPartialRepayment(uint256 debt, uint256 payment, uint256 minimum) pure returns (uint256) {
+    if (payment >= debt) return debt;
+    if (debt >= minimum && debt - payment < minimum) return debt - minimum;
+    return payment;
+}
+
 /// @title RevertHookActionBase
 /// @notice Base contract with shared helper functions for RevertHook action targets
 /// @dev Inherits from RevertHookLookupBase for shared state access and trigger management
@@ -566,11 +574,8 @@ abstract contract RevertHookActionBase is RevertHookLookupBase {
         if (availableAmount > 0 && currentDebt > 0) {
             repaidAmount = availableAmount > currentDebt ? currentDebt : availableAmount;
             if (repaidAmount < currentDebt) {
-                uint256 minimum = vault.minLoanSize();
-                if (currentDebt >= minimum && currentDebt - repaidAmount < minimum) {
-                    repaidAmount = currentDebt - minimum;
-                    if (repaidAmount == 0) return 0;
-                }
+                repaidAmount = clampPartialRepayment(currentDebt, repaidAmount, vault.minLoanSize());
+                if (repaidAmount == 0) return 0;
             }
             if (lendCurrency.isAddressZero()) {
                 weth.deposit{value: repaidAmount}();

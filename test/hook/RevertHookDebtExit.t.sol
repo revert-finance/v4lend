@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.30;
 
+import {clampPartialRepayment} from "src/hook/RevertHookActionBase.sol";
 import {RevertHookTest} from "./RevertHook.t.sol";
 import {RevertHookState} from "src/hook/RevertHookState.sol";
 import {PositionModeFlags} from "src/hook/lib/PositionModeFlags.sol";
@@ -24,6 +25,14 @@ contract RevertHookDebtExitTest is RevertHookTest {
 
     function testV4LE1479_ConsolidationSettlesVaultDebt() public {
         _assertDebtExit(true, true, true, true);
+    }
+
+    function testV4LE829_PartialRepaymentPreservesMinimum() public pure {
+        assertEq(clampPartialRepayment(100, 95, 10), 90);
+        assertEq(clampPartialRepayment(100, 90, 10), 90);
+        assertEq(clampPartialRepayment(10, 9, 10), 0);
+        assertEq(clampPartialRepayment(9, 8, 10), 8);
+        assertEq(clampPartialRepayment(10, 10, 10), 10);
     }
 
     function testV4LE829_FullRepaymentClearsMinimumSizedLoan() public {
