@@ -5595,6 +5595,45 @@ contract RevertHookTest is BaseTest {
         assertEq(modeFlags, PositionModeFlags.MODE_AUTO_EXIT, "Position should still be configured for auto-exit");
     }
 
+    function testV4LE2151_PastDueExitWinsOnRangeCrossing() public {
+        hook.setMaxTicksFromOracle(1000);
+
+        int24 spacing = poolKey.tickSpacing;
+        int24 rangeLower = tickLower3 - spacing;
+        int24 exitLower = tickLower3 - 3 * spacing;
+
+
+        uint256 nextTokenIdBefore = positionManager.nextTokenId();
+        IERC721(address(positionManager)).approve(address(hook), token3Id);
+
+        hook.setPositionConfig(
+            token3Id,
+            RevertHookState.PositionConfig({
+                modeFlags: PositionModeFlags.MODE_AUTO_EXIT | PositionModeFlags.MODE_AUTO_RANGE,
+                autoCollectMode: RevertHookState.AutoCollectMode.NONE,
+                autoExitIsRelative: false,
+                autoExitTickLower: exitLower,
+                autoExitTickUpper: type(int24).max,
+                autoExitSwapOnLowerTrigger: true,
+                autoExitSwapOnUpperTrigger: true,
+                autoRangeLowerLimit: tickLower3 - rangeLower,
+                autoRangeUpperLimit: type(int24).max,
+                autoRangeLowerDelta: -spacing,
+                autoRangeUpperDelta: spacing,
+                autoLendToleranceTick: 0,
+                autoLeverageTargetBps: 0
+            })
+        );
+
+        vm.roll(block.number + 1);
+        swapRouter.swapExactTokensForTokens(5e18, 0, true, poolKey, Constants.ZERO_BYTES, address(this), block.timestamp);
+        assertEq(positionManager.getPositionLiquidity(token3Id), 0, "Immediate lower-side setup should exit old token");
+        assertEq(positionManager.nextTokenId(), nextTokenIdBefore, "Exit should win over range and avoid remint");
+        (uint8 modeFlags,,,,,,,,,,,,) = hook.positionConfigs(token3Id);
+        assertEq(modeFlags, PositionModeFlags.MODE_NONE, "Exit should disable the position");
+        _verifyNoLeftoverBalances("immediate lower E|R priority");
+    }
+
     function testImmediateExecution_AutoExitWinsOverAutoRange_Lower() public {
         hook.setMaxTicksFromOracle(1000);
 

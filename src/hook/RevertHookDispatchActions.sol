@@ -141,9 +141,16 @@ contract RevertHookDispatchActions is RevertHookLookupBase {
         private view returns (Mode)
     {
         uint8 flags = config.modeFlags;
-        if (PositionModeFlags.hasAutoExit(flags)
-            && tick == _calculateExitTick(id, upper, config.autoExitIsRelative, config.autoExitTickLower, config.autoExitTickUpper)) {
-            return Mode.AUTO_EXIT;
+        if (PositionModeFlags.hasAutoExit(flags)) {
+            int24 exitTick = _calculateExitTick(id, upper, config.autoExitIsRelative, config.autoExitTickLower, config.autoExitTickUpper);
+            if (tick == exitTick) return Mode.AUTO_EXIT;
+            PoolId pool = PoolIdLibrary.toId(key);
+            bool armed = upper ? _upperTriggerAfterSwap[pool].slotOf[exitTick][id] != 0
+                : _lowerTriggerAfterSwap[pool].slotOf[exitTick][id] != 0;
+            if (armed) {
+                int24 bucket = _getTickLower(_getCurrentTick(pool), key.tickSpacing);
+                if (upper ? bucket >= exitTick : bucket <= exitTick) return Mode.AUTO_EXIT;
+            }
         }
         if (PositionModeFlags.hasAutoRange(flags)) {
             if (!PositionModeFlags.hasAutoLeverage(flags)) return Mode.AUTO_RANGE;
