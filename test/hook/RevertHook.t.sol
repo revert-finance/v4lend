@@ -3193,6 +3193,10 @@ contract RevertHookTest is BaseTest {
         _assertVaultErrorDefers(abi.encodeWithSignature("SourceNotRecovered(address)", Currency.unwrap(currency0)));
     }
 
+    function testV4LE2949_VaultClosingPriceCheckKeepsTrigger() public {
+        _assertVaultErrorDefers(abi.encodeWithSignature("PriceDifferenceExceeded()"));
+    }
+
     function testV4LE6531_VaultLimitDefersExit() public {
         _assertVaultErrorDefers(abi.encodeWithSignature("DailyDebtIncreaseLimit()"));
     }
