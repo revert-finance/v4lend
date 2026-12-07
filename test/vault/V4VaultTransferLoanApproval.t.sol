@@ -88,6 +88,7 @@ contract V4VaultTransferLoanApprovalTest is RevertHookTest {
         uint128 liquidityBefore = positionManager.getPositionLiquidity(token2Id);
         assertGt(liquidityBefore, 0);
 
+        vm.roll(vm.getBlockNumber() + 1);
         // a public swap crosses the exit trigger; the hook transforms through the vault as the new owner's approved caller
         vm.recordLogs();
         swapRouter.swapExactTokensForTokens({
