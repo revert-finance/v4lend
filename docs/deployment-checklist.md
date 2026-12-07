@@ -30,7 +30,7 @@ This checklist captures deployment gates that should be completed before a produ
 
 ## Hook And Automators
 
-- Deploy `RevertHookDispatchActions` and `RevertHookCollectActions` alongside the other five targets. Supply the pool manager, fee controller and auction or lease controller to `RevertHookSwapActions` in that order. Verify the mined hook address and all immutable references on the target chain before initializing pools.
+- Deploy `RevertHookDispatchActions` alongside the position, lending, leverage, migration and swap targets. The position constructor deploys `RevertHookCollectActions`; verify it via `positionActions.collectActions()`. Supply the pool manager, fee controller and auction or lease controller to `RevertHookSwapActions` in that order. Verify the mined hook address and all immutable references on the target chain before initializing pools.
 - Rehearse migration from the old hooked pools into the newly deployed hook's pools. Verify each replacement's custody, approvals, lender shares and armed triggers. Obtain independent review of trigger dispatch and gas behavior before deployment.
 
 - Confirm `maxTicksFromOracle`, minimum position value, route controller entries, and fee controller parameters.
