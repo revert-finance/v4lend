@@ -22,12 +22,21 @@ abstract contract RevertHookImmediate is RevertHookViews {
     function _dispatchAutomationAction(PoolKey memory key, uint256 id, bool upper, int24 tick, bool immediateLeverage)
         internal returns (DispatchStatus)
     {
+        bool wasActive = _isActivated(id);
         bool previousScope = _inTriggerDispatch();
         _setTriggerDispatch(true);
         bytes memory result = _delegatecallPassthrough(address(dispatchActions),
             abi.encodeCall(dispatchActions.dispatch, (key, id, upper, tick, immediateLeverage)));
         _setTriggerDispatch(previousScope);
+        _checkpointIfDeactivated(id, wasActive);
         return abi.decode(result, (DispatchStatus));
+    }
+
+    function _checkpointIfDeactivated(uint256 id, bool wasActive) internal {
+        if (wasActive && !_isActivated(id)) {
+            _delegatecallPassthrough(address(collectActions),
+                abi.encodeCall(collectActions.checkpointDeactivation, (id, hookFeeController.lpFeeBps())));
+        }
     }
 
     function _checkAndExecuteImmediate(uint256 tokenId, PoolKey memory poolKey, PositionConfig memory config) internal {

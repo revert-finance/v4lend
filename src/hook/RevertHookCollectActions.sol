@@ -40,15 +40,44 @@ contract RevertHookCollectActions is RevertHookActionBase {
     function checkpointActivation(uint256 tokenId, PoolKey calldata key) external {
         if (address(this) == _selfAddress) revert Unauthorized();
         (, PositionInfo info) = positionManager.getPoolAndPositionInfo(tokenId);
+        _inactiveFees[tokenId] = _uncollectedFees(tokenId, key, info);
+    }
+
+    /// @notice Freeze the active interval even when an action could not touch liquidity.
+    /// @dev The dispatcher may run with the manager unlocked or without NFT approval.
+    ///      Recording the obligation leaves settlement to the next liquidity touch.
+    function checkpointDeactivation(uint256 tokenId, uint16 feeBps) external {
+        if (address(this) == _selfAddress) revert Unauthorized();
+        (PoolKey memory key, PositionInfo info) = positionManager.getPoolAndPositionInfo(tokenId);
+        PendingProtocolFee memory gross = _uncollectedFees(tokenId, key, info);
+        PendingProtocolFee memory exempt = _inactiveFees[tokenId];
+        PendingProtocolFee storage pending = _pendingProtocolFees[tokenId];
+        uint128 fee0 = gross.amount0 > exempt.amount0
+            ? uint128(uint256(gross.amount0 - exempt.amount0) * feeBps / 10_000) : 0;
+        uint128 fee1 = gross.amount1 > exempt.amount1
+            ? uint128(uint256(gross.amount1 - exempt.amount1) * feeBps / 10_000) : 0;
+        if (fee0 != 0 || fee1 != 0) {
+            pending.amount0 += fee0;
+            pending.amount1 += fee1;
+            emit ProtocolFeeDeferred(tokenId, key.currency0, key.currency1, pending.amount0, pending.amount1);
+        }
+        delete _inactiveFees[tokenId];
+        _positionStates[tokenId].accumulatedActiveTime = 0;
+        _positionStates[tokenId].lastCollect = uint32(block.timestamp);
+    }
+
+    function _uncollectedFees(uint256 tokenId, PoolKey memory key, PositionInfo info)
+        private view returns (PendingProtocolFee memory fees)
+    {
         (uint128 liquidity, uint256 last0, uint256 last1) = StateLibrary.getPositionInfo(
             poolManager, key.toId(), address(positionManager), info.tickLower(), info.tickUpper(), bytes32(tokenId));
-        if (liquidity == 0) return;
+        // Removal or burn already realized all fees for this position.
+        if (liquidity == 0) return fees;
         (uint256 now0, uint256 now1) = StateLibrary.getFeeGrowthInside(poolManager, key.toId(), info.tickLower(), info.tickUpper());
         // PoolManager accumulates fee growth modulo 2**256.
         unchecked {
-            uint128 fees0 = uint128(FullMath.mulDiv(now0 - last0, liquidity, 1 << 128));
-            uint128 fees1 = uint128(FullMath.mulDiv(now1 - last1, liquidity, 1 << 128));
-            if (fees0 != 0 || fees1 != 0) _inactiveFees[tokenId] = PendingProtocolFee(fees0, fees1);
+            fees.amount0 = uint128(FullMath.mulDiv(now0 - last0, liquidity, 1 << 128));
+            fees.amount1 = uint128(FullMath.mulDiv(now1 - last1, liquidity, 1 << 128));
         }
     }
 

@@ -7484,6 +7484,52 @@ contract RevertHookTest is BaseTest {
         );
     }
 
+    function testV4LE238_ForceExitPreservesActiveAndLegacyFeesThroughIdleTime() public {
+        _swapHookedPoolBothWays(1e17);
+        _setupAutoCollectTest(RevertHookState.AutoCollectMode.HARVEST_TOKENS);
+        (uint128 exempt0, uint128 exempt1) = hook.inactiveFees(token2Id);
+        assertGt(uint256(exempt0) + exempt1, 0);
+        _seedLegacyFees(token2Id, 1e6, 2e6);
+
+        (uint128 liquidity, uint256 last0, uint256 last1) = poolManager.getPositionInfo(
+            poolKey.toId(), address(positionManager), tickLower2, tickUpper2, bytes32(token2Id));
+        (uint256 growth0, uint256 growth1) = poolManager.getFeeGrowthInside(poolKey.toId(), tickLower2, tickUpper2);
+        (uint256 expected0, uint256 expected1) = feeController.quoteProtocolFees(token2Id,
+            uint128(Math.mulDiv(growth0 - last0, liquidity, 1 << 128)),
+            uint128(Math.mulDiv(growth1 - last1, liquidity, 1 << 128)));
+        assertGt(expected0 + expected1, 3e6);
+        hook.autoLendForceExit(token2Id);
+        (uint128 pending0, uint128 pending1) = hook.pendingProtocolFees(token2Id);
+        assertEq(pending0, expected0);
+        assertEq(pending1, expected1);
+
+        vm.warp(block.timestamp + 30 days);
+        _swapHookedPoolBothWays(1e17);
+        address recipient = feeController.protocolFeeRecipient();
+        uint256 before0 = currency0.balanceOf(recipient);
+        uint256 before1 = currency1.balanceOf(recipient);
+        _collectNetFees(token2Id);
+        assertEq(currency0.balanceOf(recipient) - before0, expected0);
+        assertEq(currency1.balanceOf(recipient) - before1, expected1);
+    }
+
+    function testV4LE238_LastDispatchedNodePreservesUncollectedFees() public {
+        IERC721(address(positionManager)).setApprovalForAll(address(hook), false);
+        hook.setMaxTicksFromOracle(1000);
+        int24 lower = tickLower2 - poolKey.tickSpacing;
+        hook.setPositionConfig(token2Id, _buildNonVaultModeConfig(
+            PositionModeFlags.MODE_AUTO_EXIT, false, true, lower, type(int24).max));
+        _moveTickDownUntil(lower, 2e16, 160);
+        (,,uint32 activeSince,,,,,) = hook.positionStates(token2Id);
+        assertEq(activeSince, 0);
+        (uint128 pending0, uint128 pending1) = hook.pendingProtocolFees(token2Id);
+        assertGt(uint256(pending0) + pending1, 0);
+        vm.warp(block.timestamp + 30 days);
+        (uint256 owed0, uint256 owed1) = feeController.quoteProtocolFees(token2Id, type(uint128).max, type(uint128).max);
+        assertEq(owed0, pending0);
+        assertEq(owed1, pending1);
+    }
+
     function testV4LE238_DisablingSettlesActiveFeeBeforeIdlePeriod() public {
         _setupAutoCollectTest(RevertHookState.AutoCollectMode.HARVEST_TOKENS);
         vm.warp(block.timestamp + 1 days);
