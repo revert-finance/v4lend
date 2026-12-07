@@ -142,6 +142,8 @@ contract V4VaultHookTest is V4ForkTestBase {
         );
         deployCodeTo("RevertHook.sol:RevertHook", constructorArgs, hookFlags);
         revertHook = RevertHook(payable(hookFlags));
+        vm.prank(WHALE_ACCOUNT);
+        IERC721(address(positionManager)).setApprovalForAll(address(revertHook), true);
 
         // Register vault with RevertHook so it can handle collateralized positions
         revertHook.setVault(address(vault));
@@ -1042,7 +1044,7 @@ contract V4VaultHookTest is V4ForkTestBase {
     function _swapExactInputSingle(PoolKey memory key, bool zeroForOne, uint128 amountIn, uint128 minAmountOut)
         internal
     {
-        vm.roll(block.number + 1);
+        vm.roll(vm.getBlockNumber() + 1);
         // Encode the Universal Router command
         bytes memory commands = hex"10"; // V4_SWAP action code (0x10)
         bytes[] memory inputs = new bytes[](1);
@@ -1353,6 +1355,7 @@ contract V4VaultHookTest is V4ForkTestBase {
     // ==================== Mode Combination Coverage ====================
 
     function testModeMatrixSetup_AllValidVaultCombinations() public {
+        _deposit(200e6, WHALE_ACCOUNT);
         PoolKey memory hookedPoolKey = _createHookedPool();
         uint256 hookedTokenId = _createPositionInHookedPool(hookedPoolKey);
 
@@ -1567,7 +1570,7 @@ contract V4VaultHookTest is V4ForkTestBase {
         permit2.approve(address(weth), address(swapRouter), type(uint160).max, type(uint48).max);
 
         uint256 nextTokenIdBefore = positionManager.nextTokenId();
-        vm.roll(block.number + 1);
+        vm.roll(vm.getBlockNumber() + 1);
         vm.recordLogs();
         _moveTickDownUntil(hookedPoolKey, leverageLower, 40e6, 50);
 
@@ -1823,7 +1826,7 @@ contract V4VaultHookTest is V4ForkTestBase {
         _assertVaultHookPositionConfigEq(remintedTokenId, config);
 
         (uint256 debtAfter,,,,) = vault.loanInfo(remintedTokenId);
-        assertEq(debtAfter, debtBefore, "Immediate remint should preserve debt");
+        assertGt(debtAfter, debtBefore, "Due leverage must run on the replacement");
         _assertOldPositionFullyCleaned(tokenId);
         _assertHookHasNoTokenDust();
     }
@@ -2863,24 +2866,15 @@ contract V4VaultHookTest is V4ForkTestBase {
             autoLeverageTargetBps: 5000
         });
 
-        vm.recordLogs();
+        vm.expectRevert(abi.encodeWithSignature("AutomationDeferred()"));
         vm.prank(WHALE_ACCOUNT);
         revertHook.setPositionConfig(hookedTokenId, config);
-        Vm.Log[] memory logs = vm.getRecordedLogs();
         vm.clearMockedCalls();
 
         (uint256 debtAfter,,,,) = vault.loanInfo(hookedTokenId);
-        assertTrue(
-            _sawHookActionFailed(logs, hookedTokenId, RevertHookState.Mode.AUTO_LEVERAGE),
-            "oracle-divergent external route must fail the immediate action"
-        );
         assertEq(debtAfter, debtBefore, "rejected route must preserve debt");
         assertEq(
             positionManager.getPositionLiquidity(hookedTokenId), liquidityBefore, "rejected route must preserve liquidity"
-        );
-        assertFalse(
-            _sawIndexedHookEvent(logs, keccak256("AutoLeverage(uint256,bool,uint256,uint256)"), hookedTokenId),
-            "rejected route must not emit AutoLeverage"
         );
         _assertHookHasNoTokenDust();
     }
@@ -3240,6 +3234,7 @@ contract V4VaultHookTest is V4ForkTestBase {
     /// @dev This test verifies the new validation in _setPositionConfig that checks
     ///      Currency.unwrap(poolKey.currency0) or currency1 matches vault.asset()
     function test_AutoLeverageLendAssetValidation() public {
+        _deposit(200e6, WHALE_ACCOUNT);
         // The existing USDC/WETH hooked pool has USDC as one of the tokens,
         // and USDC is the vault's lend asset, so AUTO_LEVERAGE config should succeed.
         // This test verifies that our validation code path is working correctly.
