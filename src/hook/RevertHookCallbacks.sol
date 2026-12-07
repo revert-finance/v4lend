@@ -100,7 +100,7 @@ abstract contract RevertHookCallbacks is RevertHookExecution {
         returns (bytes4, int128)
     {
         PoolId poolId = key.toId();
-        if (caller == address(this)) {
+        if (caller == address(this) || _actionActive()) {
             return (this.afterSwap.selector, 0);
         }
 
@@ -126,6 +126,7 @@ abstract contract RevertHookCallbacks is RevertHookExecution {
         if (!oracleOk) {
             return (this.afterSwap.selector, 0);
         }
+        _setActionActive(true);
         uint256 executedActions;
         while (executedActions < _MAX_EXECUTIONS_PER_SWAP) {
             liveTick = _getTickLower(_getTick(poolId), key.tickSpacing);
@@ -230,6 +231,7 @@ abstract contract RevertHookCallbacks is RevertHookExecution {
             }
         }
 
+        _setActionActive(false);
         triggerCursor.tickLowerLast = cursor;
         triggerCursor.tickLowerOpposite = oppositeCursor;
         return (this.afterSwap.selector, 0);

@@ -27,6 +27,7 @@ import {EasyPosm} from "test/utils/libraries/EasyPosm.sol";
 
 import {RevertHook} from "src/RevertHook.sol";
 import {RevertHookAccess} from "src/hook/RevertHookAccess.sol";
+import {RevertHookAccess} from "src/hook/RevertHookAccess.sol";
 import {RevertHookState} from "src/hook/RevertHookState.sol";
 import {PositionModeFlags} from "src/hook/lib/PositionModeFlags.sol";
 import {RevertHookPositionActions} from "src/hook/RevertHookPositionActions.sol";
@@ -1086,6 +1087,23 @@ contract RevertHookTest is BaseTest {
             }
         }
         assertEq(duplicateExecutionCount, 0, "Already-exited positions must not execute again");
+    }
+
+    function _setWalkGuard(bool value) internal {
+        bytes memory saved = address(hook).code;
+        vm.etch(address(hook), type(WalkGuardFixture).runtimeCode);
+        WalkGuardFixture(address(hook)).setActive(value);
+        vm.etch(address(hook), saved);
+    }
+
+    function testV4LE2147_NestedWalkLeavesCursorInPlace() public {
+        int24 lower = tickLower2 - poolKey.tickSpacing;
+        hook.setPositionConfig(token2Id, _buildNonVaultModeConfig(PositionModeFlags.MODE_AUTO_EXIT, false, true, lower, type(int24).max));
+        int24 cursor = hook.tickLowerLasts(poolId);
+        _setWalkGuard(true);
+        _moveTickDownUntil(lower, 2e16, 160);
+        assertEq(hook.tickLowerLasts(poolId), cursor);
+        _setWalkGuard(false);
     }
 
     function testV4LE1424_FailedRemintKeepsCoarmedExit() public {
@@ -7385,4 +7403,8 @@ contract ConfigurableERC4626Vault is MockERC4626Vault {
         }
         return super.redeem(shares, receiver, owner);
     }
+}
+
+contract WalkGuardFixture is RevertHookAccess {
+    function setActive(bool active) external { _setActionActive(active); }
 }
