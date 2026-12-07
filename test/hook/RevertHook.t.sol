@@ -3189,6 +3189,10 @@ contract RevertHookTest is BaseTest {
         assertTrue(paid, "donation was paid in its original currency");
     }
 
+    function testV4LE95_VaultRecoveryWaitKeepsTrigger() public {
+        _assertVaultErrorDefers(abi.encodeWithSignature("SourceNotRecovered(address)", Currency.unwrap(currency0)));
+    }
+
     function testV4LE6531_VaultLimitDefersExit() public {
         _assertVaultErrorDefers(abi.encodeWithSignature("DailyDebtIncreaseLimit()"));
     }
