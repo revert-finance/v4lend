@@ -49,6 +49,11 @@ contract RevertHookDispatchActions is RevertHookLookupBase {
             return DispatchStatus.CONSUMED;
         }
         PositionConfig storage config = _positionConfigs[id];
+        if (!immediateLeverage) {
+            int24[4] memory ticks = _computeTriggerTicks(id, key, config, live.tickLower(), live.tickUpper());
+            uint256 index = upper ? 2 : 0;
+            if (tick != ticks[index] && tick != ticks[index + 1]) return DispatchStatus.CONSUMED;
+        }
         Mode mode = immediateLeverage ? Mode.AUTO_LEVERAGE : _selectMode(key, id, upper, tick, config);
         _setDispatchStatus(DispatchStatus.EXECUTED);
         status = _run(key, id, upper, mode);

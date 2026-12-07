@@ -1128,6 +1128,19 @@ contract RevertHookTest is BaseTest {
         hook.setPositionConfig(token2Id, config);
     }
 
+    function testV4LE4099_StaleTickDoesNotDispatch() public {
+        hook.setMaxTicksFromOracle(1000);
+        int24 lower = tickLower2 - poolKey.tickSpacing;
+        hook.setPositionConfig(token2Id, _buildNonVaultModeConfig(PositionModeFlags.MODE_AUTO_EXIT, false, true, lower, type(int24).max));
+        IERC721(address(positionManager)).approve(address(hook), token2Id);
+        bytes memory code = address(hook).code;
+        vm.etch(address(hook), type(StaleTickFixture).runtimeCode);
+        StaleTickFixture(address(hook)).moveConfig(token2Id, lower - 6 * poolKey.tickSpacing);
+        vm.etch(address(hook), code);
+        _moveTickDownUntil(lower, 2e16, 160);
+        assertGt(positionManager.getPositionLiquidity(token2Id), 0);
+    }
+
     function testV4LE1424_FailedRemintKeepsCoarmedExit() public {
         hook.setMaxTicksFromOracle(1000);
         // Configure a non-existent routed pool so swap-to-ratio fails and remint has no usable token1.
@@ -7429,4 +7442,8 @@ contract ConfigurableERC4626Vault is MockERC4626Vault {
 
 contract WalkGuardFixture is RevertHookAccess {
     function setActive(bool active) external { _setActionActive(active); }
+}
+
+contract StaleTickFixture is RevertHookState {
+    function moveConfig(uint256 id, int24 lower) external { _positionConfigs[id].autoExitTickLower = lower; }
 }
