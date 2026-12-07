@@ -85,4 +85,13 @@ contract LiquidityCalculatorPropertiesTest is Test {
         (input,,) = calculator.calculateSimple(price, pool, -60, 60, a0, a1, 500);
         assertEq(input, 0);
     }
+
+    function testV4LE6299_DustSegmentPlansWithinHoldings(uint64 extra) public {
+        _pool(Q96, 1, 3000);
+        uint256 holding = uint256(type(uint64).max) + 1 + extra;
+        (uint256 input,, bool down, uint160 end) = calculator.calculateSamePool(pool, 60, 120, 0, holding);
+        assertFalse(down);
+        assertLe(input, holding);
+        assertLe(end, TickMath.getSqrtPriceAtTick(120));
+    }
 }

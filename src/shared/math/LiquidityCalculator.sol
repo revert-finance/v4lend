@@ -692,14 +692,13 @@ contract LiquidityCalculator is ILiquidityCalculator {
                 // Swapping token1 -> token0
                 // If price is below range, try to swap to lower bound
                 if (sqrtPriceLast < sqrtLower) {
-                    sqrtPrice = SqrtPriceMath.getNextSqrtPriceFromAmount1RoundingDown(
-                        sqrtPriceLast,
-                        lastLiquidity,
-                        lastAmount1.mulDiv(MAX_FEE_PIPS - state.feeRate, MAX_FEE_PIPS),
-                        true
-                    );
-                    // If still below range, consume all token1
-                    if (sqrtPrice < sqrtLower) {
+                    uint256 netInput = lastAmount1.mulDiv(MAX_FEE_PIPS - state.feeRate, MAX_FEE_PIPS);
+                    uint256 toBound = SqrtPriceMath.getAmount1Delta(sqrtPriceLast, sqrtLower, lastLiquidity, true);
+                    if (netInput < toBound) {
+                        // This price is strictly between the starting price and the range boundary.
+                        sqrtPrice = SqrtPriceMath.getNextSqrtPriceFromAmount1RoundingDown(
+                            sqrtPriceLast, lastLiquidity, netInput, true
+                        );
                         inputAmount = amount1Target;
                     } else {
                         // Swap to lower bound and update state
@@ -725,14 +724,13 @@ contract LiquidityCalculator is ILiquidityCalculator {
                 // Swapping token0 -> token1
                 // If price is above range, try to swap to upper bound
                 if (sqrtPriceLast > sqrtUpper) {
-                    sqrtPrice = SqrtPriceMath.getNextSqrtPriceFromAmount0RoundingUp(
-                        sqrtPriceLast,
-                        lastLiquidity,
-                        lastAmount0.mulDiv(MAX_FEE_PIPS - state.feeRate, MAX_FEE_PIPS),
-                        true
-                    );
-                    // If still above range, consume all token0
-                    if (sqrtPrice >= sqrtUpper) {
+                    uint256 netInput = lastAmount0.mulDiv(MAX_FEE_PIPS - state.feeRate, MAX_FEE_PIPS);
+                    uint256 toBound = SqrtPriceMath.getAmount0Delta(sqrtPriceLast, sqrtUpper, lastLiquidity, true);
+                    if (netInput < toBound) {
+                        // This price is strictly between the starting price and the range boundary.
+                        sqrtPrice = SqrtPriceMath.getNextSqrtPriceFromAmount0RoundingUp(
+                            sqrtPriceLast, lastLiquidity, netInput, true
+                        );
                         inputAmount = amount0Target;
                     } else {
                         // Swap to upper bound and update state
