@@ -521,4 +521,34 @@ contract CantinaFixesTriggersTest is RevertHookTest {
         vm.clearMockedCalls();
     }
 
+    // ==================== V4LE-551: reminting modes need durable operator approval ====================
+
+    /// @dev AUTO_RANGE on a directly owned position mints the replacement to the owner, and a per-token
+    ///      approval does not follow it. The audited config accepted the per-token approval and the
+    ///      first remint produced an armed replacement the hook could never act on. The config now
+    ///      needs setApprovalForAll, while an exit-only config (never remints) keeps working with the
+    ///      per-token approval alone.
+    function testV4LE551_DirectRangeRequiresDurableOperatorApproval() public {
+        int24 spacing = poolKey.tickSpacing;
+        IERC721(address(positionManager)).setApprovalForAll(address(hook), false);
+        IERC721(address(positionManager)).approve(address(hook), token3Id);
+        RevertHookState.PositionConfig memory rangeConfig =
+            _buildNonVaultModeConfig(PositionModeFlags.MODE_AUTO_RANGE, true, false, type(int24).min, type(int24).max);
+        vm.expectRevert(abi.encodeWithSignature("Unauthorized()"));
+        hook.setPositionConfig(token3Id, rangeConfig);
+
+        hook.setPositionConfig(
+            token3Id,
+            _buildNonVaultModeConfig(
+                PositionModeFlags.MODE_AUTO_EXIT, false, true, tickLower3 - spacing, tickUpper3 + spacing
+            )
+        );
+        (uint8 exitFlags,,,,,,,,,,,,) = hook.positionConfigs(token3Id);
+        assertEq(exitFlags, PositionModeFlags.MODE_AUTO_EXIT, "exit-only automation needs no durable approval");
+
+        IERC721(address(positionManager)).setApprovalForAll(address(hook), true);
+        hook.setPositionConfig(token3Id, rangeConfig);
+        (uint8 rangeFlags,,,,,,,,,,,,) = hook.positionConfigs(token3Id);
+        assertEq(rangeFlags, PositionModeFlags.MODE_AUTO_RANGE, "the durable approval makes AUTO_RANGE configurable");
+    }
 }

@@ -3495,7 +3495,7 @@ contract RevertHookTest is BaseTest {
         IERC721(address(positionManager)).setApprovalForAll(address(hook), false);
         IERC721(address(positionManager)).approve(address(hook), token2Id);
         RevertHookState.PositionConfig memory config = _buildNonVaultModeConfig(PositionModeFlags.MODE_AUTO_LEND, false, false, type(int24).min, type(int24).max);
-        vm.expectRevert();
+        vm.expectRevert(abi.encodeWithSignature("Unauthorized()"));
         hook.setPositionConfig(token2Id, config);
     }
 
