@@ -527,107 +527,50 @@ contract V4OracleTest is V4ForkTestBase {
             return;
         }
 
-        // Manually calculate expected sqrtPriceX96
-        // Formula: sqrt(price0X96 * Q96 / price1X96) * 2^48
-
-        // Get individual prices from Chainlink (in reference token terms)
-        uint256 price0X96 = _getManualPriceX96(token0);
-        uint256 price1X96 = _getManualPriceX96(token1);
-
-        console.log("Manual price0X96:", price0X96);
-        console.log("Manual price1X96:", price1X96);
-
-        // Calculate expected sqrtPriceX96
-        uint256 priceRatioX96 = price0X96 * Q96 / price1X96;
-        uint256 expectedSqrtPriceX96 = Math.sqrt(priceRatioX96 * Q96);
+        // Expected sqrtPriceX96 rebuilt from the raw feed answers: each leg is the integer square root
+        // of the exact raw-unit ratio scaled by 2^192 (no Q96-floored intermediate, V4LE-511 / V4LE-1146),
+        // the pair price their quotient. Both are exact floors, so the oracle must match to the ulp.
+        uint256 sqrt0 = _expectedSqrtLeg(token0);
+        uint256 sqrt1 = _expectedSqrtLeg(token1);
+        uint256 expectedSqrtPriceX96 = FullMath.mulDiv(sqrt0, Q96, sqrt1);
 
         console.log("Expected sqrtPriceX96:", expectedSqrtPriceX96);
 
-        // Verify they match exactly
-        assertApproxEqRel(
+        assertApproxEqAbs(
             oracleSqrtPriceX96,
-            uint160(expectedSqrtPriceX96), 1e6,
+            uint160(expectedSqrtPriceX96),
+            1,
             string(abi.encodePacked("sqrtPriceX96 mismatch for ", pairName))
         );
 
         // Verify the price is reasonable (non-zero)
         assertTrue(oracleSqrtPriceX96 > 0, "sqrtPriceX96 should be positive");
 
-        // Verify the actual price derived from sqrtPriceX96
-        // price = (sqrtPriceX96 / Q96)^2 = sqrtPriceX96^2 / Q96
-        uint256 derivedPriceX96 = (uint256(oracleSqrtPriceX96) * uint256(oracleSqrtPriceX96)) / Q96;
-        console.log("Derived priceX96 (token0/token1):", derivedPriceX96);
-
-        // The derived price should equal price0X96/price1X96
-        uint256 expectedPriceX96 = price0X96 * Q96 / price1X96;
-
-        // Allow small rounding error (< 0.01% due to sqrt precision)
-        uint256 priceDiff;
-        if (derivedPriceX96 >= expectedPriceX96) {
-            priceDiff = derivedPriceX96 - expectedPriceX96;
-        } else {
-            priceDiff = expectedPriceX96 - derivedPriceX96;
-        }
-
-        uint256 maxAllowedDiff = expectedPriceX96 / 10000; // 0.01%
-        assertTrue(priceDiff <= maxAllowedDiff, "Derived price should match expected within 0.01%");
-
+        console.log("Derived priceX96 (token0/token1):", FullMath.mulDiv(oracleSqrtPriceX96, oracleSqrtPriceX96, Q96));
         console.log("Verified:", pairName, "calculation is correct");
     }
 
-    /// @notice Manually get priceX96 for a token using the same logic as V4Oracle
-    /// @dev Replicates _getReferenceTokenPriceX96 logic for verification
-    /// @param token Token address to get price for
-    /// @return priceX96 Price in Q96 format relative to reference token
-    function _getManualPriceX96(address token) internal view returns (uint256 priceX96) {
-        address referenceToken = v4Oracle.referenceToken();
-
-        // If token is the reference token, price is Q96
-        if (token == referenceToken) {
+    /// @notice Square-root price of `token` in reference-token raw units, from the raw feed answers.
+    /// @dev raw ratio = (answer_token / 10^fd_token / 10^td) / (answer_ref / 10^fd_ref / 10^rd); the
+    ///      Chainlink reference (USD) has answer 1 with no feed decimals; the reference token is the identity.
+    function _expectedSqrtLeg(address token) internal view returns (uint256) {
+        if (token == v4Oracle.referenceToken()) {
             return Q96;
         }
-
-        // Get Chainlink price for the token
-        uint256 chainlinkPriceX96 = _getManualChainlinkPriceX96(token);
-
-        // Get Chainlink price for reference token
-        uint256 chainlinkReferencePriceX96 = _getManualChainlinkPriceX96(referenceToken);
-
-        // Get token decimals
-        (,,, uint8 tokenDecimals,,,,,,) = v4Oracle.feedConfigs(token);
-        uint8 referenceTokenDecimals = v4Oracle.referenceTokenDecimals();
-
-        // Calculate price with decimal adjustment (same as V4Oracle._getReferenceTokenPriceX96)
-        if (referenceTokenDecimals > tokenDecimals) {
-            priceX96 =
-                (10 ** (referenceTokenDecimals - tokenDecimals)) * chainlinkPriceX96 * Q96 / chainlinkReferencePriceX96;
-        } else if (referenceTokenDecimals < tokenDecimals) {
-            priceX96 =
-                chainlinkPriceX96 * Q96 / chainlinkReferencePriceX96 / (10 ** (tokenDecimals - referenceTokenDecimals));
-        } else {
-            priceX96 = chainlinkPriceX96 * Q96 / chainlinkReferencePriceX96;
-        }
+        (uint256 tokenAnswer, uint256 tokenFeedDecimals, uint256 tokenDecimals) = _rawFeed(token);
+        (uint256 referenceAnswer, uint256 referenceFeedDecimals,) = _rawFeed(v4Oracle.referenceToken());
+        uint256 numerator = tokenAnswer * 10 ** (referenceFeedDecimals + v4Oracle.referenceTokenDecimals());
+        uint256 denominator = referenceAnswer * 10 ** (tokenFeedDecimals + tokenDecimals);
+        return Math.sqrt(FullMath.mulDiv(numerator, 2 ** 192, denominator));
     }
 
-    /// @notice Manually get Chainlink price in X96 format
-    /// @param token Token address
-    /// @return Chainlink price in Q96 format
-    function _getManualChainlinkPriceX96(address token) internal view returns (uint256) {
-        address chainlinkReferenceToken = v4Oracle.chainlinkReferenceToken();
-
-        // If token is the chainlink reference token (e.g., 0xdead for USD), return Q96
-        if (token == chainlinkReferenceToken) {
-            return Q96;
+    function _rawFeed(address token) internal view returns (uint256 answer, uint256 feedDecimals, uint256 tokenDecimals) {
+        if (token == v4Oracle.chainlinkReferenceToken()) {
+            return (1, 0, 0);
         }
-
-        // Get feed config
-        (AggregatorV3Interface feed,, uint8 feedDecimals,,,,,,,) = v4Oracle.feedConfigs(token);
-
-        // Get latest price from Chainlink
-        (, int256 answer,,,) = feed.latestRoundData();
-
-        // Convert to Q96 format
-        return uint256(answer) * Q96 / (10 ** feedDecimals);
+        (AggregatorV3Interface feed,, uint8 feedDecimals_, uint8 tokenDecimals_,,,,,,) = v4Oracle.feedConfigs(token);
+        (, int256 answer_,,,) = feed.latestRoundData();
+        return (uint256(answer_), feedDecimals_, tokenDecimals_);
     }
 
     /// @notice Test sqrtPriceX96 symmetry - swapping token order should give inverse
