@@ -980,7 +980,14 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
         if (key.fee == LPFeeLibrary.DYNAMIC_FEE_FLAG) {
             address dripper = liquidationDrippers[address(key.hooks)];
             if (dripper != address(0)) {
-                try ILiquidationDripper(dripper).drip(key) returns (uint256) {} catch {}
+                // Best effort: the drip only credits fees the position has already earned, so a dripper that
+                // reverts, returns nothing or has no code (a retired controller) must not block the
+                // liquidation. A high-level try/catch would still revert in this frame on missing return
+                // data, so the call ignores both its status and its return data (V4LE-1121).
+                bytes memory dripCall = abi.encodeCall(ILiquidationDripper.drip, (key));
+                assembly ("memory-safe") {
+                    pop(call(gas(), dripper, 0, add(dripCall, 32), mload(dripCall), 0, 0))
+                }
             }
         }
         LiquidateState memory state;
