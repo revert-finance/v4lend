@@ -357,4 +357,55 @@ contract CantinaFixesTriggersTest is RevertHookTest {
         _assertPinnedCrossingKeepsExit(ONE_TICK, true);
     }
 
+    // ==================== V4LE-6441: the plan observes the owner's price limit ====================
+
+    /// @dev The auditors' route: 70 thin ranges, so a quote for the full balancing swap runs past the
+    ///      planner's step cap, while the owner's one-bp swap protection stops the real swap inside the
+    ///      first range. The audited planner never saw the limit, reverted Quote_Truncated, failed the
+    ///      action and consumed the node. The plan now stops where the swap stops, so the remint goes
+    ///      through and the route never moves past the owner's limit.
+    function testV4LE6441_RoutedAutoRangeHonoursSwapProtectionStop() public {
+        hook.setMaxTicksFromOracle(1000);
+        IERC721(address(positionManager)).setApprovalForAll(address(hook), true);
+        int24 spacing = poolKey.tickSpacing;
+        PoolKey memory route = PoolKey(currency0, currency1, 0, spacing, IHooks(address(0)));
+        poolManager.initialize(route, Constants.SQRT_PRICE_1_1);
+        for (uint256 i; i < 70; ++i) {
+            int24 lower = int24(int256(i)) * spacing;
+            positionManager.mint(
+                route, lower, lower + spacing, 1e15, type(uint256).max, type(uint256).max, address(this),
+                block.timestamp, Constants.ZERO_BYTES
+            );
+        }
+        _setBidirectionalRoute(route);
+
+        RevertHookState.PositionConfig memory config = _emptyConfig();
+        config.modeFlags = PositionModeFlags.MODE_AUTO_RANGE;
+        config.autoRangeLowerLimit = 0;
+        config.autoRangeUpperLimit = 0;
+        config.autoRangeLowerDelta = -spacing;
+        config.autoRangeUpperDelta = spacing;
+        hook.setPositionConfig(token3Id, config);
+        hook.setSwapProtectionConfig(token3Id, 1, 1);
+        (, uint128 multiplier1) = hook.swapProtectionConfigs(token3Id);
+        (uint160 routePriceBefore,,,) = poolManager.getSlot0(route.toId());
+        uint160 limit = uint160(FullMath.mulDiv(routePriceBefore, multiplier1, Q64_TEST));
+        uint256 nextTokenId = positionManager.nextTokenId();
+
+        vm.recordLogs();
+        // token3 leaves [-60, 60] upwards: all token1, the replacement needs a 1->0 swap on the route
+        _swapToTick(tickUpper3 + spacing / 2, false);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        assertFalse(
+            _sawHookActionFailed(logs, token3Id, RevertHookState.Mode.AUTO_RANGE), "routed auto range must succeed"
+        );
+        assertEq(positionManager.getPositionLiquidity(token3Id), 0, "old position emptied");
+        assertEq(positionManager.nextTokenId(), nextTokenId + 1, "replacement minted");
+        assertGt(positionManager.getPositionLiquidity(nextTokenId), 0, "replacement holds liquidity");
+        (uint160 routePriceAfter,,,) = poolManager.getSlot0(route.toId());
+        assertGt(routePriceAfter, routePriceBefore, "the balancing swap ran on the route");
+        assertLe(routePriceAfter, limit, "the route stops at the owner's price limit");
+        _verifyNoLeftoverBalances("routed auto range");
+    }
+
 }
