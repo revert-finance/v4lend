@@ -664,4 +664,64 @@ contract CantinaFixesDispatchTest is RevertHookTest {
             assertEq(_count(logs, DISARMED_TOPIC, traps[i]), 1, "disarmed event");
         }
     }
+
+    // ==================== item 14 (V4LE-392): requeue at the gas floor ====================
+
+    // enough for exactly one exit: above the floor at the first dispatch, below it after
+    uint256 internal constant ONE_EXIT_GAS = 3_850_000;
+
+    /// @dev Two exits at one tick and gas for one: the first executes, the second is requeued
+    ///      with the cursor before the tick and executes on the next swap. On f6d0fb4 both ran
+    ///      (an exit costs ~0.5M); the second one being left armed is the fix.
+    function testV4LE392_RequeueAtTheFloorKeepsTheSecondExitArmed() public {
+        hook.setMaxTicksFromOracle(1000);
+        int24 lower = _lowerExit();
+        hook.setPositionConfig(token2Id, _exitConfig(lower, type(int24).max));
+        hook.setPositionConfig(token3Id, _exitConfig(lower, type(int24).max));
+        vm.roll(vm.getBlockNumber() + 1);
+
+        assertTrue(_swapWithGas(true, 7e17, ONE_EXIT_GAS), "the swap lands");
+        bool firstRan = _liquidity(token3Id) == 0;
+        bool secondRan = _liquidity(token2Id) == 0;
+        assertTrue(firstRan != secondRan, "exactly one exit ran with one budget");
+        uint256 waiting = firstRan ? token2Id : token3Id;
+        assertGt(_lastActivated(waiting), 0, "the other stays armed");
+        assertTrue(hook.tickLowerLasts(poolId) > lower, "the cursor rests before the tick");
+
+        _swap(true, 2e16);
+        assertEq(_liquidity(waiting), 0, "the requeued exit fires on the next swap");
+    }
+
+    /// @dev Vault-backed stop-loss across a sweep of swap gas limits: the crossing either reverts
+    ///      (nothing consumed) or executes; it is never voided (node gone, liquidity intact). On
+    ///      f6d0fb4 the fail-open transform forwarded all gas and a limit sized to starve the
+    ///      action left the swap landing with the node consumed.
+    function testV4LE392_VaultStopLossIsNeverVoidedAcrossGasLimits() public {
+        hook.setMaxTicksFromOracle(1000);
+        MockRemintVault vault = _vaultHeld(token2Id);
+        hook.setPositionConfig(token2Id, _exitConfig(_lowerExit(), type(int24).max));
+        UnlockSwapper swapper = _swapper();
+        uint128 liquidity = _liquidity(token2Id);
+        (, uint32 lowerTicks,) = hook.lowerTriggerAfterSwap(poolId);
+        vm.roll(vm.getBlockNumber() + 1);
+
+        bool executedOnce;
+        for (uint256 gas = 1_500_000; gas <= 4_500_000; gas += 50_000) {
+            uint256 snapshot = vm.snapshotState();
+            bool ok = swapper.swap(poolKey, true, 7e17, gas);
+            if (!ok) {
+                assertEq(_liquidity(token2Id), liquidity, "a reverted swap consumes nothing");
+            } else if (_liquidity(token2Id) == liquidity) {
+                (, uint32 lowerTicksAfter,) = hook.lowerTriggerAfterSwap(poolId);
+                assertEq(lowerTicksAfter, lowerTicks, "a swap that lands without executing leaves the node armed");
+                assertGt(_lastActivated(token2Id), 0);
+            } else {
+                assertEq(_liquidity(token2Id), 0, "executed");
+                assertEq(vault.transforms(), 1);
+                executedOnce = true;
+            }
+            vm.revertToState(snapshot);
+        }
+        assertTrue(executedOnce, "the sweep reaches a funded crossing");
+    }
 }
