@@ -1311,8 +1311,7 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
         // Only the portion above the daily bootstrap allowance was unsettled.
         uint256 unsettled = inflow > dailyLendIncreaseLimitMin ? inflow - dailyLendIncreaseLimitMin : 0;
         if (assets > unsettled) {
-            uint256 quota = _calculateDailyLimit(newLendExchangeRateX96, dailyDebtIncreaseLimitMin, MAX_DAILY_DEBT_INCREASE_X32);
-            dailyDebtIncreaseLimitLeft = Math.min(dailyDebtIncreaseLimitLeft, quota);
+            _capDailyDebtIncreaseLimit(newLendExchangeRateX96);
         }
 
         SafeERC20.safeTransfer(IERC20(asset), receiver, assets);
@@ -1523,13 +1522,23 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
             lastLendExchangeRateX96 = newLendExchangeRateX96;
             emit ExchangeRateUpdate(newDebtExchangeRateX96, newLendExchangeRateX96);
 
-            // the same-day lend allowance was sized on claims that were just written off: never let a
-            // later deposit consume more than a fresh day's allowance on the surviving claims would grant
+            // the same-day allowances were sized on claims that were just written off: never let a later
+            // deposit or borrow consume more than a fresh day's allowance on the surviving claims would grant
             uint256 allowance =
                 _calculateDailyLimit(newLendExchangeRateX96, dailyLendIncreaseLimitMin, MAX_DAILY_LEND_INCREASE_X32);
             if (dailyLendIncreaseLimitLeft > allowance) {
                 dailyLendIncreaseLimitLeft = allowance;
             }
+            _capDailyDebtIncreaseLimit(newLendExchangeRateX96);
+        }
+    }
+
+    // caps the day's remaining debt quota at a fresh day's allowance on the settled supply that survives
+    // a withdrawal or a lender write-down (V4LE-270)
+    function _capDailyDebtIncreaseLimit(uint256 newLendExchangeRateX96) internal {
+        uint256 quota = _calculateDailyLimit(newLendExchangeRateX96, dailyDebtIncreaseLimitMin, MAX_DAILY_DEBT_INCREASE_X32);
+        if (dailyDebtIncreaseLimitLeft > quota) {
+            dailyDebtIncreaseLimitLeft = quota;
         }
     }
 
