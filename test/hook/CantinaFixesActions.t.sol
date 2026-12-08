@@ -676,3 +676,92 @@ contract CantinaFixesActionsTest is RevertHookTest {
         }
     }
 }
+
+/// @notice V4LE-783, lease-controller twin: the rent accrued while an LP was in range is dripped to
+///         that LP before a hook-owned swap moves the price, not to whoever is in range afterwards.
+contract CantinaFixesActionsLeaseTest is HookLeaseControllerTest {
+    using EasyPosm for IPositionManager;
+    using StateLibrary for IPoolManager;
+
+    /// @dev Inverts the auditors' PoC: incumbent LP in range, a staged range just above it, and a
+    ///      config-time AUTO_LEVERAGE whose same-pool swap carries the price into the staged range
+    ///      before any liquidity touch. Fails on f6d0fb4: the first checkpoint was the leverage's
+    ///      liquidity add, after the swap, so the staged range took the incumbent's rent.
+    function testV4LE783_LeaseDripPaysIncumbentBeforeHookOwnedSwap() public {
+        // zero LP fee: the only token1 the ranges can earn is the lease rent
+        HookLeaseController.PoolLeaseConfig memory config = _defaultConfig();
+        config.normalLpFee = 0;
+        leaseController.configurePool(leasePoolKey, config);
+        v4Oracle.setPoolKey(Currency.unwrap(currency0), Currency.unwrap(currency1), leasePoolKey);
+
+        (uint256 incumbentId,) = _mintRange(-60, 60, 200e18); // in range at tick 0, with the fixture's full range
+        (uint256 stagedId,) = _mintRange(60, 600, 1000e18); // out of range until the price rises past 60
+        (uint256 collateralId,) = _mintRange(600, 1200, 100e18); // pure token0 wherever the swap lands
+
+        V4Vault lendVault = new V4Vault(
+            "Local lending vault",
+            "lLOCAL",
+            address(token1),
+            positionManager,
+            new InterestRateModel(0, 0, 0, 0),
+            v4Oracle,
+            NativeWrapper(payable(address(positionManager))).WETH9()
+        );
+        uint32 collateralFactor = uint32(uint256(2 ** 32) * 9 / 10);
+        lendVault.setTokenConfig(address(token0), collateralFactor, type(uint32).max);
+        lendVault.setTokenConfig(address(token1), collateralFactor, type(uint32).max);
+        lendVault.setHookAllowList(address(hook), true);
+        lendVault.setTransformer(address(hook), true);
+        lendVault.setLimits(0, 100e18, 100e18, 100e18, 100e18);
+        hook.setVault(address(lendVault));
+        token1.approve(address(lendVault), 10e18);
+        lendVault.deposit(10e18, address(this));
+        IERC721(address(positionManager)).approve(address(lendVault), collateralId);
+        lendVault.create(collateralId, address(this));
+        lendVault.approveTransform(collateralId, address(hook), true);
+        v4Oracle.setMockPositionValue(1000e18);
+
+        // rent accrues with the incumbent in range and no pool touch in between
+        _startLease(lesseeA, address(lesseeSwapper), 1e18, 0.2e18);
+        uint256 rentPerSecond = leaseController.rentPerSecond(leasePoolId);
+        vm.warp(block.timestamp + 1800);
+        uint256 rent = rentPerSecond * 1800;
+        uint256 net = rent - rent * PROTOCOL_FEE_BPS / 10_000;
+
+        // config-time leverage: borrow token1, sell it for token0 in this pool, add to the collateral
+        RevertHookState.PositionConfig memory leverage;
+        leverage.modeFlags = PositionModeFlags.MODE_AUTO_LEVERAGE;
+        leverage.autoExitTickLower = type(int24).min;
+        leverage.autoExitTickUpper = type(int24).max;
+        leverage.autoLeverageTargetBps = 50;
+        uint256 poolManagerBefore = token1.balanceOf(address(poolManager));
+        hook.setPositionConfig(collateralId, leverage);
+
+        (, int24 tick,,) = poolManager.getSlot0(leasePoolId);
+        assertGt(tick, 60, "the hook-owned swap carried the price into the staged range");
+        (uint256 debt,,,,) = lendVault.loanInfo(collateralId);
+        assertGt(debt, 0, "levered");
+        (,,,,,, uint256 pending) = leaseController.getPoolLeaseState(leasePoolId);
+        assertEq(pending, 0, "the whole accrual dripped");
+
+        // the drip went to the set in range while the rent accrued
+        uint256 incumbentRent = _collectToken1(incumbentId);
+        uint256 stagedRent = _collectToken1(stagedId);
+        assertApproxEqRel(incumbentRent, net * 2 / 3, 1e14, "incumbent paid its share (200 of 300 in range)");
+        assertEq(stagedRent, 0, "the staged range earned nothing");
+        assertGe(token1.balanceOf(address(poolManager)) + incumbentRent, poolManagerBefore + net - debt, "rent donated");
+    }
+
+    function _mintRange(int24 lower, int24 upper, uint128 liquidity) internal returns (uint256 id, BalanceDelta delta) {
+        return positionManager.mint(
+            leasePoolKey, lower, upper, liquidity, type(uint256).max, type(uint256).max, address(this),
+            block.timestamp, Constants.ZERO_BYTES
+        );
+    }
+
+    function _collectToken1(uint256 id) internal returns (uint256 amount) {
+        uint256 before = token1.balanceOf(address(this));
+        positionManager.decreaseLiquidity(id, 0, 0, 0, address(this), block.timestamp, Constants.ZERO_BYTES);
+        return token1.balanceOf(address(this)) - before;
+    }
+}
