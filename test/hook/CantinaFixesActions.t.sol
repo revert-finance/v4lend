@@ -421,6 +421,43 @@ contract CantinaFixesActionsTest is RevertHookTest {
 
     // ==================== V4LE-2999: custody change during the walk ====================
 
+    /// @dev The NFT changed hands after the deposit (an intermediary's custody window). At zero
+    ///      tolerance the withdraw re-enters by remint, which needs no approval on the old NFT: it
+    ///      must not run and mint the principal to the current holder. The action is deferred
+    ///      (node kept, nothing redeemed, no replacement NFT) and the recorded depositor withdraws
+    ///      afterwards. Fails on f6d0fb4: the withdraw ran and the replacement NFT holding the
+    ///      principal was minted to the custodian.
+    function testV4LE2999_CustodyChangeDefersAndDepositorRecovers() public {
+        uint256 id = _mintAutoLendPosition(0);
+        _swap(true, 20e17); // the token0 deposit trigger fires
+        (,,,, uint256 shares,,,) = hook.positionStates(id);
+        assertGt(shares, 0, "lent");
+        address custodian = makeAddr("custodian");
+        IERC721(address(positionManager)).transferFrom(address(this), custodian, id);
+        (, uint32 upperBefore,) = hook.upperTriggerAfterSwap(poolId);
+        uint256 nextTokenId = positionManager.nextTokenId();
+
+        vm.recordLogs();
+        _moveTickUpUntil(tickLower2, 5e16, 100); // back at the range: the withdraw fires
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+
+        assertFalse(_sawActionFailed(logs, id), "deferred, not consumed");
+        (,,,, uint256 sharesAfter,,,) = hook.positionStates(id);
+        assertEq(sharesAfter, shares, "nothing redeemed while the NFT is in foreign custody");
+        assertEq(positionManager.nextTokenId(), nextTokenId, "no replacement NFT minted to the holder");
+        assertEq(_deferrals(id), 1);
+        (, uint32 upperAfter,) = hook.upperTriggerAfterSwap(poolId);
+        assertEq(upperAfter, upperBefore, "withdraw node kept");
+        assertEq(currency0.balanceOf(custodian), 0, "holder received nothing");
+
+        uint256 depositor0Before = currency0.balanceOf(address(this));
+        hook.autoLendForceExit(id);
+        (,,,, sharesAfter,,,) = hook.positionStates(id);
+        assertEq(sharesAfter, 0, "depositor withdrew");
+        assertGt(currency0.balanceOf(address(this)) - depositor0Before, 0, "and was paid");
+        assertEq(currency0.balanceOf(custodian), 0);
+    }
+
     // ==================== V4LE-829: partial repayment vs minLoanSize ====================
 
     /// @dev A deleverage whose planned repayment would leave 0 < debt < minLoanSize is clamped to
