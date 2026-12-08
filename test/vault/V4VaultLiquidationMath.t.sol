@@ -74,7 +74,7 @@ contract V4VaultLiquidationMathTest is BaseTest {
     }
 
     function testV4LE1214_DepositsCloseBelowResolutionFloor() public {
-        harness.setRate(harness.MIN_LEND_EXCHANGE_RATE_X96() - 1);
+        harness.setRate(2 ** 64 - 1); // MIN_LEND_EXCHANGE_RATE_X96 (Q96 >> 32) minus one
         assertEq(harness.maxDeposit(address(this)), 0);
         assertEq(harness.maxMint(address(this)), 0);
         vm.expectRevert(abi.encodeWithSignature("InvalidConfig()"));

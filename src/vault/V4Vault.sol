@@ -170,9 +170,12 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
     }
     uint256 public globalLendLimit;
 
+    // highest static LP fee a collateral pool may carry (1%); dynamic-fee pools are bounded by their controller
+    uint24 internal constant MAX_COLLATERAL_LP_FEE = 10_000;
+    // lend exchange rate below which deposits are closed (resolution floor of the lender write-down)
+    uint256 internal constant MIN_LEND_EXCHANGE_RATE_X96 = Q96 >> 32;
+
     // minimal size of loan (to protect from non-liquidatable positions because of gas-cost)
-    uint24 public constant MAX_COLLATERAL_LP_FEE = 10_000;
-    uint256 public constant MIN_LEND_EXCHANGE_RATE_X96 = Q96 >> 32;
     uint256 public override minLoanSize;
 
     // daily lend increase limit handling
