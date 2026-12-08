@@ -7,12 +7,12 @@
   "6_auction_nonWinner_tickMove": "99614",
   "7_auction_winner_tickMove": "102222",
   "8_auction_nonWinner_dripDue": "141250",
-  "automation_autoCollect": "442275",
-  "automation_autoExit": "487861",
-  "automation_autoLendDeposit": "863863",
+  "automation_autoCollect": "442406",
+  "automation_autoExit": "487890",
+  "automation_autoLendDeposit": "863892",
   "automation_autoLendForceExit": "93877",
   "automation_autoLendWithdrawMaximumSwap": "649554",
-  "automation_autoRange": "1166152",
-  "automation_deleverageMaximumSwap": "869713",
-  "automation_leverageUpConfig": "1262014"
+  "automation_autoRange": "1166181",
+  "automation_deleverageMaximumSwap": "869742",
+  "automation_leverageUpConfig": "1262075"
 }

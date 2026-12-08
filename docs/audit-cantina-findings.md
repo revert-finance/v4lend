@@ -244,3 +244,7 @@ The ~3,000 gas added to every dispatched action is the PositionManager delta che
 The production size check at `e5f1c13` measured 16,615 runtime bytes for
 `RevertHookCollectActions` (7,961 bytes free). All other hook-family runtimes match the table above.
 The largest is `RevertHookAutoLendActions` at 24,344 bytes (232 bytes free).
+
+Foundry 1.5.0 passed all 3,533 tests in 87 suites, including the three regressions above.
+The fork suites used cached mainnet state and a local Anvil fork at block 23,248,232, verified
+against the upstream block hash. The full run refreshed the swap gas profile.
