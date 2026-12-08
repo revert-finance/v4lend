@@ -239,7 +239,7 @@ contract RevertHookTest is BaseTest {
                 autoLeverageTargetBps: 0
             })
         );
-        IERC721(address(positionManager)).approve(address(hook), token3Id);
+        (uint32 lowerConfigured, uint32 upperConfigured) = _getTriggerListSizes();
 
         // Assert that token3Id position has > 0 liquidity after swap (out of range)
         uint128 token3Liquidity = positionManager.getPositionLiquidity(token3Id);
@@ -256,6 +256,7 @@ contract RevertHookTest is BaseTest {
         // Perform swap to activate auto range
         uint256 amountIn = 7e17;
         vm.roll(vm.getBlockNumber() + 1);
+        vm.recordLogs();
         BalanceDelta swapDelta = swapRouter.swapExactTokensForTokens({
             amountIn: amountIn,
             amountOutMin: 0,
@@ -267,6 +268,7 @@ contract RevertHookTest is BaseTest {
         });
 
         vm.snapshotGasLastCall("SwapGasProfile", "automation_autoRange");
+        Vm.Log[] memory logs = vm.getRecordedLogs();
         // Assert swap was successful
         assertEq(int256(swapDelta.amount0()), -int256(amountIn), "Swap should consume amountIn token0");
 
@@ -314,6 +316,22 @@ contract RevertHookTest is BaseTest {
                 newTickLower != initialTickLower || newTickUpper != initialTickUpper,
                 "New position should have a different range than the old position"
             );
+
+            // The replacement must carry the automation, not just the liquidity: configured,
+            // activated and armed on both sides (V4LE-551 leaves it disarmed without operator approval).
+            assertFalse(
+                _sawIndexedTokenEvent(logs, keccak256("AutomationDisarmed(uint256)"), newTokenId),
+                "replacement must not be disarmed"
+            );
+            (uint8 newFlags,,,,,,,,,,,,) = hook.positionConfigs(newTokenId);
+            assertEq(newFlags, PositionModeFlags.MODE_AUTO_RANGE, "replacement keeps the AUTO_RANGE config");
+            (,, uint32 newActivated,,,,,) = hook.positionStates(newTokenId);
+            assertGt(newActivated, 0, "replacement is activated");
+            (uint8 oldFlags,,,,,,,,,,,,) = hook.positionConfigs(token3Id);
+            assertEq(oldFlags, PositionModeFlags.MODE_NONE, "old token is disabled");
+            (uint32 lowerAfter, uint32 upperAfter) = _getTriggerListSizes();
+            assertEq(lowerAfter, lowerConfigured, "replacement re-arms the lower range trigger");
+            assertEq(upperAfter, upperConfigured, "replacement re-arms the upper range trigger");
         }
 
         // Verify hook contract has no leftover token balances
@@ -1131,7 +1149,6 @@ contract RevertHookTest is BaseTest {
                 autoLeverageTargetBps: 0
             })
         );
-        IERC721(address(positionManager)).approve(address(hook), token3Id);
         (uint32 lowerConfigured, uint32 upperConfigured) = _getTriggerListSizes();
         assertEq(lowerConfigured, lowerInitial + 1, "AUTO_RANGE config should add the lower trigger");
         assertEq(upperConfigured, upperInitial + 1, "opposite exit is armed");
@@ -5760,9 +5777,7 @@ contract RevertHookTest is BaseTest {
         int24 rangeLower = tickLower3 - spacing;
         int24 exitLower = tickLower3 - 3 * spacing;
 
-
         uint256 nextTokenIdBefore = positionManager.nextTokenId();
-        IERC721(address(positionManager)).approve(address(hook), token3Id);
 
         hook.setPositionConfig(
             token3Id,
