@@ -105,6 +105,86 @@ contract MockRemintVault {
     }
 }
 
+/// @dev Direct PoolManager locker: one or two swaps inside its own unlock, optionally with a gas
+///      limit on the swap call (V4LE-392) or a 1-wei PositionManager debit left open across the
+///      crossing swap (V4LE-236). Settles whatever net delta the unlock leaves it with.
+contract UnlockSwapper is IUnlockCallback {
+    enum Kind {
+        PLAIN,
+        FOREIGN_DELTA,
+        ROUND_TRIP
+    }
+
+    IPoolManager internal immutable poolManager;
+    IPositionManager internal immutable positionManager;
+
+    constructor(IPoolManager _poolManager, IPositionManager _positionManager) {
+        poolManager = _poolManager;
+        positionManager = _positionManager;
+    }
+
+    /// @return ok Whether the swap call itself succeeded (a failed swap leaves nothing to settle).
+    function swap(PoolKey memory key, bool zeroForOne, uint256 amountIn, uint256 gas) external returns (bool ok) {
+        return abi.decode(poolManager.unlock(abi.encode(Kind.PLAIN, key, zeroForOne, amountIn, gas)), (bool));
+    }
+
+    function swapWithForeignDelta(PoolKey memory key, bool zeroForOne, uint256 amountIn) external {
+        poolManager.unlock(abi.encode(Kind.FOREIGN_DELTA, key, zeroForOne, amountIn, uint256(0)));
+    }
+
+    function roundTrip(PoolKey memory key, uint256 amountDown, uint256 amountUp) external {
+        poolManager.unlock(abi.encode(Kind.ROUND_TRIP, key, true, amountDown, amountUp));
+    }
+
+    function unlockCallback(bytes calldata data) external returns (bytes memory) {
+        require(msg.sender == address(poolManager), "not pm");
+        (Kind kind, PoolKey memory key, bool zeroForOne, uint256 amountIn, uint256 extra) =
+            abi.decode(data, (Kind, PoolKey, bool, uint256, uint256));
+        bool ok = true;
+        if (kind == Kind.ROUND_TRIP) {
+            _swap(key, true, amountIn, gasleft());
+            _swap(key, false, extra, gasleft());
+        } else {
+            if (kind == Kind.FOREIGN_DELTA) {
+                // The auditors' shape: a bare TAKE through the shared PositionManager leaves it
+                // one wei in debt while the crossing swap runs.
+                bytes[] memory params = new bytes[](1);
+                params[0] = abi.encode(key.currency0, address(this), uint256(1));
+                positionManager.modifyLiquiditiesWithoutUnlock(abi.encodePacked(uint8(Actions.TAKE)), params);
+            }
+            ok = _swap(key, zeroForOne, amountIn, extra == 0 ? gasleft() : extra);
+            if (kind == Kind.FOREIGN_DELTA) {
+                poolManager.sync(key.currency0);
+                IERC20(Currency.unwrap(key.currency0)).transfer(address(poolManager), 1);
+                poolManager.settleFor(address(positionManager));
+            }
+        }
+        _settle(key.currency0);
+        _settle(key.currency1);
+        return abi.encode(ok);
+    }
+
+    function _swap(PoolKey memory key, bool zeroForOne, uint256 amountIn, uint256 gas) internal returns (bool ok) {
+        SwapParams memory params = SwapParams({
+            zeroForOne: zeroForOne,
+            amountSpecified: -int256(amountIn),
+            sqrtPriceLimitX96: zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
+        });
+        (ok,) = address(poolManager).call{gas: gas}(abi.encodeCall(IPoolManager.swap, (key, params, "")));
+    }
+
+    function _settle(Currency currency) internal {
+        int256 delta = TransientStateLibrary.currencyDelta(poolManager, address(this), currency);
+        if (delta < 0) {
+            poolManager.sync(currency);
+            IERC20(Currency.unwrap(currency)).transfer(address(poolManager), uint256(-delta));
+            poolManager.settle();
+        } else if (delta > 0) {
+            poolManager.take(currency, address(this), uint256(delta));
+        }
+    }
+}
+
 /// @notice Regression tests for the dispatch / walk items of the Cantina remediation review
 ///         (reviews walk.md, gate.md, triggers.md). Fixtures from test/hook/RevertHook.t.sol:
 ///         token2Id and token3Id are two-tick positions around the start price; a 7e17 swap
@@ -407,5 +487,38 @@ contract CantinaFixesDispatchTest is RevertHookTest {
         assertEq(_count(logs, FAILED_DETAIL_TOPIC, token2Id), 1, "consumed with the detailed event");
         assertEq(_count(logs, DISARMED_TOPIC, token2Id), 1, "no live node is armed: disarmed");
         assertEq(_lastActivated(token2Id), 0);
+    }
+
+    function _swapper() internal returns (UnlockSwapper swapper) {
+        swapper = new UnlockSwapper(poolManager, positionManager);
+        IERC20(Currency.unwrap(currency0)).transfer(address(swapper), 20e18);
+        IERC20(Currency.unwrap(currency1)).transfer(address(swapper), 20e18);
+    }
+
+    // ==================== item 2 (V4LE-236): a foreign PositionManager delta skips the walk ====================
+
+    /// @dev The auditors' PoC shape: a locker leaves the PositionManager 1 wei in debt, then
+    ///      swaps across the victim's trigger. The V4LE-236 refusal in modifyLiquiditiesWithPair
+    ///      made the action fail and the node be consumed; the walk must instead pop nothing and
+    ///      resume on the next clean swap.
+    function testV4LE236_ForeignPositionManagerDeltaLeavesTheTriggerArmed() public {
+        hook.setMaxTicksFromOracle(1000);
+        hook.setPositionConfig(token2Id, _exitConfig(_lowerExit(), type(int24).max));
+        UnlockSwapper swapper = _swapper();
+        (, uint32 lowerTicks,) = hook.lowerTriggerAfterSwap(poolId);
+
+        vm.roll(vm.getBlockNumber() + 1);
+        vm.recordLogs();
+        swapper.swapWithForeignDelta(poolKey, true, 7e17);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        assertLe(_bucket(), _lowerExit(), "the attacker's swap reached the trigger bucket (fires at-or-below)");
+        assertGt(_liquidity(token2Id), 0, "liquidity untouched");
+        assertEq(_count(logs, FAILED_TOPIC, token2Id) + _count(logs, FAILED_DETAIL_TOPIC, token2Id), 0, "nothing consumed");
+        (, uint32 lowerTicksAfter,) = hook.lowerTriggerAfterSwap(poolId);
+        assertEq(lowerTicksAfter, lowerTicks, "the node stays armed");
+        assertGt(_lastActivated(token2Id), 0);
+
+        _swap(true, 2e16);
+        assertEq(_liquidity(token2Id), 0, "the exit fires on the next clean swap");
     }
 }
