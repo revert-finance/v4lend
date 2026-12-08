@@ -138,7 +138,17 @@ contract RevertHookDispatchActions is RevertHookLookupBase {
                 errorSelector := mload(0)
             }
         }
-        if (_isEnvironmental(errorSelector)) return DispatchStatus.DEFERRED;
+        // CollateralFail can only come from the vault's own frame here: V4Vault.transform runs
+        // _requireLoanIsHealthy after the transformer returns, and an action that reverted inside
+        // the transform surfaces as TransformFailed instead. An environmental deferral inside the
+        // action (_runVaultAction swallowed it and returned cleanly) leaves the loan unchanged, so
+        // on a loan that is already unhealthy - a gap past a debt-bearing stop-loss, exactly when
+        // the exit that would repay it matters - that check reverts and would roll the transient
+        // DEFERRED back into a consumption. Treat it as environmental; the deferral budget bounds
+        // the retries.
+        if (_isEnvironmental(errorSelector) || errorSelector == CollateralFail.selector) {
+            return DispatchStatus.DEFERRED;
+        }
         if (mode == Mode.AUTO_LEVERAGE) autoLeverageNeedsAttention[id] = true;
         emit HookActionFailed(id, mode);
         return DispatchStatus.CONSUMED;

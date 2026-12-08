@@ -293,4 +293,23 @@ contract CantinaFixesDispatchTest is RevertHookTest {
         // the stand-in vault cannot borrow, so the attempt failed and left the attention flag
         assertTrue(hook.autoLeverageNeedsAttention(replacement));
     }
+
+    // ==================== item 3: the vault's health check after a deferred action ====================
+
+    /// @dev V4Vault.transform runs _requireLoanIsHealthy after the transformer returns. When the
+    ///      action deferred (environmental, loan unchanged) on a loan that is already unhealthy,
+    ///      that check reverts CollateralFail and, before the fix, turned the deferral into a
+    ///      consumption (walk.md new bug 1). The node must survive and fire once the vault lets
+    ///      the exit through.
+    function testVaultHealthCheckRevertAfterADeferredActionKeepsTheTrigger() public {
+        _mockedVaultExit(abi.encodeWithSignature("CollateralFail()"));
+        _swap(true, 7e17);
+        assertGt(_liquidity(token2Id), 0, "deferred: liquidity untouched");
+        assertGt(_lastActivated(token2Id), 0, "deferred: position still active");
+        assertEq(_deferrals(token2Id), 1, "an attempted action counts one deferral");
+
+        vm.clearMockedCalls();
+        _swap(true, 2e16);
+        assertEq(_liquidity(token2Id), 0, "the exit fires on the next swap");
+    }
 }
