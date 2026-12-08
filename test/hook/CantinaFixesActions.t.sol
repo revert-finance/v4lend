@@ -423,6 +423,32 @@ contract CantinaFixesActionsTest is RevertHookTest {
 
     // ==================== V4LE-829: partial repayment vs minLoanSize ====================
 
+    /// @dev A deleverage whose planned repayment would leave 0 < debt < minLoanSize is clamped to
+    ///      land exactly on the minimum. Fails on f6d0fb4: the vault refused the repayment and the
+    ///      action failed with the debt untouched.
+    function testV4LE829_DeleverageLandsOnMinimumLoanSize() public {
+        V4Vault lendVault = _deployLendVault(currency0, 0.05 ether);
+        IERC20(Currency.unwrap(currency0)).approve(address(lendVault), 1e18);
+        lendVault.deposit(1e18, address(this));
+        IERC721(address(positionManager)).approve(address(lendVault), token2Id);
+        lendVault.create(token2Id, address(this));
+        lendVault.approveTransform(token2Id, address(hook), true);
+        v4Oracle.setMockPositionValue(0.6 ether);
+        lendVault.borrow(token2Id, 0.1 ether);
+        uint128 liquidityBefore = positionManager.getPositionLiquidity(token2Id);
+
+        vm.recordLogs();
+        hook.setPositionConfig(token2Id, _autoLeverageConfig(500)); // target far below the current ratio
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+
+        assertFalse(_sawActionFailed(logs, token2Id));
+        assertTrue(_sawTopic(logs, RevertHookState.AutoLeverage.selector, token2Id), "deleveraged");
+        (uint256 debt,,,,) = lendVault.loanInfo(token2Id);
+        assertEq(debt, lendVault.minLoanSize(), "repayment clamped onto the minimum loan size");
+        assertLt(positionManager.getPositionLiquidity(token2Id), liquidityBefore, "collateral reduced");
+        assertFalse(hook.autoLeverageNeedsAttention(token2Id));
+    }
+
     // ==================== V4LE-1479: price-limited debt exit ====================
 
     // ==================== helpers ====================
