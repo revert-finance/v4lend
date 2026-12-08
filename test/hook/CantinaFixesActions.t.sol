@@ -203,6 +203,82 @@ contract CantinaFixesActionsTest is RevertHookTest {
 
     // ==================== V4LE-740: collect on an inactive position ====================
 
+    /// @dev The auditors' scenario: AUTO_COLLECT|AUTO_EXIT position deactivated by a partial removal
+    ///      below the value minimum (config kept, no node), fees accrue, the price crosses the exit.
+    ///      autoCollect must not compound and re-arm the exit behind the cursor; the owner's own add
+    ///      is refused while the exit is satisfied. Fails on f6d0fb4: autoCollect compounded the
+    ///      fees, reactivated the position and armed a dormant exit node.
+    function testV4LE740_InactiveCollectDoesNotRearmCrossedExit() public {
+        int24 s = poolKey.tickSpacing;
+        hook.setPositionConfig(
+            token2Id,
+            _buildNonVaultModeConfig(
+                PositionModeFlags.MODE_AUTO_COLLECT | PositionModeFlags.MODE_AUTO_EXIT,
+                false,
+                true,
+                tickLower2 - s,
+                type(int24).max
+            )
+        );
+        IERC721(address(positionManager)).approve(address(hook), token2Id);
+        (, uint32 lowerBefore,) = hook.lowerTriggerAfterSwap(poolId);
+
+        v4Oracle.setMockPositionValue(0.001 ether);
+        uint128 step = positionManager.getPositionLiquidity(token2Id) / 20;
+        positionManager.decreaseLiquidity(token2Id, step, 0, 0, address(this), block.timestamp, "");
+        (,, uint32 lastActivated,,,,,) = hook.positionStates(token2Id);
+        assertEq(lastActivated, 0, "deactivated below the value minimum");
+        (, uint32 lowerInactive,) = hook.lowerTriggerAfterSwap(poolId);
+        assertEq(lowerInactive, lowerBefore - 1, "exit node removed while inactive");
+
+        // fees accrue while inactive, then the price crosses the exit
+        _swapHookedPoolBothWays(1e17);
+        _swap(true, 12e17);
+        assertLt(_currentTick(), tickLower2 - s, "price past the exit");
+        v4Oracle.setMockPositionValue(1 ether);
+
+        uint128 liquidityBefore = positionManager.getPositionLiquidity(token2Id);
+        uint256[] memory ids = new uint256[](1);
+        ids[0] = token2Id;
+        vm.prank(makeAddr("keeper"));
+        hook.autoCollect(ids);
+
+        assertEq(positionManager.getPositionLiquidity(token2Id), liquidityBefore, "nothing compounded");
+        (,, lastActivated,,,,,) = hook.positionStates(token2Id);
+        assertEq(lastActivated, 0, "still inactive");
+        (, uint32 lowerAfter,) = hook.lowerTriggerAfterSwap(poolId);
+        assertEq(lowerAfter, lowerInactive, "no dormant exit node armed");
+
+        vm.expectRevert(_afterAddLiquidityRevert(abi.encodeWithSignature("TriggerAlreadySatisfied()")));
+        _increaseRaw(token2Id, step);
+    }
+
+    /// @dev Positive control for the dispatch-scope half of the fix: an add the hook performs inside
+    ///      its own dispatch (the restore after a failed lend deposit) passes the satisfied-trigger
+    ///      refusal, which only applies to external arming. Passes on f6d0fb4 by construction (no
+    ///      refusal existed); it pins the exemption's scope.
+    function testV4LE740_InWalkRestoreAddKeepsExemption() public {
+        uint256 id = _mintAutoLendPosition(60);
+        uint128 liquidityBefore = positionManager.getPositionLiquidity(id);
+        (, uint32 upperBefore,) = hook.upperTriggerAfterSwap(poolId);
+        vm.mockCallRevert(address(vault0), abi.encodeWithSelector(IERC4626.deposit.selector), "paused");
+
+        vm.recordLogs();
+        _swap(true, 20e17); // crosses the token0 deposit trigger
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+
+        assertTrue(_sawTopic(logs, RevertHookState.HookAutoLendFailed.selector, 0), "deposit failed");
+        assertTrue(_sawActionFailed(logs, id), "action reported failed");
+        uint128 liquidityAfter = positionManager.getPositionLiquidity(id);
+        assertGe(liquidityAfter, liquidityBefore, "liquidity restored in-walk (plus the swap's fees)");
+        assertApproxEqRel(liquidityAfter, liquidityBefore, 1e16);
+        (,, uint32 lastActivated, , uint256 shares,,,) = hook.positionStates(id);
+        assertGt(lastActivated, 0, "still active");
+        assertEq(shares, 0);
+        (, uint32 upperAfter,) = hook.upperTriggerAfterSwap(poolId);
+        assertEq(upperAfter, upperBefore, "the opposite deposit trigger stays armed");
+    }
+
     // ==================== V4LE-3: force exit and automatic partial redeem ====================
 
     /// @dev AutoLendForceExit reports the shares actually redeemed, not the recorded total: the
