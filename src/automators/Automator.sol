@@ -25,6 +25,8 @@ import {IV4Oracle} from "../oracle/interfaces/IV4Oracle.sol";
 abstract contract Automator is Transformer, Swapper, IERC721Receiver, ReentrancyGuard {
     event OperatorChanged(address newOperator, bool active);
     event ProtocolFeeRecipientChanged(address newProtocolFeeRecipient);
+    /// @notice The vault reminted a loan inside the same pool and this automator's config followed it.
+    event ConfigMigrated(uint256 indexed oldTokenId, uint256 indexed newTokenId);
     /// @notice The vault reminted a loan into another pool; this automator's config for the retired token
     ///         was deleted because its tick thresholds and token-sided preferences refer to the original pool.
     event ConfigRetired(uint256 indexed oldTokenId, uint256 indexed newTokenId);
@@ -84,6 +86,7 @@ abstract contract Automator is Transformer, Swapper, IERC721Receiver, Reentrancy
             return;
         }
         _migrateConfig(oldTokenId, newTokenId);
+        emit ConfigMigrated(oldTokenId, newTokenId);
     }
 
     /// @dev Moves this automator's token-id keyed config from the retired token to its replacement.

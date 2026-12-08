@@ -124,4 +124,23 @@ contract CantinaFixesAutomatorsTest is AutomatorTestBase {
         assertTrue(vault.transformApprovals(WHALE_ACCOUNT, newTokenId, address(autoExit)));
         assertFalse(vault.transformApprovals(WHALE_ACCOUNT, tokenId, address(autoExit)));
     }
+
+    /// @notice A config the vault moves to the replacement token used to leave no on-chain trail
+    ///         (`PositionConfigured` is only emitted by the owner's own `configToken`); operators
+    ///         indexing config events could not see that the new token is armed.
+    function testV4LE842_RemintInTheSamePoolEmitsConfigMigrated() public {
+        PoolKey memory poolKey = _createPool();
+        uint256 tokenId = _armedVaultLoan(poolKey);
+
+        uint256 expectedNewTokenId = positionManager.nextTokenId();
+        vm.expectEmit(true, true, false, true, address(autoExit));
+        emit Automator.ConfigMigrated(tokenId, expectedNewTokenId);
+        uint256 newTokenId = _changeRange(tokenId, poolKey.fee, poolKey.tickSpacing);
+
+        assertEq(newTokenId, expectedNewTokenId);
+        assertEq(IERC721(address(positionManager)).ownerOf(newTokenId), address(vault));
+        assertTrue(autoExit.isActive(newTokenId), "config followed the loan");
+        assertFalse(autoExit.isActive(tokenId));
+        assertTrue(vault.transformApprovals(WHALE_ACCOUNT, newTokenId, address(autoExit)));
+    }
 }
