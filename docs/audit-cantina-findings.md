@@ -232,3 +232,15 @@ constants, low-level drip call). The gas snapshots in `snapshots/` were regenera
 The ~3,000 gas added to every dispatched action is the PositionManager delta check of V4LE-236 (two
 `exttload` reads per popped tick); swaps that pop no trigger are unchanged within a few gas. The complete suite
 (non-fork and fork together) passed 3,530 tests across 87 suites in the same run.
+
+## PR #94 follow-up verification
+
+| Finding | Change | Regression |
+|---|---|---|
+| V4LE-1121 | The Base upgrade preserves the legacy dripper when retiring the old hook. A loan whose vested proceeds restore health remains protected. | `testV4LE1121_HookRotationPreservesLegacyLoanCheckpoint` |
+| V4LE-1121 | Before broadcast, the upgrade reads the dripper registry and rejects vaults that expose only the older liquidation escrow API. | `testV4LE1121_UpgradeRejectsEscrowOnlyVaultBeforeBroadcast` |
+| V4LE-238 | If either payout fails during a direct owner's disable, the hook rolls back the entire collect and carries the accrued fee to the next liquidity operation. | `testV4LE238_DisableCheckpointsOnceWhenOwnerPayoutFails` |
+
+The production size check at `e5f1c13` measured 16,615 runtime bytes for
+`RevertHookCollectActions` (7,961 bytes free). All other hook-family runtimes match the table above.
+The largest is `RevertHookAutoLendActions` at 24,344 bytes (232 bytes free).
