@@ -144,18 +144,34 @@ contract RevertHookDispatchActions is RevertHookLookupBase {
         return DispatchStatus.CONSUMED;
     }
 
+    /// @dev After the hook's own remint of a vault-held AUTO_RANGE|AUTO_LEVERAGE position, run
+    ///      the leverage action on the replacement when it is due (V4LE-2047). The range action
+    ///      has completed, so nothing here may revert the swap (S3: revert only when nothing has
+    ///      executed yet): a second budget that is not available or a loan that cannot be read
+    ///      flags the replacement for attention instead - its leverage nodes stay armed at the
+    ///      carried base tick and the owner's next setPositionConfig runs the immediate leverage.
     function _catchUpLeverage(PoolKey calldata key, uint256 id, address owner) private {
+        // The range action completed. Its old token ID must never be requeued.
+        _setDispatchStatus(DispatchStatus.EXECUTED);
+        uint256 ratio;
+        try IVault(owner).loanInfo(id) returns (uint256 debt, uint256, uint256 collateral, uint256, uint256) {
+            ratio = AutoLeverageLib.currentRatio(debt, collateral);
+        } catch {
+            autoLeverageNeedsAttention[id] = true;
+            return;
+        }
         int24 bucket = _getTickLower(_getCurrentTick(PoolIdLibrary.toId(key)), key.tickSpacing);
         (int24 lower, int24 upper) = _calculateLeverageTriggerTicks(_positionStates[id].autoLeverageBaseTick, key.tickSpacing);
-        (uint256 debt,, uint256 collateral,,) = IVault(owner).loanInfo(id);
-        uint256 ratio = AutoLeverageLib.currentRatio(debt, collateral);
         uint16 target = _positionConfigs[id].autoLeverageTargetBps;
         if (lower < bucket && bucket < upper && ratio == target) return;
-        if (gasleft() < DISPATCH_GAS_FLOOR) revert InsufficientGasForAutomation();
+        if (gasleft() < DISPATCH_GAS_FLOOR) {
+            autoLeverageNeedsAttention[id] = true;
+            return;
+        }
         if (_run(key, id, ratio == target ? bucket >= upper : ratio < target, Mode.AUTO_LEVERAGE) != DispatchStatus.EXECUTED) {
             autoLeverageNeedsAttention[id] = true;
         }
-        // The range action completed. Its old token ID must never be requeued.
+        // The nested leverage dispatch rewrote the transient status; the range action completed.
         _setDispatchStatus(DispatchStatus.EXECUTED);
     }
 

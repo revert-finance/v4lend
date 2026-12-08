@@ -1,0 +1,296 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.26;
+
+import {Vm} from "forge-std/Vm.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
+import {IPoolManager, SwapParams} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
+import {IUnlockCallback} from "@uniswap/v4-core/src/interfaces/callback/IUnlockCallback.sol";
+import {TransientStateLibrary} from "@uniswap/v4-core/src/libraries/TransientStateLibrary.sol";
+import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
+import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
+import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
+import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
+import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
+import {Constants} from "@uniswap/v4-core/test/utils/Constants.sol";
+import {Actions} from "@uniswap/v4-periphery/src/libraries/Actions.sol";
+import {ISubscriber} from "@uniswap/v4-periphery/src/interfaces/ISubscriber.sol";
+import {INotifier} from "@uniswap/v4-periphery/src/interfaces/INotifier.sol";
+import {IPositionManager} from "@uniswap/v4-periphery/src/interfaces/IPositionManager.sol";
+import {PositionInfo} from "@uniswap/v4-periphery/src/libraries/PositionInfoLibrary.sol";
+
+import {RevertHookState} from "src/hook/RevertHookState.sol";
+import {PositionModeFlags} from "src/hook/lib/PositionModeFlags.sol";
+import {RevertHookTest, StaleTickFixture} from "test/hook/RevertHook.t.sol";
+import {EasyPosm} from "test/utils/libraries/EasyPosm.sol";
+
+/// @dev Reads the struct slot of a PositionState through the hook's own storage layout, so a
+///      packed field the public getter does not expose can be read without a hard-coded slot.
+contract PositionStateSlotProbe is RevertHookState {
+    function stateSlot(uint256 id) external view returns (bytes32 slot) {
+        PositionState storage state = _positionStates[id];
+        assembly ("memory-safe") {
+            slot := state.slot
+        }
+    }
+}
+
+/// @dev Vault stand-in for the hook's vault-held paths. Mirrors what V4Vault.transform does
+///      around the transformer call: the mutex, the ERC721 approval, wrapping the transformer's
+///      revert as TransformFailed, learning a reminted token through notifyERC721Received and
+///      handing the replacement to migrateVaultPosition afterwards. Loan data is scripted.
+contract MockRemintVault {
+    error Reentrancy();
+    error TransformFailed();
+    error MigrationFailed();
+
+    IPositionManager internal immutable positionManager;
+    address public immutable asset;
+    address internal immutable loanOwner;
+
+    uint256 public transformedTokenId;
+    uint256 public transformOriginTokenId;
+    uint256 public transforms;
+    uint256 internal debt;
+    uint256 internal collateral;
+
+    constructor(IPositionManager _positionManager, address _asset, address _loanOwner) {
+        positionManager = _positionManager;
+        asset = _asset;
+        loanOwner = _loanOwner;
+    }
+
+    function setLoan(uint256 _debt, uint256 _collateral) external {
+        debt = _debt;
+        collateral = _collateral;
+    }
+
+    /// @dev Pretend a borrower-driven transform is replacing `origin` with `current`.
+    function setTransformState(uint256 origin, uint256 current) external {
+        transformOriginTokenId = origin;
+        transformedTokenId = current;
+    }
+
+    function ownerOf(uint256) external view returns (address) {
+        return loanOwner;
+    }
+
+    function loans(uint256) external pure returns (uint256) {
+        return 0;
+    }
+
+    function loanInfo(uint256) external view returns (uint256, uint256, uint256, uint256, uint256) {
+        return (debt, 0, collateral, 0, 0);
+    }
+
+    function notifyERC721Received(uint256 tokenId, address) external {
+        transformedTokenId = tokenId;
+    }
+
+    function transform(uint256 tokenId, address transformer, bytes calldata data) external returns (uint256 newTokenId) {
+        if (transformedTokenId != 0) revert Reentrancy();
+        transformedTokenId = tokenId;
+        transformOriginTokenId = tokenId;
+        ++transforms;
+        IERC721(address(positionManager)).approve(transformer, tokenId);
+        (bool ok,) = transformer.call(data);
+        if (!ok) revert TransformFailed();
+        newTokenId = transformedTokenId;
+        if (newTokenId != tokenId) {
+            (ok,) = transformer.call(abi.encodeWithSignature("migrateVaultPosition(uint256,uint256)", tokenId, newTokenId));
+            if (!ok) revert MigrationFailed();
+        }
+        transformedTokenId = 0;
+        transformOriginTokenId = 0;
+    }
+}
+
+/// @notice Regression tests for the dispatch / walk items of the Cantina remediation review
+///         (reviews walk.md, gate.md, triggers.md). Fixtures from test/hook/RevertHook.t.sol:
+///         token2Id and token3Id are two-tick positions around the start price; a 7e17 swap
+///         crosses one bucket below their lower edge, which is where the exit triggers sit.
+contract CantinaFixesDispatchTest is RevertHookTest {
+    using StateLibrary for IPoolManager;
+    using EasyPosm for IPositionManager;
+
+    bytes32 internal constant DISARMED_TOPIC = keccak256("AutomationDisarmed(uint256)");
+    bytes32 internal constant FAILED_TOPIC = keccak256("HookActionFailed(uint256,uint8)");
+    bytes32 internal constant FAILED_DETAIL_TOPIC = keccak256("HookActionFailed(uint256,uint8,bool,int24)");
+
+    uint256 internal constant GAS_BUDGET = 3_000_000;
+    uint256 internal constant GAS_FLOOR = GAS_BUDGET * 64 * 64 / (63 * 63) + 350_000;
+
+    // ==================== helpers ====================
+
+    function _exitConfig(int24 lower, int24 upper) internal view returns (RevertHookState.PositionConfig memory) {
+        return _buildNonVaultModeConfig(PositionModeFlags.MODE_AUTO_EXIT, false, true, lower, upper);
+    }
+
+    function _rangeConfig() internal view returns (RevertHookState.PositionConfig memory) {
+        return _buildNonVaultModeConfig(PositionModeFlags.MODE_AUTO_RANGE, true, false, type(int24).min, type(int24).max);
+    }
+
+    function _rangeLeverageConfig(uint16 targetBps) internal view returns (RevertHookState.PositionConfig memory config) {
+        config = _rangeConfig();
+        config.modeFlags = PositionModeFlags.MODE_AUTO_RANGE | PositionModeFlags.MODE_AUTO_LEVERAGE;
+        config.autoLeverageTargetBps = targetBps;
+    }
+
+    function _leverageConfig(uint16 targetBps) internal pure returns (RevertHookState.PositionConfig memory config) {
+        config = RevertHookState.PositionConfig({
+            modeFlags: PositionModeFlags.MODE_AUTO_LEVERAGE,
+            autoCollectMode: RevertHookState.AutoCollectMode.NONE,
+            autoExitIsRelative: false,
+            autoExitTickLower: type(int24).min,
+            autoExitTickUpper: type(int24).max,
+            autoExitSwapOnLowerTrigger: true,
+            autoExitSwapOnUpperTrigger: true,
+            autoRangeLowerLimit: 0,
+            autoRangeUpperLimit: 0,
+            autoRangeLowerDelta: 0,
+            autoRangeUpperDelta: 0,
+            autoLendToleranceTick: 0,
+            autoLeverageTargetBps: targetBps
+        });
+    }
+
+    function _noneConfig() internal pure returns (RevertHookState.PositionConfig memory config) {
+        config = _leverageConfig(0);
+        config.modeFlags = PositionModeFlags.MODE_NONE;
+    }
+
+    /// @dev The lower exit tick every position in these tests shares: one bucket below the
+    ///      two-tick fixtures, crossed by a 7e17 swap from the start price.
+    function _lowerExit() internal view returns (int24) {
+        return tickLower2 - poolKey.tickSpacing;
+    }
+
+    function _swap(bool zeroForOne, uint256 amountIn) internal {
+        vm.roll(vm.getBlockNumber() + 1);
+        swapRouter.swapExactTokensForTokens(amountIn, 0, zeroForOne, poolKey, Constants.ZERO_BYTES, address(this), block.timestamp);
+    }
+
+    function _swapWithGas(bool zeroForOne, uint256 amountIn, uint256 gas) internal returns (bool ok) {
+        vm.roll(vm.getBlockNumber() + 1);
+        (ok,) = address(swapRouter).call{gas: gas}(
+            abi.encodeWithSignature(
+                "swapExactTokensForTokens(uint256,uint256,bool,(address,address,uint24,int24,address),bytes,address,uint256)",
+                amountIn,
+                0,
+                zeroForOne,
+                poolKey,
+                Constants.ZERO_BYTES,
+                address(this),
+                block.timestamp
+            )
+        );
+    }
+
+    function _liquidity(uint256 id) internal view returns (uint128) {
+        return positionManager.getPositionLiquidity(id);
+    }
+
+    function _lastActivated(uint256 id) internal view returns (uint32 activated) {
+        (,, activated,,,,,) = hook.positionStates(id);
+    }
+
+    function _baseTick(uint256 id) internal view returns (int24 base) {
+        (,,,,,,, base) = hook.positionStates(id);
+    }
+
+    function _modeFlags(uint256 id) internal view returns (uint8 flags) {
+        (flags,,,,,,,,,,,,) = hook.positionConfigs(id);
+    }
+
+    function _bucket() internal view returns (int24) {
+        (, int24 tick,,) = StateLibrary.getSlot0(poolManager, poolId);
+        return _getTickLower(tick, poolKey.tickSpacing);
+    }
+
+    function _deferrals(uint256 id) internal returns (uint8) {
+        bytes memory code = address(hook).code;
+        vm.etch(address(hook), type(PositionStateSlotProbe).runtimeCode);
+        bytes32 base = PositionStateSlotProbe(address(hook)).stateSlot(id);
+        vm.etch(address(hook), code);
+        // slot 3 packs autoLendVault (20 B) | autoLeverageBaseTick (3 B) | deferrals (1 B) | lastArmedBlock (6 B)
+        return uint8(uint256(vm.load(address(hook), bytes32(uint256(base) + 3))) >> 184);
+    }
+
+    function _count(Vm.Log[] memory logs, bytes32 topic, uint256 id) internal view returns (uint256 n) {
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter == address(hook) && logs[i].topics.length > 1 && logs[i].topics[0] == topic
+                && uint256(logs[i].topics[1]) == id) ++n;
+        }
+    }
+
+    function _mintTwoTick(uint128 liquidity, address recipient) internal returns (uint256 id) {
+        (id,) = positionManager.mint(
+            poolKey, tickLower2, tickUpper2, liquidity, type(uint256).max, type(uint256).max, recipient, block.timestamp,
+            Constants.ZERO_BYTES
+        );
+    }
+
+    /// @dev A hook-registered vault that holds `id` for address(this) with its loan exactly on a
+    ///      50% target, so configuring AUTO_LEVERAGE runs nothing immediately.
+    function _vaultHeld(uint256 id) internal returns (MockRemintVault vault) {
+        vault = new MockRemintVault(positionManager, Currency.unwrap(currency0), address(this));
+        hook.setVault(address(vault));
+        IERC721(address(positionManager)).transferFrom(address(this), address(vault), id);
+        vault.setLoan(5000, 10000);
+    }
+
+    /// @dev A hook-registered vault address whose `transform` is mocked to revert with `reason`
+    ///      (the V4LE-6531 fixture shape); token2Id is reported as held by it.
+    function _mockedVaultExit(bytes memory reason) internal returns (address vault) {
+        hook.setMaxTicksFromOracle(1000);
+        hook.setPositionConfig(token2Id, _exitConfig(_lowerExit(), type(int24).max));
+        vault = makeAddr("mocked vault");
+        hook.setVault(vault);
+        vm.mockCall(address(positionManager), abi.encodeCall(IERC721.ownerOf, (token2Id)), abi.encode(vault));
+        vm.mockCall(vault, abi.encodeWithSignature("transformedTokenId()"), abi.encode(uint256(0)));
+        if (reason.length != 0) {
+            vm.mockCallRevert(vault, abi.encodePacked(bytes4(keccak256("transform(uint256,address,bytes)"))), reason);
+        }
+    }
+
+    // ==================== item 1: the leverage catch-up never reverts a completed range action ====================
+
+    // one action budget plus the floor: enough for the range action, not for a second dispatch
+    uint256 internal constant ONE_BUDGET_GAS = 4_000_000;
+
+    /// @dev Before the fix, _catchUpLeverage reverted InsufficientGasForAutomation after the
+    ///      range action had executed, failing the swap: the whole-swap revert is what the
+    ///      reviewers flagged (walk.md problem 4, gate.md 392/2, triggers.md 2047/1).
+    function testV4LE2047_ShortCatchUpBudgetFlagsTheReplacementInsteadOfRevertingTheSwap() public {
+        hook.setMaxTicksFromOracle(1000);
+        MockRemintVault vault = _vaultHeld(token3Id);
+        hook.setPositionConfig(token3Id, _rangeLeverageConfig(5000));
+        vault.setLoan(4000, 10000); // off target: the catch-up is due after the remint
+        uint256 replacement = positionManager.nextTokenId();
+
+        assertTrue(_swapWithGas(true, 7e17, ONE_BUDGET_GAS), "the swap lands with one budget");
+
+        assertEq(_liquidity(token3Id), 0, "the range action executed");
+        assertGt(_liquidity(replacement), 0, "the replacement was minted");
+        assertEq(vault.transforms(), 1, "no second transform without a second budget");
+        assertTrue(hook.autoLeverageNeedsAttention(replacement), "the replacement is flagged for attention");
+        assertEq(_modeFlags(replacement), PositionModeFlags.MODE_AUTO_RANGE | PositionModeFlags.MODE_AUTO_LEVERAGE);
+        assertGt(_lastActivated(replacement), 0, "the replacement stays active");
+    }
+
+    /// @dev Control: with two budgets the catch-up is attempted through a second transform.
+    function testV4LE2047_CatchUpRunsWhenASecondBudgetIsAvailable() public {
+        hook.setMaxTicksFromOracle(1000);
+        MockRemintVault vault = _vaultHeld(token3Id);
+        hook.setPositionConfig(token3Id, _rangeLeverageConfig(5000));
+        vault.setLoan(4000, 10000);
+        uint256 replacement = positionManager.nextTokenId();
+
+        _swap(true, 7e17);
+
+        assertGt(_liquidity(replacement), 0, "the replacement was minted");
+        assertEq(vault.transforms(), 2, "the leverage catch-up ran through the vault");
+        // the stand-in vault cannot borrow, so the attempt failed and left the attention flag
+        assertTrue(hook.autoLeverageNeedsAttention(replacement));
+    }
+}
