@@ -120,3 +120,115 @@ The automation rows below measure the complete fixture call, including router or
 | AutoRange swap | 1,160,006 |
 | Largest deleverage swap in the fixture | 866,687 |
 | Leverage-up configuration | 1,261,897 |
+
+## Review and hardening (2026-12-08)
+
+The 155-commit integration above was reviewed a second time, one reviewer per workstream area, against the
+auditors' texts, the plan (§2, §5, §7) and the audited code. Every root cause was found closed; no finding was
+rated inadequate. 27 findings were rated partial: in most cases the regression test also passed on the audited
+code, in five cases the fix left a follow-on gap. The hardening commits below close every one of them; each
+regression test added here was run against the audited code and fails there for the auditors' reason (the
+commit bodies say why).
+
+### Behaviour changes
+
+| Area | Change | Commits |
+|---|---|---|
+| Dispatcher | `_catchUpLeverage` never reverts a completed range action: on a short second budget or an unreadable loan it sets `autoLeverageNeedsAttention` and returns EXECUTED | `160c4ca` |
+| Walk | A foreign PositionManager delta (V4LE-236) now stops the walk before a node is popped, like a locked PositionManager; nothing is consumed | `fe9be99` |
+| Dispatcher | A vault action whose health check fails on an unchanged loan after an environmental deferral stays DEFERRED (`CollateralFail` classified as environmental in the dispatcher) | `259477f` |
+| Triggers | `_requireTriggerCursorFresh` refuses a registration only when both cursors lag on the same side of the live bucket, so a DEFERRED stop no longer blocks `setPositionConfig`, add-activation and vault remints pool-wide; V4LE-70 stays closed because already-satisfied placements are refused by `_checkTriggerConditions` | `dd085de` |
+| Dispatcher | The vault-mutex pre-check (V4LE-14) does not spend the N=4 deferral budget; only attempted actions count. A leverage node consumed by the budget is flagged needs-attention | `203b23f` |
+| Walk | A newly armed id (V4LE-2347 gate) is requeued alone; the rest of the tick runs in the same swap | `34207ba` |
+| Dispatcher | One `HookActionFailed(id, mode, upper, tick)` per consumed dispatch (the sidecars' 2-arg form remains for `autoCollect` outside dispatch); the stale-node gate runs the activation tail | `2c7290a`, `d3c5ee5` |
+| Config / collect | `setPositionConfig(MODE_NONE)` always succeeds: when the disable collect cannot run (approval revoked, vault transform refused, pending fee above uncollected, foreign delta) the fee is crystallised via `checkpointDeactivation` | `1928a07` |
+| Collect swap | `_collectLimit` reads the live armed nodes, not the walk cursor; a harvest swap the limit blocks emits `HookSwapFailed(SwapBlockedByArmedTrigger)` instead of silently doing nothing | `70ccdd9` |
+| AutoLend | A partial automatic redeem into the existing range reports DEFERRED (node kept, retried within the budget, then disarmed; `autoLendForceExit` recovers); `AutoLendForceExit` reports the redeemed shares | `7617071`, `73a29b3` |
+| Vault | `liquidate` drips through a best-effort low-level call (a code-less or reverting dripper cannot block liquidation); the auction controller is registered as dripper in the deploy scripts; `_handleReserveLiquidation` caps the remaining daily debt quota; `MAX_COLLATERAL_LP_FEE` and `MIN_LEND_EXCHANGE_RATE_X96` are internal constants | `f24bd0e`, `52ab649`, `6316993`, `91a364e` |
+| Oracle | A Chainlink decimal gap above 36 is rejected at `setTokenConfig` instead of at read time | `8041a42` |
+| Automators | `migrateVaultPosition` retires the config (`ConfigRetired`) on a pool mismatch instead of failing the transform, and emits `ConfigMigrated` otherwise | `657fe4a`, `79366eb` |
+
+Plan deviation recorded: `PositionState.lastArmedBlock` is `uint48`, not the `uint32` of plan §7 rule 2; slot 3
+still packs (20 + 3 + 1 + 6 = 30 bytes) and all sidecar layouts stay identical.
+
+### Regression tests added
+
+| Finding | Tests |
+|---|---|
+| V4LE-3 | `testV4LE3_PartialAutomaticRedeemRetriesResidual`, `testV4LE3_ResidualDisarmsAfterDeferralBudgetThenForceExitRecovers`, `testV4LE3_ForceExitEventReportsRedeemedShares` |
+| V4LE-10 | `testV4LE10_ExitAtRaisedPriceDoesNotRedistributeParkedRent` |
+| V4LE-14 | `testV4LE14_MutexDeferralsNeverSpendTheDeferralBudget`, `testV4LE14_ArmingStaysAvailableWhileAVaultActionIsDeferred` |
+| V4LE-15 | `testV4LE15_GlobalLockKeepsEveryLenderClaimBacked` (+ control) |
+| V4LE-228 | `testV4LE228_NativeRangeChangeWithValueSweepsParkedEtherToOwner`, `..WithoutValueIgnoresParkedWei`, `testV4LE228_NativeLeverageUpSweepsParkedEtherToOwner`, `testV4LE228_NativeCompoundSweepsParkedEtherToOwner` |
+| V4LE-236 | `testV4LE236_ForeignPositionManagerDeltaLeavesTheTriggerArmed` |
+| V4LE-250 | `testV4LE250_GasBurningOwnersCannotBlockTheCrossingSwap` |
+| V4LE-259 | `testV4LE259_HarvestStopsAtArmedPeerBucket`, `testV4LE259_HarvestAtPeerEdgeIsBlockedAndReported` |
+| V4LE-270 | `testV4LE270_ReserveWriteDownCapsRemainingDailyDebtQuota` |
+| V4LE-392 | `testV4LE392_RequeueAtTheFloorKeepsTheSecondExitArmed`, `testV4LE392_VaultStopLossIsNeverVoidedAcrossGasLimits` |
+| V4LE-470 | `testV4LE470_ZeroSwapSideNextToInitialisedTickPlansNothing`, `testV4LE470_DustSwapSideNextToInitialisedTickStaysWithinHolding` |
+| V4LE-509 / 511 / 512 | `testV4LE509_NarrowRangeAtLowCrossPriceValuesLiveComposition`, `testV4LE509_ZeroToleranceRejectsOneBpPoolOffset`, `testV4LE509_FuzzFullDomainQuoteMatchesExactRational`, `testV4LE511_SubQ96RawFeedPricePositionValue`, `testV4LE511_ThirdTokenQuoteBetweenOneAndTwoQ96Units`, `testV4LE511_DecimalGapBeyondDomainIsRejectedAtConfiguration`, `testV4LE512_NarrowRangeAtLowTwapCrossPriceBothOrderingsAndWindows` |
+| V4LE-551 | `testV4LE551_DirectRangeRequiresDurableOperatorApproval` |
+| V4LE-740 | `testV4LE740_InactiveCollectDoesNotRearmCrossedExit`, `testV4LE740_InWalkRestoreAddKeepsExemption` |
+| V4LE-783 | `testV4LE783_LeaseDripPaysIncumbentBeforeHookOwnedSwap` |
+| V4LE-829 | `testV4LE829_DeleverageLandsOnMinimumLoanSize` |
+| V4LE-842 | `testV4LE842_RemintIntoAnotherPoolRetiresTheConfig`, `testV4LE842_RemintInTheSamePoolEmitsConfigMigrated` |
+| V4LE-961 | `testV4LE961_LowerRangeTriggerFiresStrictlyBelowLimit_{Positive,Negative}Ticks`, `testV4LE961_RelativeExitFiresStrictlyBelowOffset_{Positive,Negative}Ticks`, `..NonZeroLimit`, `..NonZeroOffset`, `testV4LE961_ConfigInLowestInRangeBucketArmsInsteadOfReminting` |
+| V4LE-1121 | `testV4LE1121_CodelessDripperDoesNotBlockLiquidation`, `testV4LE1121_RevertingDripperDoesNotBlockLiquidation`, `testV4LE1121_RegisteredControllerDripsBeforeTheHealthCheck` (+ controls) |
+| V4LE-1424 | `testV4LE1424_CrossingPinned{OnTheNewBound,OneUnitInsideTheNewBound..,1e13InsideTheNewBound,OneTickInsideTheNewBound}..KeepsExit` |
+| V4LE-1479 | `testV4LE1479_PriceLimitedExitRepaysFromConsolidation` |
+| V4LE-2047 | `testV4LE2047_HookRemintCarriesLeverageBaseTick`, `testV4LE2047_VaultDrivenRemintRecentersLeverageBaseTick`, `testV4LE2047_ShortCatchUpBudgetFlagsTheReplacementInsteadOfRevertingTheSwap`, `testV4LE2047_CatchUpRunsWhenASecondBudgetIsAvailable` |
+| V4LE-2347 | `testV4LE2347_RemintThenRecrossInOneBlockRemintsOnce`, `testV4LE2347_NewlyArmedIdIsRequeuedAloneAndTheRestOfTheTickRuns` |
+| V4LE-2808 | `testV4LE2808_CreditTrapOwnerCannotPinThePool` |
+| V4LE-2985 | `testV4LE2985_UnfundableDeferredChargeLiquidatesWholePositionWithoutRevert` |
+| V4LE-2999 | `testV4LE2999_CustodyChangeDefersAndDepositorRecovers` |
+| V4LE-3197 | `testV4LE3197_DirectForgedCallbackIsRefused`, `testV4LE3197_CallbackFromAnotherPoolIsRefused`, `testV4LE3197_ForgedCallbackNestedInHonestFlashIsRefused` |
+| V4LE-3810 | `testV4LE3810_SubscribedPositionsAreDisabledBeforeAnyPositionManagerCall` |
+| V4LE-6441 | `testV4LE6441_RoutedAutoRangeHonoursSwapProtectionStop` |
+| V4LE-6531 | `testV4LE6531_FourConsecutiveLimitDeferralsConsumeTheNode`, `testV4LE6531_SuccessfulExecutionResetsTheDeferralCounter` |
+| dispatcher invariants | `testVaultHealthCheckRevertAfterADeferredActionKeepsTheTrigger`, `testConsumedDispatchEmitsASingleFailureEvent`, `testStaleNodeConsumptionDeactivatesAnUnarmedPosition`, `testTriggerRegistrationStillRefusedWhileBothCursorsLagOnOneSide`, `testDisableSucceedsWithoutHookApproval`, `testDisableSucceedsWhenCarriedFeeExceedsUncollected` |
+
+The AUTO_RANGE tests for V4LE-875, 1424, 2151 and 961 now use `setApprovalForAll` (plan §7 rule 4), and the
+875 test asserts that the replacement is configured and armed.
+
+### Verification of the hardened tree
+
+Measured on the merged tree (`fix/cantina-competition-2026-12`) after `forge clean`:
+
+- Non-fork CI command: 72 suites, 3,085 tests passed, 0 failed, 0 skipped.
+- Fork suites (BlastAPI archive RPC): 15 suites, 445 tests passed, 0 failed, 0 skipped.
+- Every production contract is under the 24,576-byte runtime limit; the seven hook sidecars and `RevertHook`
+  report identical storage layouts (17 fields, same slots, offsets and types).
+
+| Contract | Runtime bytes | Headroom to 24,576 bytes |
+|---|---:|---:|
+| `RevertHook` | 24,171 | 405 |
+| `RevertHookAutoLendActions` | 24,344 | 232 |
+| `RevertHookAutoLeverageActions` | 18,575 | 6,001 |
+| `RevertHookCollectActions` | 15,562 | 9,014 |
+| `RevertHookDispatchActions` | 9,398 | 15,178 |
+| `RevertHookMigrationActions` | 13,989 | 10,587 |
+| `RevertHookPositionActions` | 20,393 | 4,183 |
+| `RevertHookSwapActions` | 11,280 | 13,296 |
+| `V4Vault` | 24,146 | 430 |
+| `V4VaultPositionActions` | 4,975 | 19,601 |
+| `V4Oracle` | 17,530 | 7,046 |
+| `FlashloanLiquidator` | 7,150 | 17,426 |
+
+`RevertHook` grew by 619 bytes over the integration tree (V4LE-236 delta check, per-id requeue, the narrowed
+cursor guard and the fee argument passed to `settleOnDisable`); `V4Vault` shrank by 252 bytes (internal
+constants, low-level drip call). The gas snapshots in `snapshots/` were regenerated from one complete run:
+
+| Fixture call | Integration tree | Hardened tree |
+|---|---:|---:|
+| AutoCollect | 442,320 | 442,275 |
+| AutoExit swap | 484,811 | 487,861 |
+| AutoLend deposit swap | 860,841 | 863,863 |
+| AutoLend force exit | 93,863 | 93,877 |
+| Largest AutoLend withdrawal swap in the fixture | 646,566 | 649,554 |
+| AutoRange swap | 1,160,006 | 1,166,152 |
+| Largest deleverage swap in the fixture | 866,687 | 869,713 |
+| Leverage-up configuration | 1,261,897 | 1,262,014 |
+
+The ~3,000 gas added to every dispatched action is the PositionManager delta check of V4LE-236 (two
+`exttload` reads per popped tick); swaps that pop no trigger are unchanged within a few gas. The complete suite
+(non-fork and fork together) passed 3,530 tests across 87 suites in the same run.

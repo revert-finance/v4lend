@@ -465,7 +465,7 @@ Semantic rules, found by checking the workstreams against each other:
    Both constants live in `RevertHookAccess` next to `_HOOK_TRANSFORM_TOKEN_SLOT`; WS-A1 defines both
    and sets them around the walk; WS-A2 and WS-D consume them.
 2. **`PositionState` free bytes are allocated in order.** Slot 3 holds `autoLendVault` + `autoLeverageBaseTick`
-   (23 B). WS-A1 appends `uint8 deferrals`; WS-A2 then appends `uint32 lastArmedBlock`. No other field goes there.
+   (23 B). WS-A1 appends `uint8 deferrals`; WS-A2 then appends `lastArmedBlock` (implemented as `uint48`; slot 3 = 30 B). No other field goes there.
 3. **Gas budget calibration** (WS-A2) is measured only on a tree that already contains WS-B and WS-C.
 4. **Test rules for every new test:** use `setApprovalForAll` (never per-token `approve`) when configuring
    AUTO_RANGE or AUTO_LEND; assert "fires strictly below / at-or-above the threshold" rather than a
