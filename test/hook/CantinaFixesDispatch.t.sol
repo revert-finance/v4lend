@@ -585,4 +585,30 @@ contract CantinaFixesDispatchTest is RevertHookTest {
         vm.expectRevert(abi.encodeWithSignature("TriggerCursorStale()"));
         hook.setPositionConfig(token3Id, _exitConfig(tickLower3 - 100 * poolKey.tickSpacing, type(int24).max));
     }
+
+    // ==================== item 11 (V4LE-2347): remint-then-recross whipsaw ====================
+
+    /// @dev The auditors' cycle: swap down across the range trigger (remint), swap back up across
+    ///      the replacement's trigger in the same unlock. The replacement was armed in this block,
+    ///      so it must not fire until the next block. On f6d0fb4 both legs reminted.
+    function testV4LE2347_RemintThenRecrossInOneBlockRemintsOnce() public {
+        hook.setMaxTicksFromOracle(1000);
+        hook.setPositionConfig(token3Id, _rangeConfig());
+        UnlockSwapper swapper = _swapper();
+        uint256 first = positionManager.nextTokenId();
+
+        vm.roll(vm.getBlockNumber() + 1);
+        swapper.roundTrip(poolKey, 7e17, 15e17);
+
+        assertEq(positionManager.nextTokenId(), first + 1, "exactly one remint in the whipsaw block");
+        assertEq(_liquidity(token3Id), 0);
+        assertGt(_liquidity(first), 0, "the replacement is untouched");
+        (, PositionInfo info) = positionManager.getPoolAndPositionInfo(first);
+        assertGt(_bucket(), info.tickUpper(), "the price sits past the replacement's upper trigger");
+        assertGt(_lastActivated(first), 0, "the replacement stays armed");
+
+        _swap(false, 1e15);
+        assertEq(positionManager.nextTokenId(), first + 2, "the replacement fires in the next block");
+        assertEq(_liquidity(first), 0);
+    }
 }
