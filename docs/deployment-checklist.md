@@ -17,6 +17,7 @@ This checklist captures deployment gates that should be completed before a produ
 - Configure the L2 sequencer uptime feed where the chain requires it.
 - On Unichain, Chainlink does not currently publish a sequencer uptime feed; deploy with `ALLOW_MISSING_SEQUENCER_FEED=true` only after explicitly accepting that launch risk.
 - Run fork validation for `getPoolSqrtPriceX96`, `getValue`, borrowing, withdrawing collateral, and liquidation before enabling vault collateral.
+- Chainlink modes support feed answers below 2^128 and a combined decimal gap of at most 36 between the token side (token decimals + feed decimals) and the reference side (reference decimals + reference feed decimals). `setTokenConfig` and `setOracleMode` reject a wider gap; reads re-check it as a backstop, so reconfigure the reference feed before the tokens priced against it.
 - On Unichain, do not enable WBTC collateral until a nonzero-liquidity WBTC/USDC v3 pool with usable TWAP history is available.
 
 ## Vault

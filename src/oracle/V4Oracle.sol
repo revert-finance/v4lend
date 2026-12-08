@@ -477,6 +477,10 @@ contract V4Oracle is IV4Oracle, Ownable2Step, Constants {
     /// @param twapSeconds TWAP window used by modes that read TWAP
     /// @param mode Oracle source mode
     /// @param maxDifference Maximum source price difference expressed in basis points
+    /// @dev Chainlink domain: feed answers below 2^128 and a combined decimal gap of at most 36 between
+    ///      the token side (token decimals + feed decimals) and the reference side (reference token
+    ///      decimals + reference feed decimals). A wider gap is rejected here and in `setOracleMode`;
+    ///      the read re-checks it as a backstop for a reference feed reconfigured after the token.
     function setTokenConfig(
         address token,
         AggregatorV3Interface feed,
@@ -536,6 +540,9 @@ contract V4Oracle is IV4Oracle, Ownable2Step, Constants {
         );
 
         feedConfigs[token] = config;
+        if (_usesChainlink(mode)) {
+            _requireChainlinkDecimalGap(token, config);
+        }
         emit TokenConfigUpdated(token, config);
         emit OracleModeUpdated(token, mode);
     }
@@ -549,7 +556,11 @@ contract V4Oracle is IV4Oracle, Ownable2Step, Constants {
         if (!_isValidMode(mode)) {
             revert InvalidConfig();
         }
-        feedConfigs[token].mode = mode;
+        TokenConfig storage config = feedConfigs[token];
+        config.mode = mode;
+        if (_usesChainlink(mode) && address(config.feed) != address(0)) {
+            _requireChainlinkDecimalGap(token, config);
+        }
         emit OracleModeUpdated(token, mode);
     }
 
@@ -754,16 +765,31 @@ contract V4Oracle is IV4Oracle, Ownable2Step, Constants {
         }
     }
 
-    /// @dev Raw reference units / raw token units. Cancel decimal exponents before
-    /// scaling either answer. Combined gaps up to 36 fit for every uint128 answer.
-    /// Wider answers are supported whenever the actual scaled operand fits uint256.
+    /// @dev Decimal exponents of the two sides of a token's Chainlink ratio: reference token decimals plus
+    ///      reference feed decimals, and token decimals plus token feed decimals (a side that is the
+    ///      Chainlink reference itself has no feed). Combined gaps up to 36 fit for every uint128 answer;
+    ///      wider answers are supported whenever the actual scaled operand fits uint256.
+    function _chainlinkScales(address token, uint8 tokenDecimals, uint8 feedDecimals)
+        internal view returns (uint256 refScale, uint256 tokenScale)
+    {
+        refScale = uint256(referenceTokenDecimals)
+            + (referenceToken == chainlinkReferenceToken ? 0 : feedConfigs[referenceToken].feedDecimals);
+        tokenScale = uint256(tokenDecimals) + (token == chainlinkReferenceToken ? 0 : feedDecimals);
+    }
+
+    /// @dev Configuration-time rejection of a decimal gap the ratio scaling cannot represent (V4LE-511).
+    function _requireChainlinkDecimalGap(address token, TokenConfig memory config) internal view {
+        (uint256 refScale, uint256 tokenScale) = _chainlinkScales(token, config.tokenDecimals, config.feedDecimals);
+        if ((refScale > tokenScale ? refScale - tokenScale : tokenScale - refScale) > 36) revert InvalidConfig();
+    }
+
+    /// @dev Raw reference units / raw token units. Cancel decimal exponents before scaling either answer.
     function _chainlinkSqrtPrice(address token, TokenConfig memory config, uint256 num, uint256 den)
         internal view returns (uint256 sqrtPrice)
     {
-        uint256 refScale = uint256(referenceTokenDecimals)
-            + (referenceToken == chainlinkReferenceToken ? 0 : feedConfigs[referenceToken].feedDecimals);
-        uint256 tokenScale = uint256(config.tokenDecimals) + (token == chainlinkReferenceToken ? 0 : config.feedDecimals);
+        (uint256 refScale, uint256 tokenScale) = _chainlinkScales(token, config.tokenDecimals, config.feedDecimals);
         uint256 gap = refScale > tokenScale ? refScale - tokenScale : tokenScale - refScale;
+        // backstop for a reference feed reconfigured after this token (see setTokenConfig)
         if (gap > 36) revert InvalidConfig();
         uint256 scale = 10 ** gap;
         if (refScale > tokenScale) {
