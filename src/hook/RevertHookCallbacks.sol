@@ -184,10 +184,19 @@ abstract contract RevertHookCallbacks is RevertHookExecution {
             }
             bool directionReversed;
             for (uint256 i; i < length;) {
+                // An id armed in this block waits for the next one (one remint per block,
+                // V4LE-2347). Put only that id back and go on with the rest of the tick; the
+                // tick then counts as not drained, so the walk stops here with the cursor one
+                // bucket short and the next block's first swap finds it again.
+                if (_positionStates[tokenIdsAtTick[i]].lastArmedBlock == block.number) {
+                    list.insert(tick, tokenIdsAtTick[i]);
+                    tickDrained = false;
+                    unchecked { ++i; }
+                    continue;
+                }
                 bool shortGas = gasleft() < DISPATCH_GAS_FLOOR;
                 if (shortGas && executedActions == 0) revert InsufficientGasForAutomation();
-                bool newlyArmed = _positionStates[tokenIdsAtTick[i]].lastArmedBlock == block.number;
-                if (shortGas || newlyArmed || _dispatchAutomationAction(key, tokenIdsAtTick[i], increasing, tick, false) == DispatchStatus.DEFERRED) {
+                if (shortGas || _dispatchAutomationAction(key, tokenIdsAtTick[i], increasing, tick, false) == DispatchStatus.DEFERRED) {
                     _requeueTokenIdsAtTick(list, tick, tokenIdsAtTick, i);
                     tickDrained = false;
                     break;

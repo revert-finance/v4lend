@@ -521,4 +521,25 @@ contract CantinaFixesDispatchTest is RevertHookTest {
         _swap(true, 2e16);
         assertEq(_liquidity(token2Id), 0, "the exit fires on the next clean swap");
     }
+
+    // ==================== item 8: a newly armed id is requeued alone ====================
+
+    /// @dev Two exits at one tick; one armed in the crossing block. Only that id waits for the
+    ///      next block, the other still runs in this swap.
+    function testV4LE2347_NewlyArmedIdIsRequeuedAloneAndTheRestOfTheTickRuns() public {
+        hook.setMaxTicksFromOracle(1000);
+        int24 lower = _lowerExit();
+        hook.setPositionConfig(token2Id, _exitConfig(lower, type(int24).max));
+        vm.roll(vm.getBlockNumber() + 1);
+        // armed in the crossing block; LIFO pop hands it to the walk first
+        hook.setPositionConfig(token3Id, _exitConfig(lower, type(int24).max));
+        swapRouter.swapExactTokensForTokens(7e17, 0, true, poolKey, Constants.ZERO_BYTES, address(this), block.timestamp);
+
+        assertEq(_liquidity(token2Id), 0, "the older exit ran in the same swap");
+        assertGt(_liquidity(token3Id), 0, "the newly armed exit waits");
+        assertGt(_lastActivated(token3Id), 0, "and stays armed");
+
+        _swap(true, 2e16);
+        assertEq(_liquidity(token3Id), 0, "it fires in the next block");
+    }
 }
