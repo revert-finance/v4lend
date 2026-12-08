@@ -179,8 +179,11 @@ contract RevertHookOracleOvershootTest is RevertHookTest {
             assertGt(positionManager.getPositionLiquidity(laterTickExit), 0, "later exit remains queued");
         }
 
-        // Negative control: ordinary externally armed triggers are rejected while stale.
-        (uint256 unarmedTokenId,) = positionManager.mint(
+        // Control: the action's own swap dragged the opposite cursor to the live bucket, so the
+        // pending return sweep covers everything between it and the lagging cursor. An
+        // externally armed exit at the return trigger is therefore accepted (not
+        // TriggerCursorStale) and fires in the same return swap as the rearmed trigger.
+        (uint256 externalExitTokenId,) = positionManager.mint(
             key,
             TickMath.minUsableTick(key.tickSpacing),
             TickMath.maxUsableTick(key.tickSpacing),
@@ -191,9 +194,8 @@ contract RevertHookOracleOvershootTest is RevertHookTest {
             block.timestamp,
             Constants.ZERO_BYTES
         );
-        vm.expectRevert(abi.encodeWithSignature("TriggerCursorStale()"));
         hook.setPositionConfig(
-            unarmedTokenId,
+            externalExitTokenId,
             RevertHookState.PositionConfig({
                 modeFlags: PositionModeFlags.MODE_AUTO_EXIT,
                 autoCollectMode: RevertHookState.AutoCollectMode.NONE,
@@ -233,6 +235,7 @@ contract RevertHookOracleOvershootTest is RevertHookTest {
         (uint256 debtAfterDown,,,,) = vault.loanInfo(tokenId);
         int24 returnSwapTick = _outerSwapTick(downLogs, key);
         assertLt(up ? returnSwapTick : -returnSwapTick, up ? returnTrigger : -returnTrigger);
+        assertEq(positionManager.getPositionLiquidity(externalExitTokenId), 0, "exit armed during the lag is reachable");
         if (restoreDebt) {
             assertTrue(_sawAutoLeverage(downLogs, tokenId), "rearmed return trigger must execute");
             assertLt(debtAfterDown, debtBeforeDown, "crossing the rearmed trigger must reduce debt");

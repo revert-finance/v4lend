@@ -542,4 +542,47 @@ contract CantinaFixesDispatchTest is RevertHookTest {
         _swap(true, 2e16);
         assertEq(_liquidity(token3Id), 0, "it fires in the next block");
     }
+
+    // ==================== item 4: the cursor guard ====================
+
+    /// @dev A DEFERRED stop leaves the cursors on both sides of the live bucket, a state the walk
+    ///      fully covers. Arming in the pool must stay available (walk.md new bug 2), and the new
+    ///      node must be reachable.
+    function testV4LE14_ArmingStaysAvailableWhileAVaultActionIsDeferred() public {
+        address vault = _mockedVaultExit("");
+        vm.mockCall(vault, abi.encodeWithSignature("transformedTokenId()"), abi.encode(uint256(1)));
+        _swap(true, 7e17);
+        assertGt(_liquidity(token2Id), 0, "token2Id deferred");
+        assertTrue(hook.tickLowerLasts(poolId) != _bucket(), "the cursor lags the live bucket");
+
+        int24 farExit = tickLower3 - 20 * poolKey.tickSpacing;
+        hook.setPositionConfig(token3Id, _exitConfig(farExit, type(int24).max));
+        assertGt(_lastActivated(token3Id), 0, "the new trigger was accepted while the vault action is pending");
+
+        vm.clearMockedCalls();
+        _swap(true, 1e16);
+        assertEq(_liquidity(token2Id), 0, "the deferred exit fires");
+        _moveTickDownUntil(farExit, 2e17, 200);
+        assertEq(_liquidity(token3Id), 0, "the trigger armed during the deferral is reachable");
+    }
+
+    /// @dev The state the guard exists for: a walk that stopped before popping anything (pool
+    ///      outside the oracle window) leaves both cursors strictly above the live bucket, where an
+    ///      upper node placed between them would be crossed by the move back and never visited.
+    function testTriggerRegistrationStillRefusedWhileBothCursorsLagOnOneSide() public {
+        hook.setPositionConfig(token2Id, _exitConfig(_lowerExit(), type(int24).max));
+        // oracle pinned to the hookless twin so the hooked pool can leave the window on its own
+        v4Oracle.setPoolKey(Currency.unwrap(currency0), Currency.unwrap(currency1), nonHookedPoolKey);
+        _swap(true, 25e18);
+        int24 cursor = hook.tickLowerLasts(poolId);
+        assertGt(cursor, _bucket(), "both cursors sit above the live bucket");
+        assertGt(_liquidity(token2Id), 0, "nothing dispatched off-window");
+
+        // an upper exit between the live bucket and the cursor: unsatisfied now, unreachable later
+        vm.expectRevert(abi.encodeWithSignature("TriggerCursorStale()"));
+        hook.setPositionConfig(token3Id, _exitConfig(type(int24).min, cursor - poolKey.tickSpacing));
+        // the refusal is pool-wide in this state, as before
+        vm.expectRevert(abi.encodeWithSignature("TriggerCursorStale()"));
+        hook.setPositionConfig(token3Id, _exitConfig(tickLower3 - 100 * poolKey.tickSpacing, type(int24).max));
+    }
 }
