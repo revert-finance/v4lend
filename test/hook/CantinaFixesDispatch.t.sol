@@ -105,6 +105,26 @@ contract MockRemintVault {
     }
 }
 
+/// @dev The auditors' V4LE-3810 subscriber: accepts the subscription, then burns every gas unit
+///      it is handed on any liquidity notification.
+contract BurningSubscriber is ISubscriber {
+    function notifySubscribe(uint256, bytes memory) external {}
+
+    function notifyUnsubscribe(uint256) external {}
+
+    function notifyModifyLiquidity(uint256, int256, BalanceDelta) external pure {
+        assembly {
+            invalid()
+        }
+    }
+
+    function notifyBurn(uint256, address, PositionInfo, uint256, BalanceDelta) external pure {
+        assembly {
+            invalid()
+        }
+    }
+}
+
 /// @dev Direct PoolManager locker: one or two swaps inside its own unlock, optionally with a gas
 ///      limit on the swap call (V4LE-392) or a 1-wei PositionManager debit left open across the
 ///      crossing swap (V4LE-236). Settles whatever net delta the unlock leaves it with.
@@ -610,5 +630,38 @@ contract CantinaFixesDispatchTest is RevertHookTest {
         _swap(false, 1e15);
         assertEq(positionManager.nextTokenId(), first + 2, "the replacement fires in the next block");
         assertEq(_liquidity(first), 0);
+    }
+
+    // ==================== item 13 (V4LE-3810): subscriber attached after configuration ====================
+
+    /// @dev Three dust exits whose NFTs carry a gas-burning subscriber (subscribed after
+    ///      configuration, so the config-time refusal cannot see it) and one honest exit at the
+    ///      same tick. The crossing swap must land: the subscribed nodes are consumed and disabled
+    ///      before any PositionManager call, the honest exit runs. On f6d0fb4 the three burners
+    ///      ran out the swap's gas.
+    function testV4LE3810_SubscribedPositionsAreDisabledBeforeAnyPositionManagerCall() public {
+        hook.setMaxTicksFromOracle(1000);
+        int24 lower = _lowerExit();
+        uint256 honest = _mintTwoTick(10e18, address(this));
+        uint256[3] memory traps = [token2Id, token3Id, _mintTwoTick(1e18, address(this))];
+        hook.setPositionConfig(honest, _exitConfig(lower, type(int24).max));
+        BurningSubscriber subscriber = new BurningSubscriber();
+        for (uint256 i; i < 3; ++i) {
+            hook.setPositionConfig(traps[i], _exitConfig(lower, type(int24).max));
+            INotifier(address(positionManager)).subscribe(traps[i], address(subscriber), "");
+        }
+        uint128[3] memory liquidityBefore = [_liquidity(traps[0]), _liquidity(traps[1]), _liquidity(traps[2])];
+
+        vm.recordLogs();
+        assertTrue(_swapWithGas(true, 7e17, 30_000_000), "the crossing swap lands");
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+
+        assertEq(_liquidity(honest), 0, "the honest exit at the same tick ran");
+        for (uint256 i; i < 3; ++i) {
+            assertEq(_liquidity(traps[i]), liquidityBefore[i], "subscribed liquidity untouched");
+            assertEq(_modeFlags(traps[i]), PositionModeFlags.MODE_NONE, "subscribed position disabled");
+            assertEq(_lastActivated(traps[i]), 0);
+            assertEq(_count(logs, DISARMED_TOPIC, traps[i]), 1, "disarmed event");
+        }
     }
 }
