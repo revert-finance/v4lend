@@ -189,7 +189,8 @@ contract RevertHookDeleverageCarriedFeesTest is RevertHookTest {
     }
 
     function _sawActionFailed(Vm.Log[] memory logs, uint256 forTokenId) internal pure returns (bool) {
-        bytes32 topic = keccak256("HookActionFailed(uint256,uint8)");
+        // a consumed dispatch emits the detailed form only (mode, side, tick)
+        bytes32 topic = keccak256("HookActionFailed(uint256,uint8,bool,int24)");
         for (uint256 i = 0; i < logs.length; i++) {
             if (logs[i].topics.length > 1 && logs[i].topics[0] == topic && uint256(logs[i].topics[1]) == forTokenId) {
                 return true;

@@ -7279,13 +7279,16 @@ contract RevertHookTest is BaseTest {
         view
         returns (bool)
     {
+        // a dispatch consumption emits the detailed form only; the action-level form remains
+        // for the sidecars' soft failures and autoCollect. The mode is the first data word of both.
         bytes32 eventTopic = keccak256("HookActionFailed(uint256,uint8)");
+        bytes32 detailTopic = keccak256("HookActionFailed(uint256,uint8,bool,int24)");
         uint256 length = logs.length;
         for (uint256 i; i < length; ++i) {
             if (logs[i].emitter != address(hook)) {
                 continue;
             }
-            if (logs[i].topics.length < 2 || logs[i].topics[0] != eventTopic) {
+            if (logs[i].topics.length < 2 || (logs[i].topics[0] != eventTopic && logs[i].topics[0] != detailTopic)) {
                 continue;
             }
             if (uint256(logs[i].topics[1]) != expectedTokenId) {

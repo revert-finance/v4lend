@@ -163,8 +163,10 @@ abstract contract RevertHookActionBase is RevertHookLookupBase {
     ///      replacement whose trigger would already be satisfied in the bucket it fired from is
     ///      refused at configuration time (_validateRangeConfig, V4LE-16), and a trigger the
     ///      action's own swap carried the price past sits strictly beyond the fired bucket, where the
-    ///      continued walk consumes it in the same swap. The AUTO_LEND re-entry mint places its
-    ///      deposit trigger by construction one spacing away from the price and is left as is.
+    ///      continued walk finds it; because the replacement was armed in this block
+    ///      (lastArmedBlock, V4LE-2347) the walk requeues it and it fires in the next block's first
+    ///      swap. The AUTO_LEND re-entry mint places its deposit trigger by construction one
+    ///      spacing away from the price and is left as is.
     function _migrateRemintedPosition(uint256 tokenId, uint256 newTokenId) internal {
         // auto-lend accounting never follows a remint (see migrateVaultPosition); callers reset or
         // never hold shares here, so this only guards against a future path stranding them
