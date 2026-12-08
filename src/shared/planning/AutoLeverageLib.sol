@@ -114,19 +114,19 @@ library AutoLeverageLib {
         uint256 collateralValue,
         uint256 targetRatioBps
     ) internal pure returns (uint256 repayAmount) {
-        uint256 currentDebtBps = currentDebt * BPS_DENOMINATOR;
+        return removalToTarget(currentDebt, fullValue, collateralValue, targetRatioBps, 0);
+    }
+
+    /// @dev Solve D - R*(1-cost) = target*(C - R*C/F) for gross collateral removal R.
+    function removalToTarget(
+        uint256 currentDebt, uint256 fullValue, uint256 collateralValue, uint256 targetRatioBps, uint256 costBps
+    ) internal pure returns (uint256) {
+        uint256 debtBps = currentDebt * BPS_DENOMINATOR;
         uint256 targetCollateral = collateralValue * targetRatioBps;
-        if (fullValue == 0 || currentDebtBps <= targetCollateral) {
-            return 0;
-        }
-
-        // Removing full-value R reduces borrowing capacity by R*C/F.
-        uint256 denominator = BPS_DENOMINATOR * fullValue - targetCollateral;
-        if (denominator == 0) {
-            return 0;
-        }
-
-        repayAmount = Math.mulDiv(currentDebtBps - targetCollateral, fullValue, denominator);
+        if (fullValue == 0 || debtBps <= targetCollateral) return 0;
+        uint256 grossProceeds = fullValue * (BPS_DENOMINATOR - costBps);
+        if (debtBps >= grossProceeds) return fullValue;
+        return Math.mulDiv(debtBps - targetCollateral, fullValue, grossProceeds - targetCollateral);
     }
 
     function liquidityToRemove(
@@ -139,9 +139,7 @@ library AutoLeverageLib {
         }
 
         // forge-lint: disable-next-line(unsafe-typecast)
-        liquidity = uint128(uint256(currentLiquidity) * removeValue / totalValue);
-        if (liquidity > currentLiquidity) {
-            liquidity = currentLiquidity;
-        }
+        if (removeValue >= totalValue) return currentLiquidity;
+        liquidity = uint128(Math.mulDiv(currentLiquidity, removeValue, totalValue));
     }
 }

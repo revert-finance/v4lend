@@ -17,15 +17,22 @@ This checklist captures deployment gates that should be completed before a produ
 - Configure the L2 sequencer uptime feed where the chain requires it.
 - On Unichain, Chainlink does not currently publish a sequencer uptime feed; deploy with `ALLOW_MISSING_SEQUENCER_FEED=true` only after explicitly accepting that launch risk.
 - Run fork validation for `getPoolSqrtPriceX96`, `getValue`, borrowing, withdrawing collateral, and liquidation before enabling vault collateral.
+- Chainlink modes support feed answers below 2^128 and a combined decimal gap of at most 36 between the token side (token decimals + feed decimals) and the reference side (reference decimals + reference feed decimals). `setTokenConfig` and `setOracleMode` reject a wider gap; reads re-check it as a backstop, so reconfigure the reference feed before the tokens priced against it.
 - On Unichain, do not enable WBTC collateral until a nonzero-liquidity WBTC/USDC v3 pool with usable TWAP history is available.
 
 ## Vault
+
+- Set `setLiquidationDripper(hook, dripper)` to the auction or lease controller for each supported dynamic-fee hook (`Deploy*` and `DeployBaseHookUpgrade` register the `HookAuctionController` they deploy and preserve the old hook's entry; a lease-controller hook or a manual deployment must do it by hand). Verify the mapping and a successful checkpoint on a fork. The vault attempts the checkpoint before its health check and proceeds if the dripper reverts, returns nothing or has no code. Before rotating hooks, verify the old controller remains registered for any legacy loans with vested proceeds. Retire that entry after the outstanding exposure and distributions are settled. A zero address disables the checkpoint.
+- Set static collateral pool fees and dynamic controller `normalLpFee` at or below 10,000 ppm (1%). Debt-bearing replacements go through the oracle's borrowing-source recovery check.
 
 - Enable `V4Vault.setTokenConfig(...)` only after the token's oracle configuration is healthy.
 - Confirm collateral factors, per-token value limits, global limits, daily limits, and minimum loan size match the launch risk parameters.
 - Confirm every allowlisted hook and transformer is intended for the deployment chain.
 
 ## Hook And Automators
+
+- Deploy `RevertHookDispatchActions` alongside the position, lending, leverage, migration and swap targets. The position constructor deploys `RevertHookCollectActions`; verify it via `positionActions.collectActions()`. Supply the pool manager, fee controller and auction or lease controller to `RevertHookSwapActions` in that order. Verify the mined hook address and all immutable references on the target chain before initializing pools.
+- Rehearse migration from the old hooked pools into the newly deployed hook's pools. Verify each replacement's custody, approvals, lender shares and armed triggers. Obtain independent review of trigger dispatch and gas behavior before deployment.
 
 - Confirm `maxTicksFromOracle`, minimum position value, route controller entries, and fee controller parameters.
 - Confirm automation routes have slippage protection and that any `10000` slippage bypass is intentional for that specific flow.

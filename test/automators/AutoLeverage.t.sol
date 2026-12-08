@@ -71,7 +71,10 @@ contract AutoLeverageTest is AutomatorTestBase {
         returns (uint256 amount1)
     {
         (uint256 debt, uint256 fullValue, uint256 collateralValue,,) = vault.loanInfo(tokenId);
-        uint256 repayAmount = AutoLeverageLib.repayAmountToTarget(debt, fullValue, collateralValue, targetRatioBps);
+        (,,, uint16 allowedCost,) = autoLeverage.positionConfigs(tokenId);
+        uint256 repayAmount = AutoLeverageLib.removalToTarget(
+            debt, fullValue, collateralValue, targetRatioBps, allowedCost == 10000 ? 300 : allowedCost
+        );
         uint128 currentLiquidity = positionManager.getPositionLiquidity(tokenId);
         (uint256 positionValue,,,) = v4Oracle.getValue(tokenId, address(usdc));
         uint128 liquidityToRemove = AutoLeverageLib.liquidityToRemove(currentLiquidity, repayAmount, positionValue);
@@ -88,7 +91,10 @@ contract AutoLeverageTest is AutomatorTestBase {
         returns (uint256 amount0, uint256 amount1)
     {
         (uint256 debt, uint256 fullValue, uint256 collateralValue,,) = vault.loanInfo(tokenId);
-        uint256 repayAmount = AutoLeverageLib.repayAmountToTarget(debt, fullValue, collateralValue, targetRatioBps);
+        (,,, uint16 allowedCost,) = autoLeverage.positionConfigs(tokenId);
+        uint256 repayAmount = AutoLeverageLib.removalToTarget(
+            debt, fullValue, collateralValue, targetRatioBps, allowedCost == 10000 ? 300 : allowedCost
+        );
         uint128 currentLiquidity = positionManager.getPositionLiquidity(tokenId);
         (uint256 positionValue,,,) = v4Oracle.getValue(tokenId, address(usdc));
         uint128 liquidityToRemove = AutoLeverageLib.liquidityToRemove(currentLiquidity, repayAmount, positionValue);
@@ -396,7 +402,7 @@ contract AutoLeverageTest is AutomatorTestBase {
         assertEq(IERC721(address(positionManager)).ownerOf(tokenId), address(vault));
     }
 
-    function test_LeverageDown() public {
+    function testV4LE6031_NearLiquidationDeleverageWithOnePercentRoute() public {
         PoolKey memory poolKey = _createPool();
         _createFullRangePosition(poolKey);
         uint256 tokenId = _createFullRangePosition(poolKey);
@@ -406,8 +412,8 @@ contract AutoLeverageTest is AutomatorTestBase {
         _addPositionToVault(tokenId);
 
         (,, uint256 collateralValue,,) = vault.loanInfo(tokenId);
-        // Borrow 70% of collateral
-        uint256 borrowAmount = collateralValue * 70 / 100;
+        // Borrow 90% of collateral
+        uint256 borrowAmount = collateralValue * 90 / 100;
         vm.prank(WHALE_ACCOUNT);
         vault.borrow(tokenId, borrowAmount);
 
@@ -416,7 +422,7 @@ contract AutoLeverageTest is AutomatorTestBase {
             isActive: true,
             targetLeverageBps: 3000,
             rebalanceThresholdBps: 100,
-            maxSwapSlippageBps: 10000,
+            maxSwapSlippageBps: 300,
             maxRewardX64: 0
         });
 
@@ -438,7 +444,7 @@ contract AutoLeverageTest is AutomatorTestBase {
             swapData0: bytes(""),
             amountIn1: amountIn1,
             amountOut1Min: 0,
-            swapData1: _createSwapDataWithFee(amountIn1, 0, address(weth), address(usdc), 500, address(autoLeverage)),
+            swapData1: _createSwapDataWithFee(amountIn1, 0, address(weth), address(usdc), 10000, address(autoLeverage)),
             amountAddMin0: 0,
             amountAddMin1: 0,
             amountRemoveMin0: 0,
@@ -453,12 +459,7 @@ contract AutoLeverageTest is AutomatorTestBase {
 
         (uint256 debtAfter,, uint256 collateralAfter,,) = vault.loanInfo(tokenId);
         assertLt(debtAfter, debtBefore, "Debt should decrease after leverage down");
-        assertApproxEqAbs(
-            debtAfter * 10000 / collateralAfter,
-            3000,
-            25,
-            "deleverage should land near target without excess liquidity removal"
-        );
+        assertLe(debtAfter * 10000 / collateralAfter, 3100, "land within the owner's upper band");
     }
 
     function test_LeverageDownSweepsDustedBalances() public {
@@ -612,7 +613,7 @@ contract AutoLeverageTest is AutomatorTestBase {
         (uint256 debtAfter,, uint256 collateralAfter,,) = vault.loanInfo(tokenId);
         assertLt(positionManager.getPositionLiquidity(tokenId), liquidityBefore, "liquidity should be removed");
         assertLt(debtAfter, debtBefore, "debt should decrease");
-        assertApproxEqAbs(debtAfter * 10000 / collateralAfter, 3000, 100, "honest deleverage lands inside the band");
+        assertLe(debtAfter * 10000 / collateralAfter, 3100, "honest deleverage satisfies the upper band");
     }
 
     /// @notice Audit PoC: with `maxSwapSlippageBps == 10000` the operator routes 25% of each third-token swap
@@ -726,6 +727,72 @@ contract AutoLeverageTest is AutomatorTestBase {
 
         (uint256 debtAfter,,,,) = vault.loanInfo(tokenId);
         assertGt(debtAfter, debtBefore, "Debt should increase after ETH leverage up");
+        assertEq(IERC721(address(positionManager)).ownerOf(tokenId), address(vault));
+    }
+
+    /// @dev V4LE-228: the leverage-up increase attaches the ETH it adds and so appends SWEEP, which
+    ///      returns the PositionManager's whole native balance. `added0 = before - after` used to
+    ///      underflow (`Panic(0x11)`) whenever the parked balance exceeded the ETH the increase
+    ///      consumed, so 1 ether parked in the manager blocked every native leverage-up - the path a
+    ///      borrower uses to top up collateral. The subtraction now saturates and the foreign ether
+    ///      is swept on to the loan owner with the automator's other leftovers.
+    function testV4LE228_NativeLeverageUpSweepsParkedEtherToOwner() public {
+        PoolKey memory poolKey = _createEthPool();
+        _createFullRangePositionEth(poolKey);
+        uint256 tokenId = _createFullRangePositionEth(poolKey);
+
+        _depositToVault(50000000000, WHALE_ACCOUNT); // 50k USDC
+        _addPositionToVault(tokenId);
+        (,, uint256 collateralValue,,) = vault.loanInfo(tokenId);
+        vm.prank(WHALE_ACCOUNT);
+        vault.borrow(tokenId, collateralValue * 10 / 100);
+
+        AutoLeverage.PositionConfig memory config = AutoLeverage.PositionConfig({
+            isActive: true,
+            targetLeverageBps: 5000,
+            rebalanceThresholdBps: 500,
+            maxSwapSlippageBps: 10000,
+            maxRewardX64: 0
+        });
+        vm.prank(WHALE_ACCOUNT);
+        autoLeverage.configToken(tokenId, config);
+        vm.prank(WHALE_ACCOUNT);
+        vault.approveTransform(tokenId, address(autoLeverage), true);
+
+        (uint256 debtBefore,,,,) = vault.loanInfo(tokenId);
+        uint256 swapIn = _leverageUpSwapAmount(tokenId, 5000);
+        AutoLeverage.ExecuteParams memory params = AutoLeverage.ExecuteParams({
+            tokenId: tokenId,
+            vault: address(vault),
+            leverageUp: true,
+            amountIn0: swapIn,
+            amountOut0Min: 0,
+            swapData0: _createSwapDataToEth(swapIn, address(autoLeverage)),
+            amountIn1: 0,
+            amountOut1Min: 0,
+            swapData1: bytes(""),
+            amountAddMin0: 0,
+            amountAddMin1: 0,
+            amountRemoveMin0: 0,
+            amountRemoveMin1: 0,
+            deadline: block.timestamp,
+            decreaseLiquidityHookData: bytes(""),
+            increaseLiquidityHookData: bytes(""),
+            rewardX64: 0
+        });
+
+        // more than the ~0.1 ETH the increase consumes, parked by anyone through the PoolManager
+        vm.deal(address(positionManager), 1 ether);
+        uint256 ownerEthBefore = WHALE_ACCOUNT.balance;
+        uint128 liquidityBefore = positionManager.getPositionLiquidity(tokenId);
+
+        _execute(params);
+
+        (uint256 debtAfter,,,,) = vault.loanInfo(tokenId);
+        assertGt(debtAfter, debtBefore, "leverage-up went through");
+        assertGt(positionManager.getPositionLiquidity(tokenId), liquidityBefore, "liquidity was added");
+        assertEq(address(positionManager).balance, 0, "the attached-value increase swept the parked ether");
+        assertGe(WHALE_ACCOUNT.balance, ownerEthBefore + 1 ether, "parked ether ends with the owner, not reverted");
         assertEq(IERC721(address(positionManager)).ownerOf(tokenId), address(vault));
     }
 

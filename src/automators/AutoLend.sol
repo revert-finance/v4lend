@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity ^0.8.0;
 
+import {AutoExit} from "./AutoExit.sol";
 import {SafeERC20, IERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
@@ -53,11 +54,18 @@ contract AutoLend is Automator {
         uint64 maxRewardX64;
     }
 
+    AutoExit public immutable autoExit;
+    error ActiveAutoExit();
+    error PartialRemintClaim();
+
+    function supportsVaultRemint() external pure override returns (bool) { return false; }
+
     struct LendState {
         address lentToken;
         uint256 shares;
         uint256 amount;
         address vault;
+        uint64 rewardX64;
     }
 
     /// @notice Owner-configured ERC4626 vaults per token address
@@ -103,7 +111,7 @@ contract AutoLend is Automator {
         IPermit2 _permit2,
         IV4Oracle _v4Oracle,
         address _operator,
-        address protocolFeeRecipient_
+        address protocolFeeRecipient_, AutoExit autoExit_
     )
         Automator(
             _positionManager,
@@ -114,7 +122,10 @@ contract AutoLend is Automator {
             _operator,
             protocolFeeRecipient_
         )
-    {}
+    {
+        if (address(autoExit_).code.length == 0 || autoExit_.positionManager() != _positionManager) revert InvalidConfig();
+        autoExit = autoExit_;
+    }
 
     /// @notice Owner configures which ERC4626 vault to use per token
     function setAutoLendVault(address token, IERC4626 vault) external onlyOwner {
@@ -154,6 +165,7 @@ contract AutoLend is Automator {
         }
 
         address posOwner = _requireNonVaultPosition(params.tokenId);
+        if (autoExit.isActive(params.tokenId)) revert ActiveAutoExit();
 
         (PoolKey memory poolKey, PositionInfo positionInfo) = positionManager.getPoolAndPositionInfo(params.tokenId);
         _requireNoShareTokenPool(poolKey);
@@ -214,7 +226,7 @@ contract AutoLend is Automator {
         }
 
         lendStates[params.tokenId] =
-            LendState({lentToken: idleTokenAddr, shares: shares, amount: idleAmount, vault: address(lendVault)});
+            LendState({lentToken: idleTokenAddr, shares: shares, amount: idleAmount, vault: address(lendVault), rewardX64: config.maxRewardX64});
         vaultPositionCount[address(lendVault)]++;
         custodiedShares[address(lendVault)] += shares;
 
@@ -271,7 +283,7 @@ contract AutoLend is Automator {
         custodiedShares[state.vault] -= sharesToRedeem;
         uint256 redeemedAmount = IERC4626(state.vault).redeem(sharesToRedeem, address(this), address(this));
 
-        if (params.rewardX64 > config.maxRewardX64) {
+        if (params.rewardX64 > state.rewardX64) {
             revert ExceedsMaxReward();
         }
 
@@ -310,6 +322,9 @@ contract AutoLend is Automator {
                 revert InvalidConfig();
             }
             _handleApproval(permit2, isToken0Lent ? poolKey.currency0 : poolKey.currency1, redeemedAmount);
+            if (sharesToRedeem < state.shares && params.hookData.length == 36 && bytes4(params.hookData) == REMINT_MIGRATION_TAG) {
+                revert PartialRemintClaim();
+            }
             newTokenId = _mintOneSidedPosition(
                 poolKey,
                 newLower,
@@ -394,7 +409,7 @@ contract AutoLend is Automator {
             uint256 principalRedeemed = _principalFor(state, sharesToRedeem);
             uint256 yieldAmount = redeemedAmount > principalRedeemed ? redeemedAmount - principalRedeemed : 0;
             (redeemedAmount, protocolFee) =
-                _calculateProtocolFee(redeemedAmount, yieldAmount, positionConfigs[tokenId].maxRewardX64);
+                _calculateProtocolFee(redeemedAmount, yieldAmount, state.rewardX64);
         }
 
         // If lent token is native ETH (stored as WETH in vault), unwrap the full redeemed amount so
@@ -531,13 +546,12 @@ contract AutoLend is Automator {
             sqrtPriceX96, positionInfo.tickLower(), positionInfo.tickUpper(), amount0, amount1
         );
 
+        uint256 nativeValue = _getNativeAmount(poolKey.currency0, poolKey.currency1, amount0, amount1);
         (bytes memory actions, bytes[] memory paramsArray) =
-            _buildActionsForIncreasingLiquidity(uint8(Actions.INCREASE_LIQUIDITY), poolKey.currency0, poolKey.currency1);
+            _buildActionsForIncreasingLiquidity(uint8(Actions.INCREASE_LIQUIDITY), poolKey.currency0, poolKey.currency1, nativeValue);
         paramsArray[0] = abi.encode(tokenId, liquidity, type(uint128).max, type(uint128).max, hookData);
 
-        positionManager.modifyLiquidities{
-            value: _getNativeAmount(poolKey.currency0, poolKey.currency1, amount0, amount1)
-        }(
+        positionManager.modifyLiquidities{value: nativeValue}(
             abi.encode(actions, paramsArray), deadline
         );
     }
@@ -554,15 +568,14 @@ contract AutoLend is Automator {
     ) internal returns (uint256 newTokenId) {
         uint128 liquidity = _calculateLiquidity(sqrtPriceX96, tickLower, tickUpper, amount0, amount1);
 
+        uint256 nativeValue = _getNativeAmount(poolKey.currency0, poolKey.currency1, amount0, amount1);
         (bytes memory actions, bytes[] memory paramsArray) =
-            _buildActionsForIncreasingLiquidity(uint8(Actions.MINT_POSITION), poolKey.currency0, poolKey.currency1);
+            _buildActionsForIncreasingLiquidity(uint8(Actions.MINT_POSITION), poolKey.currency0, poolKey.currency1, nativeValue);
         paramsArray[0] = abi.encode(
             poolKey, tickLower, tickUpper, liquidity, type(uint128).max, type(uint128).max, address(this), hookData
         );
 
-        positionManager.modifyLiquidities{
-            value: _getNativeAmount(poolKey.currency0, poolKey.currency1, amount0, amount1)
-        }(
+        positionManager.modifyLiquidities{value: nativeValue}(
             abi.encode(actions, paramsArray), deadline
         );
 

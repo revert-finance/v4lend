@@ -24,6 +24,17 @@ contract V4OracleRecoveryTest is V4OracleSequencerGuardTest {
         vm.warp(restart+1800);
         oracle.validateBorrow(tokenId,Currency.unwrap(currency1));
     }
+    function testV4LE95_RemintRequiresRecoveredSourcesAtUnchangedRisk() public {
+        address token = Currency.unwrap(currency0);
+        _configure(token, feed0, V4Oracle.Mode.CHAINLINK);
+        uint256 restart = START_TIME - 601;
+        sequencerFeed.setRoundTimes(restart, restart);
+        feed0.setRoundTimes(restart - 1, restart - 1);
+        vm.expectRevert(abi.encodeWithSelector(V4Oracle.SourceNotRecovered.selector, token));
+        oracle.validateRiskChange(tokenId, Currency.unwrap(currency1), 100, type(uint256).max, true);
+        oracle.validateRiskChange(tokenId, Currency.unwrap(currency1), 0, 0, true);
+    }
+
     function testRiskReducingChangeDoesNotRequirePostRestartRound() public {
         address token = Currency.unwrap(currency0);
         _configure(token,feed0,V4Oracle.Mode.CHAINLINK);
@@ -31,8 +42,8 @@ contract V4OracleRecoveryTest is V4OracleSequencerGuardTest {
         sequencerFeed.setRoundTimes(restart,restart);
         feed0.setRoundTimes(restart-1,restart-1);
         uint256 beforeRisk = oracle.getRiskScore(tokenId,Currency.unwrap(currency1),100);
-        oracle.validateRiskChange(tokenId,Currency.unwrap(currency1),99,beforeRisk);
+        oracle.validateRiskChange(tokenId,Currency.unwrap(currency1),99,beforeRisk,false);
         vm.expectRevert(abi.encodeWithSelector(V4Oracle.SourceNotRecovered.selector,token));
-        oracle.validateRiskChange(tokenId,Currency.unwrap(currency1),101,beforeRisk);
+        oracle.validateRiskChange(tokenId,Currency.unwrap(currency1),101,beforeRisk,false);
     }
 }

@@ -569,6 +569,11 @@ contract V4UtilsSimpleTest is V4TestBase {
         v4Utils.swapAndIncreaseLiquidity(params);
     }
 
+    function testV4LE228_NativeCompoundHandlesAnExistingManagerBalance() public {
+        vm.deal(address(positionManager), 1 ether);
+        testExecuteCompoundFeesWithETH();
+    }
+
     function testExecuteCompoundFeesWithETH() public {
         console.log("=== Testing COMPOUND_FEES with ETH ===");
         

@@ -3,6 +3,7 @@ pragma solidity ^0.8.30;
 
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PositionInfo} from "@uniswap/v4-periphery/src/libraries/PositionInfoLibrary.sol";
 import {IPermit2} from "@uniswap/v4-periphery/lib/permit2/src/interfaces/IPermit2.sol";
@@ -59,7 +60,7 @@ contract RevertHookAutoLeverageActions is RevertHookActionBase {
 
         if (!success) {
             autoLeverageNeedsAttention[tokenId] = true;
-            emit HookActionFailed(tokenId, Mode.AUTO_LEVERAGE);
+            _reportFailure(tokenId, Mode.AUTO_LEVERAGE);
             return;
         }
 
@@ -113,6 +114,7 @@ contract RevertHookAutoLeverageActions is RevertHookActionBase {
 
         // Borrow from vault; a WETH vault on a native pool is unwrapped into the pool's native side
         (Currency lendToken,) = _lendCurrency(poolKey, vault.asset());
+        if (IERC20(vault.asset()).balanceOf(address(vault)) < borrowAmount) revert AutomationDeferred();
         vault.borrow(tokenId, borrowAmount);
         if (lendToken.isAddressZero()) {
             weth.withdraw(borrowAmount);
@@ -160,12 +162,13 @@ contract RevertHookAutoLeverageActions is RevertHookActionBase {
         uint256 collateralValue,
         uint16 targetRatioBps
     ) internal returns (bool) {
-        uint256 repayAmount = AutoLeverageLib.repayAmountToTarget(
-            currentDebt, fullValue, collateralValue, targetRatioBps
-        );
-
         address lendAsset = vault.asset();
         (Currency lendToken,) = _lendCurrency(poolKey, lendAsset);
+        bool zeroForOne = lendToken == poolKey.currency1;
+        (PoolKey memory route,) = _resolveSwapPool(poolKey, zeroForOne);
+        uint256 repayAmount = AutoLeverageLib.removalToTarget(
+            currentDebt, fullValue, collateralValue, targetRatioBps, swapActions.swapCostBps(route, zeroForOne, Mode.AUTO_LEVERAGE)
+        );
         uint128 currentLiquidity = positionManager.getPositionLiquidity(tokenId);
         (uint256 positionValue,,,) = v4Oracle.getValue(tokenId, lendAsset);
         (, PositionInfo positionInfo) = positionManager.getPoolAndPositionInfo(tokenId);

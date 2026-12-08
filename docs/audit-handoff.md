@@ -182,6 +182,11 @@ Important implementation detail:
 - `AutoExit` vault exits settle the debt before the automation reward: when the proceeds net of the reserved reward do not cover the debt, the reward reserved in the lend token pays the remainder and is reduced by it
 - `AutoLend` deactivation (`configToken` with `isActive == false`) revokes the operator for both legs; `withdraw` rejects a deactivated position and the owner's `forceExit` is the recovery path for an already-lent one
 - `AutoExit` vault exits require the vault asset to be a pool token only when the loan carries debt; a zero-debt loan in any accepted collateral pair exits with the removed tokens sent to the owner
+- vault remint listener (Cantina V4LE-842): `Automator.supportsVaultRemint()` returns true (AutoLend overrides it to false: its lending state is NFT-keyed and must be exited before a remint), and `V4Vault.approveTransform` tracks such targets per loan in `remintTargets` - at most 8, the ninth approval reverts `InvalidConfig` - so that `transform` can call `migrateVaultPosition(oldTokenId, newTokenId)` on every tracked target other than the executing transformer after a remint. The listener is bound to the live transform: the caller must be a registered vault whose `transformOriginTokenId()` / `transformedTokenId()` name the pair, both tokens must be vault-held under the same loan owner. Inside the same pool the config moves (`ConfigMigrated`); a replacement in another pool - `V4Utils` CHANGE_RANGE accepts a new fee / tickSpacing / hook - retires the config (`ConfigRetired`) instead of failing the owner's transform, because tick thresholds and token-sided preferences refer to the original pool. The vault copies the target approval to the replacement either way
+- `AutoLend.deposit` refuses an NFT with an active standalone `AutoExit` config (`ActiveAutoExit`, decision 13 of the Cantina plan): an exit armed on a lent NFT would otherwise drain it from under the lending claim. The AutoExit instance is an immutable of AutoLend
+- `AutoLend.withdraw` refuses a RevertHook remint-migration claim (36-byte `REMINT_MIGRATION_TAG` hookData) on a partial redeem that mints a new NFT (`PartialRemintClaim`, Cantina V4LE-45): the hook honours a claim once, so a tagged non-final tranche would move the hook config away from the source while shares are still outstanding. Operators mint non-final tranches untagged (visibly unprotected) and tag only the final tranche
+- `AutoLeverage` deleverage removal (Cantina V4LE-6031): `AutoLeverageLib.removalToTarget(D, F, C, target, costBps)` solves `D - R(1-c) = t(C - R*C/F)` so the removal covers its own conversion cost; `costBps` is the owner's `maxSwapSlippageBps` in bounded mode and a fixed 300 bps when oracle slippage is disabled (`maxSwapSlippageBps == 10000`). Bounded mode over-removes by the full bound even when the realised cost is lower and only part of the removal needs converting, so an honest deleverage lands at or below target inside the band (`landsWithinTolerance` allows below-target); the hook twin grosses up by the route pool's fee plus the hook swap fee instead
+- native-pool adds (Cantina V4LE-228): `Swapper._buildActionsForIncreasingLiquidity` appends SWEEP only when native value is attached, and every added-amount check (`_amountSpent`) saturates, so a wei parked in the v4 PositionManager can only end up with the recipient and never revert an AutoLeverage leverage-up, AutoRange mint, AutoCollect compound or V4Utils add
 
 ### Controllers
 
@@ -202,7 +207,9 @@ Purpose:
 - `AuctionArbExecutor`: owner-operated executor a bidder registers as the discount recipient; the controllers recognise the executor as the address that calls `PoolManager.swap` directly
 - the hook exposes `positionManager()` (public immutable) so `HookFeeController` can refuse the PositionManager, whose permissionless SWEEP would let anyone take fees sent there, as protocol fee recipient
 - `HookAuctionController` pending bucket: value that could not be donated (zero in-range liquidity, failed donates, carried epochs) aggregates in `pendingDonation` and releases gradually. Each release is paced by `pendingReleasePerEpoch`, the largest single epoch's `totalDrip` that fed the bucket, over `epochLengthSeconds`, never by a fraction of the aggregate: a dust LP that appears after several zero-liquidity epochs can capture at most one epoch's slice per `minDripSeconds`, the same exposure as the live epoch drip. A bucket of N epochs therefore takes about N epochs to drain; `sweepPendingDonation` remains the wind-down path. A FAILED active-epoch donate (blacklisting / fee-on-transfer auction currency) parks the vested slice into this bucket too (external audit V4LE-42): it used to stay claimable and pay out in one lump to whoever was in range when the currency recovered
-- `HookLeaseController` pending bucket: same shape. Parked rent releases at `pendingReleasePerHorizon`, one `dripHorizonSeconds` of rent at the lease price the value accrued at (largest among contributions), over the horizon, so a dust LP after a long gap gets at most the rent the lease would have paid over its holding interval
+- `HookLeaseController` pending bucket: same shape. Parked rent releases at `pendingReleasePerHorizon`, one `dripHorizonSeconds` of rent at the lease price the value accrued at (largest among contributions), over the horizon, so a dust LP after a long gap gets at most the rent the lease would have paid over its holding interval. A contribution can raise the pace by at most its own size (Cantina V4LE-10): the exit-time minimum-rent charge is sized at the entry price but was parked with the lease's current price, so a lessee who entered at the minimum, raised its refundable price and exited used to set a full-horizon pace at the raised price and let the next in-range LP take most of a bucket that accrued at a far lower rate
+- `HookLeaseController` throttled rent (Cantina V4LE-1942): a lease action inside a drip window (`fundRent`, `setPrice`, buyout) accrues the rent due into `PoolLeaseState.throttledRent` instead of `_addPending`, and `_accrueAndDrip` donates it as fresh rent at the next unthrottled touch (parked only on zero liquidity or a failed donate); `_settleMinimumRent` folds it into the exit bucket on every termination path, `configurePool`'s clean check and `sweepPendingDonation` include it, `throttledRent(poolId)` exposes it. A 1-wei `fundRent` inside a window therefore neither moves the window's slice into the slow pending stream nor re-arms the drip clock
+- `HookAuctionController` epoch-bound bids (Cantina V4LE-1137): `bidNext(key, executor, expectedEpoch, amount)` reverts `StaleEpoch(expected, actual)` unless `expectedEpoch` is the epoch after the synced current one, and `nextBidQuote(poolId)` returns `(targetEpoch, minBid)` from the same sync rules (`minNextBid` wraps it). A bid included after an epoch boundary reverts instead of becoming the opening bid of the epoch after the one quoted
 
 Auth model:
 - all controllers are administered through `hook.owner()`
@@ -221,7 +228,7 @@ Known design points auditors should read first:
 
 ### Remint Migration
 
-When a vault transform replaces the collateral NFT, `V4Vault.transform` calls `migrateVaultPosition(oldTokenId, newTokenId)` on the allowlisted pool hook so trigger state, swap protection, and the carried protocol fee follow the loan. Automation follows only inside the same pool; a move to a pool this hook does not serve retires the old token's automation. Non-vault range changes through `V4Utils` do not migrate (`AUDIT-ACCEPTED-NONVAULT-REMINT-AUTOMATION-LOSS`).
+When a vault transform replaces the collateral NFT, `V4Vault.transform` calls `migrateVaultPosition(oldTokenId, newTokenId)` on the allowlisted pool hook so trigger state, swap protection, and the carried protocol fee follow the loan. Automation follows only inside the same pool; a move to a pool this hook does not serve retires the old token's automation. The same call goes to every approved standalone automator that answers `supportsVaultRemint()` (tracked per loan, at most 8), which moves its own config inside the same pool and retires it otherwise (see Standalone Automators). Non-vault range changes through `V4Utils` do not migrate (`AUDIT-ACCEPTED-NONVAULT-REMINT-AUTOMATION-LOSS`).
 
 ## Accounting Model
 
@@ -230,7 +237,6 @@ This section is intentionally explicit because it is a recurring source of revie
 ### Whole-Balance Sweep Model
 
 The following helper/execution layers intentionally use a whole-balance accounting model:
-- hook action helpers in [`src/hook/RevertHookActionBase.sol`](/Users/kalinbas/Code/v4lend/src/hook/RevertHookActionBase.sol)
 - vault transformer helpers in [`src/vault/transformers/V4Utils.sol`](/Users/kalinbas/Code/v4lend/src/vault/transformers/V4Utils.sol)
 - leverage transformer logic in [`src/vault/transformers/LeverageTransformer.sol`](/Users/kalinbas/Code/v4lend/src/vault/transformers/LeverageTransformer.sol)
 - automators in [`src/automators/`](/Users/kalinbas/Code/v4lend/src/automators)
@@ -240,7 +246,7 @@ Intended behavior:
 - they may read or sweep whole self-balances during execution
 - any residual balance present at the start of a successful call is treated as part of the next sweep by design
 
-This is intentional and not considered a bug by itself.
+Hook action swaps that follow a liquidity decrease size their input from the action's own proceeds. FlashloanLiquidator also records operation-specific balances.
 
 ### Flat-After-Success Expectation
 
@@ -372,6 +378,17 @@ Oracle:
 - price normalization and feed selection stay coherent
 - pool/oracle deviation checks gate unsafe valuations
 
+## Cantina remediation
+
+- Hook dispatch consumes the fired trigger on a terminal action failure. A temporary condition can defer the action, preserving it for a later crossing. The fourth consecutive classified deferral consumes that trigger. Confirm this behavior and the sibling trigger state when reviewing the walk.
+- Automation pays native-denominated hook action proceeds in WETH. Subscribed position NFTs cannot be armed. Keep the hook approved for the replacement NFT when a mode needs to arm the remint.
+- Hook AutoLend records the depositor when it invests. If the NFT changes hands, automatic withdrawal defers and the depositor can force exit. A force exit redeems up to the vault’s current limit and returns any remaining ERC-4626 shares to the depositor.
+- A tagged standalone partial remint with an outstanding lending claim reverts. The claim stays with the source position. Direct hook range and lending modes require operator approval that also covers a replacement NFT.
+- Allow 3,000,000 gas for each dispatched action, plus forwarding, callback and settlement overhead. The first unfunded trigger reverts the swap. After completed work the walker can stop at the next unfunded trigger.
+- FlashloanLiquidator binds the pool and encoded callback to a single active flash operation. Its final payouts use the balances recorded before that operation.
+- The vault derives rate-model cash from recorded lender claims and debt. Deposit and mint close if the lender exchange rate falls below its resolution floor. Liquidation can still proceed when the configured dynamic-fee controller cannot checkpoint.
+- Oracle valuation callers should inspect the square-root quote fields and fee obligations when upgrading. Position breakdown reports gross amounts and separate liabilities. Aggregate value, including a shortfall charged in the other currency, determines the net collateral value.
+
 ## Tests Most Relevant To Audit
 
 Core suites:
@@ -406,7 +423,7 @@ Highest-value review areas:
 
 ## Things We Intentionally Want Auditors To Know Up Front
 
-- whole-balance accounting in hook/helpers/transformers/automators is intentional; where an operation compares its own amounts against a whole balance (the leverage transformer's added-amount checks) the subtraction saturates, so unsolicited dust pushed into a transformer can only end up with the recipient, never revert the operation
+- whole-balance accounting applies to the transformer and automator helpers listed above. Where an operation compares its own amounts against a whole balance (the leverage transformer's added-amount checks) the subtraction saturates, so unsolicited dust pushed into a transformer can only end up with the recipient, never revert the operation
 - `AutoLend` intentionally holds ERC4626 shares while a position is lent
 - the vault records the token a transform started with in transient storage (`transformOriginTokenId`); the hook's `migrateVaultPosition` accepts only that token as the retired one, so borrower-chosen transform calldata cannot point the migration at another position of the same owner
 - the hook's `_custodiedShares` reserve is honored on every balance the running action may spend, including the zero-share-deposit guard and the liquidity restore that follows it: a pool whose currency is another auto-lend vault's share token can never have another position's shares consumed by a rebuild

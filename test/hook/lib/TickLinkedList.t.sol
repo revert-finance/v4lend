@@ -15,6 +15,57 @@ contract TickLinkedListTest is Test {
         decreasingList.increasing = false;
     }
 
+    function testV4LE245_TailUnlinkGasIndependentOfDepth() public {
+        uint256 shallow = _tailRemovalGas(10);
+        uint256 deep = _tailRemovalGas(1000);
+        assertApproxEqAbs(deep, shallow, 2000);
+    }
+
+    function _tailRemovalGas(int24 depth) private returns (uint256) {
+        for (int24 i = depth; i > 0; --i) increasingList.insert(i, 1);
+        uint256 beforeGas = gasleft();
+        bool removed = increasingList.remove(depth, 1);
+        uint256 used = beforeGas - gasleft();
+        assertTrue(removed);
+        return used;
+    }
+
+    function testV4LE401_MembershipCostIndependentOfTickOccupancy() public {
+        for (uint256 i = 1; i <= 1000; ++i) increasingList.insert(20, i);
+        increasingList.insert(10, 1);
+        uint256 small = _membershipGas(10);
+        uint256 large = _membershipGas(20);
+        assertApproxEqAbs(large, small, 2000);
+    }
+
+    function _membershipGas(int24 tick) private returns (uint256) {
+        uint256 beforeGas = gasleft();
+        bool added = increasingList.insert(tick, 1001);
+        bool removed = increasingList.remove(tick, 1001);
+        uint256 used = beforeGas - gasleft();
+        assertTrue(added && removed);
+        return used;
+    }
+
+    function testV4LE2432_RearmingKeepsOnlyDistinctLiveIds() public {
+        for (uint256 i = 1; i <= 33; ++i) increasingList.insert(0, i);
+        for (uint256 round; round < 110; ++round) {
+            (uint256[] memory popped,) = increasingList.popTokenIds(0, 32);
+            assertEq(increasingList.tokenIds[0].length, 1);
+            for (uint256 i; i < popped.length; ++i) {
+                assertEq(increasingList.slotOf[0][popped[i]], 0);
+                assertTrue(increasingList.insert(0, popped[i]));
+                assertFalse(increasingList.insert(0, popped[i]));
+            }
+            assertEq(increasingList.tokenIds[0].length, 33);
+        }
+        uint256 beforeGas = gasleft();
+        (, bool drained) = increasingList.popTokenIds(0, 33);
+        assertLt(beforeGas - gasleft(), 150000);
+        assertTrue(drained);
+        assertEq(increasingList.size, 0);
+    }
+
     // ============ getFirst Tests ============
 
     function test_getFirst_EmptyList() public {
@@ -697,14 +748,14 @@ contract TickLinkedListTest is Test {
 
         assertFalse(tickDrained);
         assertEq(popped.length, 2);
-        assertEq(popped[0], 1);
+        assertEq(popped[0], 3);
         assertEq(popped[1], 2);
         assertEq(increasingList.size, 2);
         assertEq(increasingList.head, 100);
         assertEq(increasingList.next[100], 200);
-        assertEq(increasingList.tokenIdStart[100], 2);
-        assertEq(increasingList.tokenIds[100].length, 3);
-        assertEq(increasingList.tokenIds[100][2], 3);
+        assertEq(increasingList.slotOf[100][3], 0);
+        assertEq(increasingList.tokenIds[100].length, 1);
+        assertEq(increasingList.tokenIds[100][0], 1);
     }
 
     function test_popTokenIds_DrainingTickUnlinksNode() public {
@@ -716,8 +767,8 @@ contract TickLinkedListTest is Test {
 
         assertTrue(tickDrained);
         assertEq(popped.length, 2);
-        assertEq(popped[0], 1);
-        assertEq(popped[1], 2);
+        assertEq(popped[0], 2);
+        assertEq(popped[1], 1);
         assertEq(increasingList.size, 1);
         assertEq(increasingList.head, 200);
         assertEq(increasingList.tokenIdStart[100], 0);

@@ -148,12 +148,12 @@ abstract contract Swapper is Constants {
         }
     }
 
-    function _buildActionsForIncreasingLiquidity(uint8 baseAction, Currency token0, Currency token1)
+    function _buildActionsForIncreasingLiquidity(uint8 baseAction, Currency token0, Currency token1, uint256 nativeValue)
         internal
         view
         returns (bytes memory actions, bytes[] memory paramsArray)
     {
-        if (token0.isAddressZero() || token1.isAddressZero()) {
+        if (nativeValue != 0) {
             // Include SWEEP action for native ETH
             actions = abi.encodePacked(baseAction, uint8(Actions.SETTLE_PAIR), uint8(Actions.SWEEP));
             paramsArray = new bytes[](3);
@@ -164,6 +164,10 @@ abstract contract Swapper is Constants {
             paramsArray = new bytes[](2);
         }
         paramsArray[1] = abi.encode(token0, token1);
+    }
+
+    function _amountSpent(uint256 beforeBalance, uint256 afterBalance) internal pure returns (uint256) {
+        return beforeBalance > afterBalance ? beforeBalance - afterBalance : 0;
     }
 
     /// @dev Returns the ETH value to send for native token settlement

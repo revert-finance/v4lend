@@ -7,6 +7,40 @@ import {V4VaultLocalBase} from "test/vault/support/V4VaultLocalBase.sol";
 /// @notice Regression tests for the external-audit V4Vault findings that need no oracle price model
 ///         (the mock oracle's position value is set directly).
 contract V4VaultAuditFixesTest is V4VaultLocalBase {
+    function testV4LE2949_ZeroDebtTransformNeedsNoValuation() public {
+        uint256 id = _createLoan(10e18);
+        vault.setTransformer(address(this), true);
+        vm.mockCallRevert(address(oracle), abi.encodeWithSelector(oracle.getValue.selector), hex"01");
+        vm.prank(borrower);
+        assertEq(vault.transform(id, address(this), abi.encodeCall(this.noop, ())), id);
+    }
+
+    function noop() external pure {}
+
+    function testV4LE4_RejectsStaticFeeAboveCollateralCeiling() public {
+        poolKey.fee = 10_001; // MAX_COLLATERAL_LP_FEE + 1
+        poolManager.initialize(poolKey, 1 << 96);
+        // _createLoan mints the position and then calls vault.create.
+        vm.expectPartialRevert(bytes4(keccak256("HookNotAllowed()")));
+        this.createLoanAtConfiguredFee();
+    }
+
+    function createLoanAtConfiguredFee() external returns (uint256) {
+        return _createLoan(10e18);
+    }
+
+    function testV4LE94_RateModelUsesAccountedCash() public {
+        _deposit(lender, 1000e18);
+        oracle.setMockPositionValue(1000e18);
+        uint256 id = _createLoan(10e18);
+        _borrow(id, 400e18);
+        asset.mint(address(vault), 100e18);
+        vm.warp(block.timestamp + 1 days);
+        vm.expectCall(address(vault.interestRateModel()), abi.encodeWithSignature(
+            "getRatesPerSecondX64(uint256,uint256)", 600e18, 400e18));
+        vault.vaultInfo();
+    }
+
     // ==================== V4LE-18: no self-liquidation ====================
 
     /// @dev Reserve-backed band: debt <= fullValue < debt * 1.10, so the liquidator pays fullValue - 10% of
@@ -50,6 +84,8 @@ contract V4VaultAuditFixesTest is V4VaultLocalBase {
         (uint256 amount0, uint256 amount1) = _liquidateAs(liquidator, tokenId, liquidator);
         assertGt(amount0 + amount1, 0, "collateral paid out");
         assertEq(vault.loans(tokenId), 0, "debt cleared");
+        (uint256 debt, uint256 lent, uint256 cash,,,) = vault.vaultInfo();
+        assertLe(lent, cash + debt, "surviving lender claims are backed");
     }
 
     // ==================== V4LE-86: lend allowance after a socialized loss ====================

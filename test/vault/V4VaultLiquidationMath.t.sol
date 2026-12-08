@@ -18,6 +18,8 @@ contract V4VaultLiquidationMathHarness is V4Vault {
         V4Vault("harness", "H", asset, posm, irm, oracle, weth_)
     {}
 
+    function setRate(uint256 rate) external { lastLendExchangeRateX96 = rate; }
+
     function calculateLiquidation(uint256 debt, uint256 fullValue, uint256 collateralValue)
         external
         pure
@@ -69,6 +71,14 @@ contract V4VaultLiquidationMathTest is BaseTest {
         uint256 maxValue = debt * (Q32 + harness.MAX_LIQUIDATION_PENALTY_X32()) / Q32;
         assertGe(liquidationValue, minValue, "penalty at least the minimum");
         assertLe(liquidationValue, maxValue, "penalty at most the maximum");
+    }
+
+    function testV4LE1214_DepositsCloseBelowResolutionFloor() public {
+        harness.setRate(2 ** 64 - 1); // MIN_LEND_EXCHANGE_RATE_X96 (Q96 >> 32) minus one
+        assertEq(harness.maxDeposit(address(this)), 0);
+        assertEq(harness.maxMint(address(this)), 0);
+        vm.expectRevert(abi.encodeWithSignature("InvalidConfig()"));
+        harness.deposit(1, address(this));
     }
 
     function testOrdinaryValuesMatchPlainArithmetic() public view {

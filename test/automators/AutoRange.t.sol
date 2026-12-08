@@ -7,6 +7,16 @@ import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {PositionInfo} from "@uniswap/v4-periphery/src/libraries/PositionInfoLibrary.sol";
 
+import {Actions} from "@uniswap/v4-periphery/src/libraries/Actions.sol";
+import {IV4Router} from "@uniswap/v4-periphery/src/interfaces/IV4Router.sol";
+import {PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
+import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
+import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
+import {LiquidityAmounts} from "@uniswap/v4-core/test/utils/LiquidityAmounts.sol";
+import {Swapper} from "src/shared/swap/Swapper.sol";
+import {Vm} from "forge-std/Vm.sol";
+
+import {AutoExit} from "../../src/automators/AutoExit.sol";
 import {AutoRange} from "../../src/automators/AutoRange.sol";
 import {Constants} from "src/shared/Constants.sol";
 import {AutomatorTestBase} from "./AutomatorTestBase.sol";
@@ -106,6 +116,49 @@ contract AutoRangeTest is AutomatorTestBase {
     }
 
     // --- Execute Tests ---
+
+    function testV4LE443_RemintUsesPostSwapPoolPrice() public {
+        PoolKey memory key = _createPool();
+        _createFullRangePosition(key);
+        uint256 id = _createNarrowPosition(key);
+        vm.startPrank(WHALE_ACCOUNT);
+        autoRange.configToken(id, address(0), AutoRange.PositionConfig(1, 1, -120, 120, 10000, 10000, 0, false));
+        IERC721(address(positionManager)).setApprovalForAll(address(autoRange), true);
+        vm.stopPrank();
+        _swapExactInputSingle(key, true, 10000e6, 0);
+
+        // The old position is below range. Its token1 at remint comes from this same-pool swap.
+        uint128 sold = 1e5;
+        bytes[] memory args = new bytes[](3);
+        args[0] = abi.encode(IV4Router.ExactInputSingleParams(key, true, sold, 0, ""));
+        args[1] = abi.encode(key.currency0, sold, false);
+        args[2] = abi.encode(key.currency1, address(autoRange), uint256(0));
+        bytes[] memory inputs = new bytes[](1);
+        inputs[0] = abi.encode(abi.encodePacked(uint8(Actions.SWAP_EXACT_IN_SINGLE), uint8(Actions.SETTLE), uint8(Actions.TAKE)), args);
+        AutoRange.ExecuteParams memory params;
+        params.tokenId = id;
+        params.swap0To1 = true;
+        params.amountIn = sold;
+        params.swapData = abi.encode(address(swapRouter), abi.encode(Swapper.UniversalRouterData(hex"10", inputs, block.timestamp)));
+        params.deadline = block.timestamp;
+        (uint160 beforePrice,,,) = StateLibrary.getSlot0(poolManager, PoolIdLibrary.toId(key));
+        vm.recordLogs();
+        _execute(params);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        uint256 bought;
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter == address(autoRange) && logs[i].topics[0] == keccak256("Swap(address,address,uint256,uint256)")) {
+                (, bought) = abi.decode(logs[i].data, (uint256, uint256));
+            }
+        }
+        uint256 newId = positionManager.nextTokenId() - 1;
+        (, PositionInfo info) = positionManager.getPoolAndPositionInfo(newId);
+        (uint160 livePrice,,,) = StateLibrary.getSlot0(poolManager, PoolIdLibrary.toId(key));
+        assertLt(livePrice, beforePrice);
+        assertGt(bought, 0);
+        assertEq(positionManager.getPositionLiquidity(newId),
+            LiquidityAmounts.getLiquidityForAmount1(TickMath.getSqrtPriceAtTick(info.tickLower()), livePrice, bought));
+    }
 
     function test_ExecuteRangeChange() public {
         PoolKey memory poolKey = _createPool();
@@ -484,6 +537,104 @@ contract AutoRangeTest is AutomatorTestBase {
         assertEq(IERC721(address(positionManager)).ownerOf(newTokenId), WHALE_ACCOUNT);
     }
 
+    /// @dev V4LE-228: a mint that attaches native value appends SWEEP, which returns the
+    ///      PositionManager's WHOLE native balance. The added-amount subtraction used to underflow
+    ///      (`Panic(0x11)`) as soon as the parked balance exceeded the native amount the one-sided
+    ///      ETH range consumed, so 1 ether parked in the manager blocked every native range change.
+    ///      Now the subtraction saturates and the foreign ether ends up with the position owner.
+    function testV4LE228_NativeRangeChangeWithValueSweepsParkedEtherToOwner() public {
+        PoolKey memory poolKey = _createEthPool();
+        _createFullRangePositionEth(poolKey);
+        uint256 tokenId = _createNarrowPositionEth(poolKey);
+
+        AutoRange.PositionConfig memory config = AutoRange.PositionConfig({
+            lowerTickLimit: 1,
+            upperTickLimit: 1,
+            lowerTickDelta: 60,
+            upperTickDelta: 300,
+            token0SlippageBps: 10000,
+            token1SlippageBps: 10000,
+            maxRewardX64: 0,
+            onlyFees: false
+        });
+        vm.prank(WHALE_ACCOUNT);
+        autoRange.configToken(tokenId, address(0), config);
+        vm.prank(WHALE_ACCOUNT);
+        IERC721(address(positionManager)).setApprovalForAll(address(autoRange), true);
+
+        // price below the old range: the replacement range sits above it and holds only ETH
+        _swapExactInputSingleEth(poolKey, true, 10e18, 0);
+
+        // anyone can park native value in the manager (settle + take through the PoolManager)
+        vm.deal(address(positionManager), 1 ether);
+        uint256 ownerEthBefore = WHALE_ACCOUNT.balance;
+
+        _execute(_rangeParams(tokenId));
+
+        uint256 newTokenId = positionManager.nextTokenId() - 1;
+        assertEq(positionManager.getPositionLiquidity(tokenId), 0);
+        assertGt(positionManager.getPositionLiquidity(newTokenId), 0, "range change went through");
+        assertEq(address(positionManager).balance, 0, "the attached-value mint swept the parked ether");
+        assertGe(WHALE_ACCOUNT.balance, ownerEthBefore + 1 ether, "parked ether ends with the owner, not reverted");
+    }
+
+    /// @dev V4LE-228: SWEEP used to be appended for every native pool, value attached or not, so a
+    ///      mint that consumed no ETH (replacement range below the price, USDC only) still swept the
+    ///      manager's parked wei into the automator and `added0 = 0 - swept` underflowed. SWEEP is now
+    ///      conditional on attached value: the parked wei stays where it is and the mint succeeds.
+    function testV4LE228_NativeRangeChangeWithoutValueIgnoresParkedWei() public {
+        PoolKey memory poolKey = _createEthPool();
+        _createFullRangePositionEth(poolKey);
+        uint256 tokenId = _createNarrowPositionEth(poolKey);
+
+        AutoRange.PositionConfig memory config = AutoRange.PositionConfig({
+            lowerTickLimit: 1,
+            upperTickLimit: 1,
+            lowerTickDelta: -300,
+            upperTickDelta: -60,
+            token0SlippageBps: 10000,
+            token1SlippageBps: 10000,
+            maxRewardX64: 0,
+            onlyFees: false
+        });
+        vm.prank(WHALE_ACCOUNT);
+        autoRange.configToken(tokenId, address(0), config);
+        vm.prank(WHALE_ACCOUNT);
+        IERC721(address(positionManager)).setApprovalForAll(address(autoRange), true);
+
+        // price above the old range: the position holds only USDC and so does the replacement range
+        _swapExactInputSingleEth(poolKey, false, 10000e6, 0);
+
+        vm.deal(address(positionManager), 1);
+        uint256 ownerEthBefore = WHALE_ACCOUNT.balance;
+
+        _execute(_rangeParams(tokenId));
+
+        uint256 newTokenId = positionManager.nextTokenId() - 1;
+        assertEq(positionManager.getPositionLiquidity(tokenId), 0);
+        assertGt(positionManager.getPositionLiquidity(newTokenId), 0, "range change went through");
+        assertEq(address(positionManager).balance, 1, "no value attached: nothing is swept");
+        assertEq(WHALE_ACCOUNT.balance, ownerEthBefore, "owner balance untouched");
+    }
+
+    function _rangeParams(uint256 tokenId) internal view returns (AutoRange.ExecuteParams memory) {
+        return AutoRange.ExecuteParams({
+            tokenId: tokenId,
+            swap0To1: false,
+            amountIn: 0,
+            amountOutMin: 0,
+            swapData: bytes(""),
+            amountRemoveMin0: 0,
+            amountRemoveMin1: 0,
+            amountAddMin0: 0,
+            amountAddMin1: 0,
+            deadline: block.timestamp,
+            decreaseLiquidityHookData: bytes(""),
+            mintHookData: bytes(""),
+            rewardX64: 0
+        });
+    }
+
     function test_RewardSentToProtocolFeeRecipientInETH() public {
         PoolKey memory poolKey = _createEthPool();
         _createFullRangePositionEth(poolKey);
@@ -657,7 +808,7 @@ contract AutoRangeTest is AutomatorTestBase {
 
     // --- Vault Tests ---
 
-    function test_ExecuteWithVault() public {
+    function testV4LE842_ExecuteWithVaultPreservesIndependentExit() public {
         // Increase oracle tolerance for large swap price impact
         v4Oracle.setMaxPoolPriceDifference(10000);
 
@@ -668,6 +819,17 @@ contract AutoRangeTest is AutomatorTestBase {
         // Add to vault
         _depositToVault(200000000, WHALE_ACCOUNT);
         _addPositionToVault(tokenId);
+
+        AutoExit exit = new AutoExit(positionManager, address(swapRouter), EX0x, permit2, v4Oracle, operator, protocolFeeRecipient);
+        exit.setVault(address(vault));
+        vault.setTransformer(address(exit), true);
+        AutoExit.PositionConfig memory exitConfig;
+        exitConfig.isActive = true;
+        exitConfig.token1TriggerTick = 1;
+        vm.startPrank(WHALE_ACCOUNT);
+        exit.configToken(tokenId, exitConfig);
+        vault.approveTransform(tokenId, address(exit), true);
+        vm.stopPrank();
 
         // Approve transform
         vm.prank(WHALE_ACCOUNT);
@@ -714,6 +876,9 @@ contract AutoRangeTest is AutomatorTestBase {
 
         // New position should be owned by vault
         uint256 newTokenId = positionManager.nextTokenId() - 1;
+        assertTrue(exit.isActive(newTokenId));
+        assertFalse(exit.isActive(tokenId));
+        assertTrue(vault.transformApprovals(WHALE_ACCOUNT, newTokenId, address(exit)));
         assertEq(IERC721(address(positionManager)).ownerOf(newTokenId), address(vault));
     }
 }

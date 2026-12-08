@@ -26,7 +26,8 @@ contract RevertHookSamePoolOutputFeeTest is RevertHookAuditFixesTest {
         hook.setPositionConfig(id, _rangeConfig(0, 0, -60, 60));
         uint256 nextId = positionManager.nextTokenId();
         vm.recordLogs();
-        _swap(poolKey, zeroForOne, zeroForOne ? 45e16 : 12e17);
+        // Cross the full [-60, 60] position boundary in either direction.
+        _swap(poolKey, zeroForOne, 12e17);
         Vm.Log[] memory logs = vm.getRecordedLogs();
         assertEq(positionManager.nextTokenId(), nextId + 1);
         assertGt(positionManager.getPositionLiquidity(nextId), 0);

@@ -1,10 +1,18 @@
 {
   "1_hookless_tickMove": "75533",
-  "2_hooked_noTickMove": "101835",
-  "3_hooked_tickMove_noTriggers": "85362",
-  "4_hooked_tickMove_triggerFar": "109907",
+  "2_hooked_noTickMove": "102053",
+  "3_hooked_tickMove_noTriggers": "85580",
+  "4_hooked_tickMove_triggerFar": "114688",
   "5_hookless_noTickMove": "92006",
-  "6_auction_nonWinner_tickMove": "99345",
-  "7_auction_winner_tickMove": "101953",
-  "8_auction_nonWinner_dripDue": "140959"
+  "6_auction_nonWinner_tickMove": "99614",
+  "7_auction_winner_tickMove": "102222",
+  "8_auction_nonWinner_dripDue": "141250",
+  "automation_autoCollect": "442406",
+  "automation_autoExit": "487890",
+  "automation_autoLendDeposit": "863892",
+  "automation_autoLendForceExit": "93877",
+  "automation_autoLendWithdrawMaximumSwap": "649554",
+  "automation_autoRange": "1166181",
+  "automation_deleverageMaximumSwap": "869742",
+  "automation_leverageUpConfig": "1262075"
 }

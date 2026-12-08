@@ -22,10 +22,6 @@ interface ILiquidityCalculator {
     error Invalid_Tick_Range();
     error Invalid_Fee();
     error Math_Overflow();
-    /// @notice The balancing swap crosses more initialized ticks of the pool than one quote walks
-    ///         (LiquidityCalculator.MAX_ROUTE_QUOTE_CROSSINGS), so no exact plan can be sized
-    error Quote_Truncated();
-
     /// @notice Pool configuration struct containing pool manager, pool ID, and tick spacing
     struct V4PoolInfo {
         IPoolManager poolMgr;
@@ -84,8 +80,8 @@ interface ILiquidityCalculator {
     ///      monotone in the input); out of range the whole surplus side is swapped. A plan never
     ///      exceeds what the quote actually consumed: a route whose ticks or price bound stop the
     ///      swap early gets the consumed input, and an in-range balancing swap that would cross
-    ///      more ticks than one quote walks (MAX_ROUTE_QUOTE_CROSSINGS) reverts Quote_Truncated
-    ///      instead of returning an under-sized plan as if it balanced. A route with no active
+    ///      more ticks than one quote walks (MAX_ROUTE_QUOTE_CROSSINGS) is limited to the deepest
+    ///      fully quoted prefix. A route with no active
     ///      liquidity at its price is walked to the first initialized tick ahead, as Pool.swap does.
     ///      The route's fee is read from its slot0 for the planned direction.
     /// @param positionSqrtPrice Current sqrt price of the position pool
@@ -109,6 +105,18 @@ interface ILiquidityCalculator {
         uint24 outputFeePips
     ) external view returns (uint256 inputAmount, uint256 outputAmount, bool swapDir0to1);
 
+    /// @notice Plan within an absolute execution price limit (zero selects the protocol bound).
+    function calculateSimple(
+        uint160 positionSqrtPrice,
+        V4PoolInfo memory swapPool,
+        int24 lowerTick,
+        int24 upperTick,
+        uint256 amount0,
+        uint256 amount1,
+        uint24 outputFeePips,
+        uint160 sqrtPriceStop
+    ) external view returns (uint256 inputAmount, uint256 outputAmount, bool swapDir0to1);
+
     /// @notice Same-pool planner accounting for the caller's output fee and final pool price.
     function calculateSamePool(
         V4PoolInfo memory pool,
@@ -117,6 +125,17 @@ interface ILiquidityCalculator {
         uint256 amount0,
         uint256 amount1,
         uint24 outputFeePips
+    ) external view returns (uint256 inputAmount, uint256 outputAmount, bool zeroForOne, uint160 sqrtPrice);
+
+    /// @notice Plan within an absolute execution price limit (zero selects the protocol bound).
+    function calculateSamePool(
+        V4PoolInfo memory pool,
+        int24 lowerTick,
+        int24 upperTick,
+        uint256 amount0,
+        uint256 amount1,
+        uint24 outputFeePips,
+        uint160 sqrtPriceStop
     ) external view returns (uint256 inputAmount, uint256 outputAmount, bool zeroForOne, uint160 sqrtPrice);
 
     /// @notice Calculate optimal swap amount for double-sided liquidity deposit (same pool version)
@@ -141,8 +160,6 @@ contract LiquidityCalculator is ILiquidityCalculator {
 
     /// @notice Maximum fee in hundredths of a bip (1e6 = 100%)
     uint256 internal constant MAX_FEE_PIPS = 1e6;
-    /// @dev Gas bound for a single next-tick search across the tick bitmap (one word = 256 tick spacings)
-    uint256 internal constant MAX_BITMAP_WORDS_PER_SEARCH = 100;
 
     /// @notice Parameters for finding the next initialized tick in the tick bitmap
     struct NextInitializedTickParams {
@@ -157,6 +174,7 @@ contract LiquidityCalculator is ILiquidityCalculator {
     /// @notice Result of finding the next initialized tick
     struct NextInitializedTickResult {
         int24 nextTick;
+        bool initialized;
         int16 wordPosition;
         uint256 tickBitmap;
     }
@@ -181,6 +199,7 @@ contract LiquidityCalculator is ILiquidityCalculator {
         uint256 sqrtUpper; // offset 0xc0
         uint256 feeRate; // offset 0xe0
         int24 tickSpacing; // offset 0x100
+        uint160 lastPaidPrice;
     }
 
     /// @notice Route pool state the external-route planner quotes against
@@ -195,15 +214,7 @@ contract LiquidityCalculator is ILiquidityCalculator {
     ///      2^-40 of the swappable amount (about 1e-12), which bounds the search at ~41 steps.
     uint256 internal constant ROUTE_SOLVE_PRECISION_SHIFT = 40;
 
-    /// @dev Bound on the swap steps (initialized ticks crossed, plus the final partial step) one
-    ///      tick-walking quote takes. A quote that stops here with input left is truncated: the
-    ///      one-sided planners then size the plan to the consumed input, the in-range bisections
-    ///      revert Quote_Truncated when the balance root lies beyond it (external audit V4LE-95,
-    ///      V4LE-114). Gas (measured, see the V4LE-95/114/128 tests): the ticks are read from the
-    ///      pool once per plan and cached (RouteState.ladder); each of the bisection's ~41 quotes
-    ///      then costs ~2k per step in memory. A full-range or one-crossing route plans for
-    ///      150k-520k, a plan crossing ~15 ticks for ~1M, and the worst case - every quote taking
-    ///      all 64 steps before reverting Quote_Truncated - for ~6.1M.
+    /// @dev At most 64 bitmap-word or initialized-tick steps and two storage reads per step.
     uint256 internal constant MAX_ROUTE_QUOTE_CROSSINGS = 64;
 
     /// @inheritdoc ILiquidityCalculator
@@ -240,6 +251,19 @@ contract LiquidityCalculator is ILiquidityCalculator {
         uint256 amount1,
         uint24 outputFeePips
     ) external view returns (uint256 inputAmount, uint256 outputAmount, bool swapDir0to1) {
+        return calculateSimple(positionSqrtPrice, swapPool, lowerTick, upperTick, amount0, amount1, outputFeePips, 0);
+    }
+
+    function calculateSimple(
+        uint160 positionSqrtPrice,
+        V4PoolInfo memory swapPool,
+        int24 lowerTick,
+        int24 upperTick,
+        uint256 amount0,
+        uint256 amount1,
+        uint24 outputFeePips,
+        uint160 sqrtPriceStop
+    ) public view returns (uint256 inputAmount, uint256 outputAmount, bool swapDir0to1) {
         if (amount0 == 0 && amount1 == 0) return (0, 0, false);
         if (outputFeePips >= MAX_FEE_PIPS) revert Invalid_Fee();
         if (lowerTick >= upperTick || lowerTick < TickMath.MIN_TICK || upperTick > TickMath.MAX_TICK) {
@@ -260,7 +284,9 @@ contract LiquidityCalculator is ILiquidityCalculator {
         route.feeRate = protocolFee == 0 ? lpFee : protocolFee.calculateSwapFee(lpFee);
         if (route.feeRate >= MAX_FEE_PIPS) revert Invalid_Fee();
         route.outputMultiplier = MAX_FEE_PIPS - uint256(outputFeePips);
-        _prepareRoute(route, swapDir0to1);
+        uint160 stop = _stop(swapDir0to1, sqrtPriceStop);
+        if (swapDir0to1 ? stop >= route.sqrtPrice : stop <= route.sqrtPrice) return (0, 0, swapDir0to1);
+        _prepareRoute(route, swapDir0to1, stop);
 
         if (positionSqrtPrice <= sqrtLower) {
             // Below range: only token0 is needed, swap all token1
@@ -287,17 +313,14 @@ contract LiquidityCalculator is ILiquidityCalculator {
 
     /// @notice One tick ahead of the pool price in the swap direction, as the tick walk found it
     struct TickStep {
-        uint160 sqrtPrice; // price at the tick
-        int24 tick; // the tick; MIN_TICK / MAX_TICK when nothing further is initialized
-        int128 liquidityNet; // liquidity change on crossing it in the swap direction
+        uint160 price;
+        uint128 startingLiquidity;
+        uint256 cumulativeInput;
+        uint256 cumulativeOutput;
     }
 
-    /// @notice Pool state for tick-walking quotes in one swap direction
-    /// @dev The ticks ahead are discovered once per plan and cached in `ladder` (the walker's
-    ///      resume state in the `walk*` fields), so the bisection's ~41 quotes read the bitmap
-    ///      and tick liquidity from the pool exactly once per tick instead of once per quote: a
-    ///      far next tick (a full-range route: ~57 bitmap words away) costs ~150k gas to locate,
-    ///      which per quote would dominate the plan.
+    /// @dev A shared prefix of exact v4 steps. Bisection revisits only the final partial
+    /// step of each candidate, so the number of bitmap and liquidity reads is per plan.
     struct RouteState {
         V4PoolInfo pool;
         bool zeroForOne;
@@ -309,23 +332,29 @@ contract LiquidityCalculator is ILiquidityCalculator {
         TickStep[] ladder;
         uint256 ladderLength;
         int24 walkTick;
+        uint128 walkLiquidity;
         int16 walkWordPosition;
         uint256 walkTickBitmap;
+        uint160 stop;
     }
 
-    /// @dev Fixes the quote direction and resets the tick ladder to start at the route's tick.
-    function _prepareRoute(RouteState memory route, bool zeroForOne) private pure {
+    function _stop(bool down, uint160 limit) private pure returns (uint160) {
+        if (limit == 0) return down ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1;
+        return down ? uint160(Math.max(limit, TickMath.MIN_SQRT_PRICE + 1)) : uint160(Math.min(limit, TickMath.MAX_SQRT_PRICE - 1));
+    }
+
+    function _prepareRoute(RouteState memory route, bool zeroForOne, uint160 stop) private pure {
         route.zeroForOne = zeroForOne;
-        if (route.ladder.length == 0) route.ladder = new TickStep[](MAX_ROUTE_QUOTE_CROSSINGS);
-        route.ladderLength = 0;
+        route.ladder = new TickStep[](MAX_ROUTE_QUOTE_CROSSINGS);
         route.walkTick = route.tick;
+        route.walkLiquidity = route.liquidity;
         route.walkWordPosition = type(int16).min;
-        route.walkTickBitmap = 0;
+        route.stop = stop;
     }
 
-    /// @dev Appends the next tick ahead of the walker to the ladder (an uninitialized far-edge
-    ///      tick when the bitmap search hit its word bound, with zero liquidity change).
-    function _discoverNextTick(RouteState memory route) private view {
+    function _discoverNextTick(RouteState memory route, uint160 startPrice, uint256 spent, uint256 received)
+        private view
+    {
         NextInitializedTickResult memory next = _locateNextTick(
             NextInitializedTickParams({
                 pool: route.pool,
@@ -338,53 +367,53 @@ contract LiquidityCalculator is ILiquidityCalculator {
         );
         route.walkWordPosition = next.wordPosition;
         route.walkTickBitmap = next.tickBitmap;
-        int24 nextTick = next.nextTick;
-        (, int128 liquidityNet) = route.pool.poolMgr.getTickLiquidity(route.pool.poolIdentifier, nextTick);
-        if (route.zeroForOne) liquidityNet = -liquidityNet;
-        route.ladder[route.ladderLength++] =
-            TickStep({sqrtPrice: TickMath.getSqrtPriceAtTick(nextTick), tick: nextTick, liquidityNet: liquidityNet});
-        route.walkTick = route.zeroForOne ? nextTick - 1 : nextTick;
+        uint160 target = SwapMath.getSqrtPriceTarget(route.zeroForOne, TickMath.getSqrtPriceAtTick(next.nextTick), route.stop);
+        uint128 liquidity = route.walkLiquidity;
+        (, uint256 input, uint256 output, uint256 fee) =
+            SwapMath.computeSwapStep(startPrice, target, liquidity, type(int256).min, route.feeRate);
+        route.ladder[route.ladderLength++] = TickStep(target, liquidity, spent + input + fee, received + output);
+        if (target == route.stop) return;
+        if (next.initialized) {
+            (, int128 net) = route.pool.poolMgr.getTickLiquidity(route.pool.poolIdentifier, next.nextTick);
+            route.walkLiquidity = uint128(uint256(int256(uint256(liquidity)) + (route.zeroForOne ? -int256(net) : int256(net))));
+        }
+        route.walkTick = route.zeroForOne ? next.nextTick - 1 : next.nextTick;
     }
 
-    /// @notice Net output of an exact-input swap through the pool, crossing its ticks
-    /// @dev The same step the pool takes (SwapMath.computeSwapStep against the next initialized
-    ///      tick, liquidity net applied at every crossing) with the caller's output fee netted out.
-    ///      Bounded by MAX_ROUTE_QUOTE_CROSSINGS steps.
-    /// @return amountOut Net output for the consumed input
-    /// @return sqrtPrice Pool price after the consumed input
-    /// @return remaining Input not consumed: the step bound was reached (`truncated`) or the
-    ///         pool's price bound was, where the real swap stops as well
-    /// @return truncated The quote stopped at the step bound with input left
     function _quoteThroughTicksState(RouteState memory route, uint256 amountIn)
-        private
-        view
-        returns (uint256 amountOut, uint160 sqrtPrice, uint256 remaining, bool truncated)
+        private view returns (uint256 amountOut, uint160 price, uint256 remaining, bool truncated)
     {
-        sqrtPrice = route.sqrtPrice;
-        uint128 liquidity = route.liquidity;
-        remaining = amountIn;
-        for (uint256 steps; remaining > 0; ++steps) {
-            if (steps == MAX_ROUTE_QUOTE_CROSSINGS) {
-                truncated = true;
-                break;
-            }
-            if (steps == route.ladderLength) _discoverNextTick(route);
-            TickStep memory next = route.ladder[steps];
-
-            (uint160 sqrtPriceAfter, uint256 stepIn, uint256 stepOut, uint256 stepFee) =
-                SwapMath.computeSwapStep(sqrtPrice, next.sqrtPrice, liquidity, -int256(remaining), route.feeRate);
-            amountOut += stepOut;
-            remaining -= stepIn + stepFee;
-            sqrtPrice = sqrtPriceAfter;
-            // the input ran out inside this tick range, or the pool's price bound was reached
-            if (sqrtPriceAfter != next.sqrtPrice || next.tick == TickMath.MIN_TICK || next.tick == TickMath.MAX_TICK) {
-                break;
-            }
-            liquidity = next.liquidityNet < 0
-                ? liquidity - uint128(-next.liquidityNet)
-                : liquidity + uint128(next.liquidityNet);
+        if (amountIn == 0) return (0, route.sqrtPrice, 0, false);
+        TickStep memory last;
+        last.price = route.sqrtPrice;
+        if (route.ladderLength != 0) last = route.ladder[route.ladderLength - 1];
+        while (last.cumulativeInput < amountIn && last.price != route.stop && route.ladderLength < MAX_ROUTE_QUOTE_CROSSINGS) {
+            _discoverNextTick(route, last.price, last.cumulativeInput, last.cumulativeOutput);
+            last = route.ladder[route.ladderLength - 1];
         }
-        amountOut = FullMath.mulDiv(amountOut, route.outputMultiplier, MAX_FEE_PIPS);
+        if (last.cumulativeInput < amountIn) {
+            return (FullMath.mulDiv(last.cumulativeOutput, route.outputMultiplier, MAX_FEE_PIPS), last.price,
+                amountIn - last.cumulativeInput, last.price != route.stop);
+        }
+
+        // First step that can consume the last unit. Zero-liquidity gaps can share a cumulative input.
+        uint256 lo;
+        uint256 hi = route.ladderLength - 1;
+        while (lo < hi) {
+            uint256 mid = (lo + hi) / 2;
+            if (route.ladder[mid].cumulativeInput < amountIn) lo = mid + 1;
+            else hi = mid;
+        }
+        TickStep memory step = route.ladder[lo];
+        if (step.cumulativeInput == amountIn) {
+            return (FullMath.mulDiv(step.cumulativeOutput, route.outputMultiplier, MAX_FEE_PIPS), step.price, 0, false);
+        }
+        TickStep memory beforeStep;
+        beforeStep.price = route.sqrtPrice;
+        if (lo != 0) beforeStep = route.ladder[lo - 1];
+        (price,, amountOut,) = SwapMath.computeSwapStep(beforeStep.price, step.price, step.startingLiquidity,
+            -int256(amountIn - beforeStep.cumulativeInput), route.feeRate);
+        amountOut = FullMath.mulDiv(beforeStep.cumulativeOutput + amountOut, route.outputMultiplier, MAX_FEE_PIPS);
     }
 
     /// @notice Largest input that still leaves the input token in surplus, priced by the exact
@@ -393,14 +422,8 @@ contract LiquidityCalculator is ILiquidityCalculator {
     ///      token and (in the same pool) moves the price and with it the ratio the range needs, so
     ///      the input token stays in surplus below the root and is in deficit above it, and
     ///      bisection finds the root to ROUTE_SOLVE_PRECISION_SHIFT. Every candidate is quoted
-    ///      with _quoteThroughTicksState, including initialized tick crossings. A candidate the
-    ///      pool cannot take in full is treated as beyond the root, so the result is always fully
-    ///      quotable: when that is because the pool's price bound was reached, the result is the
-    ///      most the pool can absorb, the same partial swap the pool would execute; when it is
-    ///      because the quote's step bound was reached and the bracket closes on that bound with
-    ///      the input still in surplus, the root lies beyond what can be quoted and the planner
-    ///      reverts Quote_Truncated rather than return a plan that leaves the range unbalanced
-    ///      while reporting success (external audit V4LE-114, V4LE-95).
+    ///      with _quoteThroughTicksState. The reachable prefix bounds the search even when the
+    ///      read budget runs out before the balance root.
     /// @param positionSqrtPrice Price fixing the range's ratio; zero to use the quote's ending
     ///        price (same-pool swap), nonzero for a route into another pool (position price fixed)
     function _solveInputOnQuote(
@@ -414,18 +437,19 @@ contract LiquidityCalculator is ILiquidityCalculator {
         bool zeroForOne = route.zeroForOne;
         uint256 low;
         uint256 high = zeroForOne ? amount0 : amount1;
+        (uint256 maxOut, uint160 maxPrice, uint256 unspent,) = _quoteThroughTicksState(route, high);
+        high -= unspent;
+        if (high == 0 || maxOut == 0) return 0;
+        // The cap or a price stop may leave even the largest quotable input in surplus.
+        if (_shouldSwap0to1(zeroForOne ? amount0 - high : amount0 + maxOut,
+                zeroForOne ? amount1 + maxOut : amount1 - high,
+                positionSqrtPrice == 0 ? maxPrice : positionSqrtPrice, sqrtLower, sqrtUpper) == zeroForOne) return high;
         uint256 tolerance = (high >> ROUTE_SOLVE_PRECISION_SHIFT) + 1;
-        // whether `high` was last lowered by a step-bound truncation rather than by the balance
-        // flipping (or the pool's price bound)
-        bool highTruncated;
-        while (high - low > tolerance) {
+        bool highBalanced = true;
+        bool lowBuysOutput;
+        while (high - low > (lowBuysOutput ? tolerance : 1)) {
             uint256 mid = low + (high - low) / 2;
-            (uint256 out, uint160 price, uint256 unspent, bool truncated) = _quoteThroughTicksState(route, mid);
-            if (unspent != 0) {
-                high = mid;
-                highTruncated = truncated;
-                continue;
-            }
+            (uint256 out, uint160 price,,) = _quoteThroughTicksState(route, mid);
             bool stillExcess0 = _shouldSwap0to1(
                 zeroForOne ? amount0 - mid : amount0 + out,
                 zeroForOne ? amount1 + out : amount1 - mid,
@@ -433,15 +457,15 @@ contract LiquidityCalculator is ILiquidityCalculator {
                 sqrtLower,
                 sqrtUpper
             );
-            if (stillExcess0 == zeroForOne) {
+            if (stillExcess0 == zeroForOne || (out == 0 && (zeroForOne ? amount1 : amount0) == 0)) {
                 low = mid;
+                lowBuysOutput = out != 0;
             } else {
                 high = mid;
-                highTruncated = false;
+                highBalanced = out != 0;
             }
         }
-        if (highTruncated) revert Quote_Truncated();
-        inputAmount = low;
+        inputAmount = !lowBuysOutput && highBalanced ? high : low;
     }
 
     /// @dev The constant-liquidity plan shared by both calculateSimple variants (validation of the
@@ -535,8 +559,10 @@ contract LiquidityCalculator is ILiquidityCalculator {
     ) private pure returns (uint256 inputAmount) {
         uint256 lo;
         uint256 hi = swapDir0to1 ? amount0 : amount1;
-        while (hi - lo > 1 && hi - lo > (hi >> ROUTE_SOLVE_PRECISION_SHIFT)) {
-            uint256 mid = (lo + hi) / 2;
+        bool lowBuysOutput;
+        bool highBuysOutput;
+        while (hi - lo > 1 && (!lowBuysOutput || hi - lo > (hi >> ROUTE_SOLVE_PRECISION_SHIFT))) {
+            uint256 mid = lo + (hi - lo) / 2;
             uint256 out = _routeOutput(route, swapDir0to1, mid);
             bool stillExcess0 = _shouldSwap0to1(
                 swapDir0to1 ? amount0 - mid : amount0 + out,
@@ -545,13 +571,15 @@ contract LiquidityCalculator is ILiquidityCalculator {
                 sqrtLower,
                 sqrtUpper
             );
-            if (stillExcess0 == swapDir0to1) {
+            if (stillExcess0 == swapDir0to1 || (out == 0 && (swapDir0to1 ? amount1 : amount0) == 0)) {
                 lo = mid;
+                lowBuysOutput = out != 0;
             } else {
                 hi = mid;
+                highBuysOutput = out != 0;
             }
         }
-        inputAmount = lo;
+        inputAmount = !lowBuysOutput && highBuysOutput ? hi : lo;
     }
 
     /// @notice Calculate optimal swap amount for double-sided liquidity deposit
@@ -573,6 +601,18 @@ contract LiquidityCalculator is ILiquidityCalculator {
         uint256 amount1,
         uint24 outputFeePips
     ) external view returns (uint256 inputAmount, uint256 outputAmount, bool zeroForOne, uint160 sqrtPrice) {
+        return calculateSamePool(pool, lowerTick, upperTick, amount0, amount1, outputFeePips, 0);
+    }
+
+    function calculateSamePool(
+        V4PoolInfo memory pool,
+        int24 lowerTick,
+        int24 upperTick,
+        uint256 amount0,
+        uint256 amount1,
+        uint24 outputFeePips,
+        uint160 sqrtPriceStop
+    ) public view returns (uint256 inputAmount, uint256 outputAmount, bool zeroForOne, uint160 sqrtPrice) {
         if (outputFeePips >= MAX_FEE_PIPS) revert Invalid_Fee();
         if (lowerTick >= upperTick || lowerTick < TickMath.MIN_TICK || upperTick > TickMath.MAX_TICK) {
             revert Invalid_Tick_Range();
@@ -591,11 +631,13 @@ contract LiquidityCalculator is ILiquidityCalculator {
         route.feeRate = protocolFee == 0 ? lpFee : protocolFee.calculateSwapFee(lpFee);
         if (route.feeRate >= MAX_FEE_PIPS) revert Invalid_Fee();
         route.outputMultiplier = MAX_FEE_PIPS - uint256(outputFeePips);
-        _prepareRoute(route, zeroForOne);
+        uint160 stop = SwapMath.getSqrtPriceTarget(zeroForOne, zeroForOne ? lower : upper, _stop(zeroForOne, sqrtPriceStop));
+        if (zeroForOne ? stop >= route.sqrtPrice : stop <= route.sqrtPrice) return (0, 0, zeroForOne, route.sqrtPrice);
+        _prepareRoute(route, zeroForOne, stop);
         // The ending price of every candidate's quote fixes the ratio the range needs there.
         inputAmount = _solveInputOnQuote(route, amount0, amount1, 0, lower, upper);
         (outputAmount, sqrtPrice,,) = _quoteThroughTicksState(route, inputAmount);
-        if (outputAmount == 0) inputAmount = 0;
+        if (outputAmount == 0) return (0, 0, zeroForOne, route.sqrtPrice);
     }
 
     function calculateSamePool(
@@ -647,8 +689,11 @@ contract LiquidityCalculator is ILiquidityCalculator {
         if (state.feeRate >= MAX_FEE_PIPS) {
             revert Invalid_Fee();
         }
+        if ((swapDir0to1 ? amount0Target : amount1Target) == 0) return (0, 0, swapDir0to1, sqrtPrice);
         // Simulate optimal swap by crossing ticks until direction reverses
-        _traverseTicks(TraverseTicksParams({pool: pool, state: state, sqrtPrice: sqrtPrice, swapDir0to1: swapDir0to1}));
+        uint160 startingPrice = sqrtPrice;
+        state.lastPaidPrice = sqrtPrice;
+        bool stopped = _traverseTicks(TraverseTicksParams({pool: pool, state: state, sqrtPrice: sqrtPrice, swapDir0to1: swapDir0to1}));
         // Load final state after crossing ticks
         uint128 lastLiquidity;
         uint160 sqrtPriceLast;
@@ -668,12 +713,12 @@ contract LiquidityCalculator is ILiquidityCalculator {
         // Math_Overflow, and the hook's caught action consumes the trigger). Return what the
         // traversal could already commit against real liquidity - in the usual case no swap at all,
         // with the pool's current price - so the caller gets a deterministic plan.
-        if (lastLiquidity == 0) {
+        if (lastLiquidity == 0 || stopped) {
             unchecked {
-                if (swapDir0to1) {
-                    return (amount0Target - lastAmount0, lastAmount1 - amount1Target, true, sqrtPriceLast);
-                }
-                return (amount1Target - lastAmount1, lastAmount0 - amount0Target, false, sqrtPriceLast);
+                inputAmount = swapDir0to1 ? amount0Target - lastAmount0 : amount1Target - lastAmount1;
+                outputAmount = swapDir0to1 ? lastAmount1 - amount1Target : lastAmount0 - amount0Target;
+                if (outputAmount == 0) return (0, 0, swapDir0to1, sqrtPrice);
+                return (inputAmount, outputAmount, swapDir0to1, state.lastPaidPrice);
             }
         }
         // Calculate final swap amounts based on direction
@@ -682,19 +727,18 @@ contract LiquidityCalculator is ILiquidityCalculator {
                 // Swapping token1 -> token0
                 // If price is below range, try to swap to lower bound
                 if (sqrtPriceLast < sqrtLower) {
-                    sqrtPrice = SqrtPriceMath.getNextSqrtPriceFromAmount1RoundingDown(
-                        sqrtPriceLast,
-                        lastLiquidity,
-                        lastAmount1.mulDiv(MAX_FEE_PIPS - state.feeRate, MAX_FEE_PIPS),
-                        true
-                    );
-                    // If still below range, consume all token1
-                    if (sqrtPrice < sqrtLower) {
+                    uint256 netInput = lastAmount1.mulDiv(MAX_FEE_PIPS - state.feeRate, MAX_FEE_PIPS);
+                    uint256 toBound = SqrtPriceMath.getAmount1Delta(sqrtPriceLast, sqrtLower, lastLiquidity, true);
+                    if (netInput < toBound) {
+                        // This price is strictly between the starting price and the range boundary.
+                        sqrtPrice = SqrtPriceMath.getNextSqrtPriceFromAmount1RoundingDown(
+                            sqrtPriceLast, lastLiquidity, netInput, true
+                        );
                         inputAmount = amount1Target;
                     } else {
                         // Swap to lower bound and update state
                         lastAmount1 -= SqrtPriceMath.getAmount1Delta(sqrtPriceLast, sqrtLower, lastLiquidity, true)
-                            .mulDiv(MAX_FEE_PIPS, MAX_FEE_PIPS - state.feeRate);
+                            .mulDivRoundingUp(MAX_FEE_PIPS, MAX_FEE_PIPS - state.feeRate);
                         lastAmount0 += SqrtPriceMath.getAmount0Delta(sqrtPriceLast, sqrtLower, lastLiquidity, false);
                         sqrtPriceLast = sqrtLower;
                         state.sqrtPrice = sqrtPriceLast;
@@ -707,7 +751,7 @@ contract LiquidityCalculator is ILiquidityCalculator {
                     sqrtPrice = _calculateSwap1to0(state);
                     inputAmount = amount1Target - lastAmount1
                         + SqrtPriceMath.getAmount1Delta(sqrtPrice, sqrtPriceLast, lastLiquidity, true)
-                            .mulDiv(MAX_FEE_PIPS, MAX_FEE_PIPS - state.feeRate);
+                            .mulDivRoundingUp(MAX_FEE_PIPS, MAX_FEE_PIPS - state.feeRate);
                 }
                 outputAmount = lastAmount0 - amount0Target
                     + SqrtPriceMath.getAmount0Delta(sqrtPrice, sqrtPriceLast, lastLiquidity, false);
@@ -715,19 +759,18 @@ contract LiquidityCalculator is ILiquidityCalculator {
                 // Swapping token0 -> token1
                 // If price is above range, try to swap to upper bound
                 if (sqrtPriceLast > sqrtUpper) {
-                    sqrtPrice = SqrtPriceMath.getNextSqrtPriceFromAmount0RoundingUp(
-                        sqrtPriceLast,
-                        lastLiquidity,
-                        lastAmount0.mulDiv(MAX_FEE_PIPS - state.feeRate, MAX_FEE_PIPS),
-                        true
-                    );
-                    // If still above range, consume all token0
-                    if (sqrtPrice >= sqrtUpper) {
+                    uint256 netInput = lastAmount0.mulDiv(MAX_FEE_PIPS - state.feeRate, MAX_FEE_PIPS);
+                    uint256 toBound = SqrtPriceMath.getAmount0Delta(sqrtPriceLast, sqrtUpper, lastLiquidity, true);
+                    if (netInput < toBound) {
+                        // This price is strictly between the starting price and the range boundary.
+                        sqrtPrice = SqrtPriceMath.getNextSqrtPriceFromAmount0RoundingUp(
+                            sqrtPriceLast, lastLiquidity, netInput, true
+                        );
                         inputAmount = amount0Target;
                     } else {
                         // Swap to upper bound and update state
                         lastAmount0 -= SqrtPriceMath.getAmount0Delta(sqrtUpper, sqrtPriceLast, lastLiquidity, true)
-                            .mulDiv(MAX_FEE_PIPS, MAX_FEE_PIPS - state.feeRate);
+                            .mulDivRoundingUp(MAX_FEE_PIPS, MAX_FEE_PIPS - state.feeRate);
                         lastAmount1 += SqrtPriceMath.getAmount1Delta(sqrtUpper, sqrtPriceLast, lastLiquidity, false);
                         sqrtPriceLast = sqrtUpper;
                         state.sqrtPrice = sqrtPriceLast;
@@ -740,27 +783,18 @@ contract LiquidityCalculator is ILiquidityCalculator {
                     sqrtPrice = _calculateSwap0to1(state);
                     inputAmount = amount0Target - lastAmount0
                         + SqrtPriceMath.getAmount0Delta(sqrtPrice, sqrtPriceLast, lastLiquidity, true)
-                            .mulDiv(MAX_FEE_PIPS, MAX_FEE_PIPS - state.feeRate);
+                            .mulDivRoundingUp(MAX_FEE_PIPS, MAX_FEE_PIPS - state.feeRate);
                 }
                 outputAmount = lastAmount1 - amount1Target
                     + SqrtPriceMath.getAmount1Delta(sqrtPrice, sqrtPriceLast, lastLiquidity, false);
             }
         }
+        if (outputAmount == 0 || inputAmount == 0) return (0, 0, swapDir0to1, startingPrice);
+        inputAmount = Math.min(inputAmount, swapDir0to1 ? amount0Target : amount1Target);
     }
 
-    /// @notice Find the next initialized tick in the given direction
-    /// @dev Mirrors TickBitmap.nextInitializedTickWithinOneWord across word boundaries: the left search
-    ///      starts at the current compressed tick, the right search at the one after it. Words further out
-    ///      are entered at bit 255 (left) or bit 0 (right) so no bit is skipped. When the cached word
-    ///      matches the word the search starts in, it is reused instead of reloaded. At most
-    ///      MAX_BITMAP_WORDS_PER_SEARCH words are examined per call; if none holds an initialized tick,
-    ///      the uninitialized tick at the far edge of the last examined word is returned so the caller
-    ///      keeps making progress (crossing it changes no liquidity) and the next call resumes from there.
-    ///      The search ends at the tick domain: once an empty word's far edge lies at or beyond
-    ///      MIN_TICK / MAX_TICK that bound is returned (nothing further can be initialized), so the
-    ///      walk never leaves the domain and never wraps back into it (external audit V4LE-140).
-    /// @param params Search parameters including current tick, direction, and cached bitmap word
-    /// @return result Next initialized tick and the word it was found in
+    /// @dev Match the pool's one-word step, including its fee rounding at empty word edges.
+    /// Both walkers can perform at most one bitmap read and one tick read per bounded step.
     function _locateNextTick(NextInitializedTickParams memory params)
         private
         view
@@ -773,33 +807,10 @@ contract LiquidityCalculator is ILiquidityCalculator {
         uint256 tickBitmap = params.wordPosition == wordPosition
             ? params.tickBitmap
             : params.pool.poolMgr.getTickBitmap(params.pool.poolIdentifier, wordPosition);
-        for (uint256 wordsExamined = 1;; wordsExamined++) {
-            (bool initialized, int24 nextTick) =
-                _findTickInWord(tickBitmap, compressedTick, bitPosition, params.tickSpacing, searchLeft);
-            if (
-                initialized || wordsExamined == MAX_BITMAP_WORDS_PER_SEARCH
-                    || nextTick == (searchLeft ? TickMath.MIN_TICK : TickMath.MAX_TICK)
-            ) {
-                result.nextTick = nextTick;
-                result.wordPosition = wordPosition;
-                result.tickBitmap = tickBitmap;
-                return result;
-            }
-            unchecked {
-                if (searchLeft) {
-                    // Continue from the highest bit of the previous word
-                    compressedTick -= int24(uint24(bitPosition)) + 1;
-                    wordPosition--;
-                    bitPosition = type(uint8).max;
-                } else {
-                    // Continue from the lowest bit of the next word
-                    compressedTick += int24(uint24(type(uint8).max - bitPosition)) + 1;
-                    wordPosition++;
-                    bitPosition = 0;
-                }
-            }
-            tickBitmap = params.pool.poolMgr.getTickBitmap(params.pool.poolIdentifier, wordPosition);
-        }
+        (result.initialized, result.nextTick) =
+            _findTickInWord(tickBitmap, compressedTick, bitPosition, params.tickSpacing, searchLeft);
+        result.wordPosition = wordPosition;
+        result.tickBitmap = tickBitmap;
     }
 
     /// @notice Find the next initialized tick within a single bitmap word
@@ -854,11 +865,12 @@ contract LiquidityCalculator is ILiquidityCalculator {
     /// @notice Cross ticks during optimal swap calculation
     /// @dev Simulates crossing initialized ticks until swap direction reverses or price target reached
     /// @param params Parameters including pool, state, current price, and swap direction
-    function _traverseTicks(TraverseTicksParams memory params) private view {
+    function _traverseTicks(TraverseTicksParams memory params) private view returns (bool stopped) {
         int24 nextTick;
         int16 wordPosition = type(int16).min;
         uint256 tickBitmap;
-        do {
+        for (uint256 steps; steps < MAX_ROUTE_QUOTE_CROSSINGS; ++steps) {
+            if ((params.swapDir0to1 ? params.state.amount0Target : params.state.amount1Target) == 0) return true;
             // Find next initialized tick
             NextInitializedTickResult memory result = _locateNextTick(
                 NextInitializedTickParams({
@@ -880,7 +892,8 @@ contract LiquidityCalculator is ILiquidityCalculator {
                 nextTick = TickMath.MAX_TICK;
             }
 
-            uint160 sqrtPriceNext = TickMath.getSqrtPriceAtTick(nextTick);
+            uint160 stop = uint160(params.swapDir0to1 ? params.state.sqrtLower : params.state.sqrtUpper);
+            uint160 sqrtPriceNext = SwapMath.getSqrtPriceTarget(params.swapDir0to1, TickMath.getSqrtPriceAtTick(nextTick), stop);
             uint256 amount0Target;
             uint256 amount1Target;
             unchecked {
@@ -897,6 +910,7 @@ contract LiquidityCalculator is ILiquidityCalculator {
                     );
                     amount1Target = inputAmount + feeAmt; // Total amount consumed
                     amount0Target = params.state.amount0Target + amount0Target;
+                    if (amount1Target > params.state.amount1Target) return false;
                     amount1Target = params.state.amount1Target - amount1Target;
                 } else {
                     // Swapping token0 -> token1
@@ -910,24 +924,29 @@ contract LiquidityCalculator is ILiquidityCalculator {
                         uint24(params.state.feeRate)
                     );
                     amount0Target = inputAmount + feeAmt; // Total amount consumed
+                    if (amount0Target > params.state.amount0Target) return false;
                     amount0Target = params.state.amount0Target - amount0Target;
                     amount1Target = params.state.amount1Target + amount1Target;
                 }
             }
             // Stop if we didn't reach the next tick or if direction reversed
-            if (params.sqrtPrice != sqrtPriceNext) break;
+            if (params.sqrtPrice != sqrtPriceNext) return false;
             if (
                 _shouldSwap0to1(
                         amount0Target, amount1Target, params.sqrtPrice, params.state.sqrtLower, params.state.sqrtUpper
                     ) != params.swapDir0to1
             ) {
-                break;
+                return false;
             } else {
                 // Cross the tick and update liquidity
-                (, int128 netLiquidity) = params.pool.poolMgr.getTickLiquidity(params.pool.poolIdentifier, nextTick);
+                int128 netLiquidity;
+                if (result.initialized && sqrtPriceNext != stop) (, netLiquidity) = params.pool.poolMgr.getTickLiquidity(params.pool.poolIdentifier, nextTick);
                 bool swapDir0to1 = params.swapDir0to1;
                 SwapState memory state = params.state;
                 uint160 sqrtPrice = params.sqrtPrice;
+                if (swapDir0to1 ? amount0Target < state.amount0Target : amount1Target < state.amount1Target) {
+                    state.lastPaidPrice = sqrtPrice;
+                }
                 assembly ("memory-safe") {
                     // Adjust liquidity net based on swap direction
                     // If swapping left (zeroForOne), flip the sign of liquidityNet
@@ -942,7 +961,9 @@ contract LiquidityCalculator is ILiquidityCalculator {
                 params.state = state;
                 params.sqrtPrice = sqrtPrice;
             }
-        } while (true);
+            if (sqrtPriceNext == stop) return true;
+        }
+        return true;
     }
 
     /// @notice Analytic solution for optimal swap (token0 -> token1)

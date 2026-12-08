@@ -44,6 +44,16 @@ contract AutoLeverage is Automator {
 
     mapping(uint256 => PositionConfig) public positionConfigs;
 
+    function _migrateConfig(uint256 oldTokenId, uint256 newTokenId) internal override {
+        positionConfigs[newTokenId] = positionConfigs[oldTokenId];
+        delete positionConfigs[oldTokenId];
+    }
+
+    function _deleteConfig(uint256 tokenId) internal override {
+        delete positionConfigs[tokenId];
+    }
+
+
     /// @dev Internal struct to avoid stack-too-deep for fee reuse accounting
     struct ExecuteState {
         uint256 netFee0;
@@ -157,7 +167,7 @@ contract AutoLeverage is Automator {
         (ctx.poolKey, ctx.positionInfo) = positionManager.getPoolAndPositionInfo(params.tokenId);
         ctx.token0 = ctx.poolKey.currency0;
         ctx.token1 = ctx.poolKey.currency1;
-        ctx.lendToken = Currency.wrap(vault.asset());
+        ctx.lendToken = _resolveLendCurrency(vault.asset(), ctx.token0, ctx.token1);
         ctx.currentDebt = currentDebt;
         ctx.fullValue = fullValue;
         ctx.collateralValue = collateralValue;
@@ -231,13 +241,14 @@ contract AutoLeverage is Automator {
 
             // Borrow from vault
             vault.borrow(params.tokenId, borrowAmount);
+            if (ctx.lendToken.isAddressZero()) weth.withdraw(borrowAmount);
 
             amount0 = _netBalanceAfterReserved(ctx.token0, state.protocolFee0);
             amount1 = _netBalanceAfterReserved(ctx.token1, state.protocolFee1);
         }
 
         // Swap borrowed lend token to position tokens
-        if (params.amountIn0 > 0) {
+        if (params.amountIn0 > 0 && !(ctx.lendToken == ctx.token0)) {
             (uint256 amountIn, uint256 amountOut) = _routerSwapWithSlippageCheck(
                 RouterSwapParams(ctx.lendToken, ctx.token0, params.amountIn0, params.amountOut0Min, params.swapData0),
                 config.maxSwapSlippageBps
@@ -245,7 +256,7 @@ contract AutoLeverage is Automator {
             if (ctx.lendToken == ctx.token1) amount1 -= amountIn;
             amount0 += amountOut;
         }
-        if (params.amountIn1 > 0) {
+        if (params.amountIn1 > 0 && !(ctx.lendToken == ctx.token1)) {
             (uint256 amountIn, uint256 amountOut) = _routerSwapWithSlippageCheck(
                 RouterSwapParams(ctx.lendToken, ctx.token1, params.amountIn1, params.amountOut1Min, params.swapData1),
                 config.maxSwapSlippageBps
@@ -267,19 +278,20 @@ contract AutoLeverage is Automator {
             uint256 balanceBeforeAdd0 = ctx.token0.balanceOfSelf();
             uint256 balanceBeforeAdd1 = ctx.token1.balanceOfSelf();
 
+            uint256 nativeValue = _getNativeAmount(ctx.token0, ctx.token1, amount0, amount1);
             (bytes memory actions, bytes[] memory paramsArray) =
-                _buildActionsForIncreasingLiquidity(uint8(Actions.INCREASE_LIQUIDITY), ctx.token0, ctx.token1);
+                _buildActionsForIncreasingLiquidity(uint8(Actions.INCREASE_LIQUIDITY), ctx.token0, ctx.token1, nativeValue);
             paramsArray[0] = abi.encode(
                 params.tokenId, liquidity, type(uint128).max, type(uint128).max, params.increaseLiquidityHookData
             );
 
-            positionManager.modifyLiquidities{value: _getNativeAmount(ctx.token0, ctx.token1, amount0, amount1)}(
+            positionManager.modifyLiquidities{value: nativeValue}(
                 abi.encode(actions, paramsArray), params.deadline
             );
 
             // Enforce minimum amounts added
-            uint256 added0 = balanceBeforeAdd0 - ctx.token0.balanceOfSelf();
-            uint256 added1 = balanceBeforeAdd1 - ctx.token1.balanceOfSelf();
+            uint256 added0 = _amountSpent(balanceBeforeAdd0, ctx.token0.balanceOfSelf());
+            uint256 added1 = _amountSpent(balanceBeforeAdd1, ctx.token1.balanceOfSelf());
             if (added0 < params.amountAddMin0 || added1 < params.amountAddMin1) {
                 revert InsufficientAmountAdded();
             }
@@ -297,15 +309,17 @@ contract AutoLeverage is Automator {
         uint128 liquidityToRemove;
         uint256 netFeeLendValue;
         {
-            uint256 repayAmount = AutoLeverageLib.repayAmountToTarget(
-                ctx.currentDebt, ctx.fullValue, ctx.collateralValue, config.targetLeverageBps
-            );
-
-            // Net fees that can be conservatively converted into the lend token reduce how much liquidity must be removed.
+            // Once collected, these fees can repay debt without removing any further LP collateral.
             netFeeLendValue =
                 _quoteConservativeLendValue(ctx.token0, ctx.lendToken, state.netFee0, config.maxSwapSlippageBps)
                 + _quoteConservativeLendValue(ctx.token1, ctx.lendToken, state.netFee1, config.maxSwapSlippageBps);
-            repayAmount = repayAmount > netFeeLendValue ? repayAmount - netFeeLendValue : 0;
+            (, uint256 fullValue, uint256 collateralValue,,) = vault.loanInfo(params.tokenId);
+            uint256 remainingDebt = ctx.currentDebt > netFeeLendValue ? ctx.currentDebt - netFeeLendValue : 0;
+            // With oracle slippage disabled, budget 3% for execution costs.
+            uint256 costBps = config.maxSwapSlippageBps == 10000 ? 300 : config.maxSwapSlippageBps;
+            uint256 repayAmount = AutoLeverageLib.removalToTarget(
+                remainingDebt, fullValue, collateralValue, config.targetLeverageBps, costBps
+            );
 
             if (repayAmount > 0) {
                 uint128 currentLiquidity = positionManager.getPositionLiquidity(params.tokenId);
@@ -315,7 +329,7 @@ contract AutoLeverage is Automator {
                 // the oracle's undiscounted position value here. Dividing by
                 // collateralValue would remove too much liquidity whenever
                 // the vault applies a collateral-factor haircut.
-                (uint256 positionValue,,,) = v4Oracle.getValue(params.tokenId, Currency.unwrap(ctx.lendToken));
+                (uint256 positionValue,,,) = v4Oracle.getValue(params.tokenId, vault.asset());
                 liquidityToRemove = AutoLeverageLib.liquidityToRemove(currentLiquidity, repayAmount, positionValue);
             }
             if (liquidityToRemove == 0 && netFeeLendValue == 0) revert NotReady();
@@ -359,10 +373,7 @@ contract AutoLeverage is Automator {
         // Repay debt
         if (lendAmount > 0) {
             if (lendAmount > ctx.currentDebt) lendAmount = ctx.currentDebt;
-            SafeERC20.forceApprove(IERC20(Currency.unwrap(ctx.lendToken)), address(vault), lendAmount);
-            vault.repay(params.tokenId, lendAmount, false);
-            // reset any residual allowance (repay caps to outstanding debt, so a remainder can linger)
-            SafeERC20.forceApprove(IERC20(Currency.unwrap(ctx.lendToken)), address(vault), 0);
+            _repayFromLeg(vault, params.tokenId, ctx.lendToken, lendAmount);
         }
 
     }

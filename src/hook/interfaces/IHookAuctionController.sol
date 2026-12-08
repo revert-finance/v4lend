@@ -13,7 +13,7 @@ interface IHookAuctionController {
     /// @return lpFeeOverride 0 for no override, otherwise fee | LPFeeLibrary.OVERRIDE_FEE_FLAG
     function beforeSwap(PoolKey calldata key, address sender) external returns (uint24 lpFeeOverride);
 
-    /// @notice Called by the hook before liquidity is added or removed so vested auction
+    /// @notice Checkpoints before hook-managed swaps and liquidity changes so vested auction
     ///         proceeds are dripped to the liquidity that was in range while they vested.
     /// @param key The pool key
     function beforeLiquidityChange(PoolKey calldata key) external;

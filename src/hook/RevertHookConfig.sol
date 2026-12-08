@@ -66,6 +66,7 @@ abstract contract RevertHookConfig is RevertHookImmediate {
     }
 
     function setPositionConfig(uint256 tokenId, PositionConfig calldata positionConfig) external payable {
+        if (_actionActive()) revert AutomationActionActive();
         if (_getOwner(tokenId, true) != msg.sender) {
             revert Unauthorized();
         }
@@ -100,18 +101,32 @@ abstract contract RevertHookConfig is RevertHookImmediate {
             address(autoLendActions), abi.encodeCall(autoLendActions.validatePositionConfig, (tokenId, config))
         );
 
+        // Settles the active interval's protocol fee (or crystallises it when the collect cannot
+        // run); never reverts on the collect's account, so MODE_NONE is always available.
+        if (PositionModeFlags.isNone(config.modeFlags) && _isActivated(tokenId)) {
+            _delegatecallPassthrough(address(collectActions),
+                abi.encodeCall(collectActions.settleOnDisable, (tokenId, poolKey, hookFeeController.lpFeeBps())));
+        }
+        if (!PositionModeFlags.isNone(config.modeFlags) && !_isActivated(tokenId)) {
+            _delegatecallPassthrough(address(collectActions), abi.encodeCall(collectActions.checkpointActivation, (tokenId, poolKey)));
+        }
         PositionConfig memory oldConfig = _positionConfigs[tokenId];
         _removePositionTriggersWithConfig(tokenId, poolKey, oldConfig);
 
         _positionConfigs[tokenId] = config;
         delete autoLeverageNeedsAttention[tokenId];
+        delete _positionStates[tokenId].deferrals;
         _syncAutoLeverageBaseTick(tokenId, poolKey, config.modeFlags);
         if (PositionModeFlags.hasTriggers(config.modeFlags)) {
             _requireTriggerCursorFresh(poolKey.toId(), poolKey.tickSpacing);
         }
-        _addPositionTriggers(tokenId, poolKey);
+        _addPositionTriggers(tokenId, poolKey, true);
 
         _syncActivation(tokenId, poolKey, config, checkImmediateExecution);
+        if (PositionModeFlags.isNone(config.modeFlags)) {
+            _positionStates[tokenId].accumulatedActiveTime = 0;
+            _positionStates[tokenId].lastCollect = uint32(block.timestamp);
+        }
 
         emit SetPositionConfig(tokenId, config);
     }

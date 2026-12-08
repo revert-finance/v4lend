@@ -11,6 +11,7 @@ import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {PositionInfo} from "@uniswap/v4-periphery/src/libraries/PositionInfoLibrary.sol";
 import {Actions} from "@uniswap/v4-periphery/src/libraries/Actions.sol";
 
+import {AutoExit} from "../../src/automators/AutoExit.sol";
 import {AutoLend} from "../../src/automators/AutoLend.sol";
 import {Constants} from "src/shared/Constants.sol";
 import {MockERC4626Vault} from "../utils/MockERC4626Vault.sol";
@@ -20,14 +21,16 @@ import {ProtocolFeeRecipientProbe} from "./utils/ProtocolFeeRecipientProbe.sol";
 
 contract AutoLendTest is AutomatorTestBase {
     AutoLend public autoLend;
+    AutoExit public autoExit;
     MockERC4626Vault public usdcLendVault;
     MockERC4626Vault public wethLendVault;
 
     function setUp() public override {
         super.setUp();
 
+        autoExit = new AutoExit(positionManager, address(swapRouter), EX0x, permit2, v4Oracle, operator, protocolFeeRecipient);
         autoLend =
-            new AutoLend(positionManager, address(swapRouter), EX0x, permit2, v4Oracle, operator, protocolFeeRecipient);
+            new AutoLend(positionManager, address(swapRouter), EX0x, permit2, v4Oracle, operator, protocolFeeRecipient, autoExit);
 
         usdcLendVault = new MockERC4626Vault(usdc, "Lend USDC", "lUSDC");
         wethLendVault = new MockERC4626Vault(IERC20(address(weth)), "Lend WETH", "lWETH");
@@ -239,7 +242,7 @@ contract AutoLendTest is AutomatorTestBase {
 
         _deposit(operator, depositParams);
 
-        (, uint256 shares,,) = autoLend.lendStates(tokenId);
+        (, uint256 shares,,,) = autoLend.lendStates(tokenId);
         assertGt(shares, 0, "should have shares after deposit");
 
         // Move back towards range and withdraw
@@ -250,7 +253,7 @@ contract AutoLendTest is AutomatorTestBase {
 
         _withdraw(operator, withdrawParams);
 
-        (, uint256 sharesAfter,,) = autoLend.lendStates(tokenId);
+        (, uint256 sharesAfter,,,) = autoLend.lendStates(tokenId);
         assertEq(sharesAfter, 0, "shares should be cleared");
     }
 
@@ -273,7 +276,7 @@ contract AutoLendTest is AutomatorTestBase {
                 rewardX64: 0
             })
         );
-        (, uint256 shares,,) = autoLend.lendStates(tokenId);
+        (, uint256 shares,,,) = autoLend.lendStates(tokenId);
         assertGt(shares, 0);
 
         AutoLend.PositionConfig memory disabled = _defaultConfig(0);
@@ -287,7 +290,7 @@ contract AutoLendTest is AutomatorTestBase {
         vm.prank(operator);
         vm.expectRevert(Constants.NotConfigured.selector);
         autoLend.withdraw(withdrawParams);
-        (, uint256 sharesAfter,,) = autoLend.lendStates(tokenId);
+        (, uint256 sharesAfter,,,) = autoLend.lendStates(tokenId);
         assertEq(sharesAfter, shares, "disabled position keeps its lend state for the owner");
     }
 
@@ -338,7 +341,7 @@ contract AutoLendTest is AutomatorTestBase {
 
         _deposit(operator, depositParams);
 
-        (address lentToken, uint256 shares,, address lendVault) = autoLend.lendStates(tokenId);
+        (address lentToken, uint256 shares,, address lendVault,) = autoLend.lendStates(tokenId);
         assertEq(lentToken, address(0), "expected native ETH lend side");
         assertEq(lendVault, address(wethLendVault), "expected WETH lend vault");
         assertGt(shares, 0, "should have vault shares after deposit");
@@ -352,7 +355,7 @@ contract AutoLendTest is AutomatorTestBase {
 
         _withdraw(operator, withdrawParams);
 
-        (, uint256 sharesAfter,,) = autoLend.lendStates(tokenId);
+        (, uint256 sharesAfter,,,) = autoLend.lendStates(tokenId);
         assertEq(sharesAfter, 0, "shares should be cleared");
         assertEq(address(autoLend).balance, 0, "no native ETH should remain in contract");
     }
@@ -403,7 +406,7 @@ contract AutoLendTest is AutomatorTestBase {
 
         _deposit(operator, _depositParams(tokenId));
 
-        (, uint256 shares, uint256 principal,) = autoLend.lendStates(tokenId);
+        (, uint256 shares, uint256 principal,,) = autoLend.lendStates(tokenId);
         assertGt(shares, 0, "position should be lent");
 
         uint256 donatedYield = principal + 1;
@@ -448,7 +451,7 @@ contract AutoLendTest is AutomatorTestBase {
 
         _deposit(operator, _depositParams(tokenId));
 
-        (, uint256 shares,,) = autoLend.lendStates(tokenId);
+        (, uint256 shares,,,) = autoLend.lendStates(tokenId);
         assertGt(shares, 0, "deposit should create vault shares");
 
         uint256 nextTokenBefore = positionManager.nextTokenId();
@@ -456,7 +459,7 @@ contract AutoLendTest is AutomatorTestBase {
         _withdraw(operator, _withdrawParams(tokenId));
 
         assertEq(positionManager.nextTokenId(), nextTokenBefore, "withdraw should reuse the existing position");
-        (, uint256 sharesAfter,,) = autoLend.lendStates(tokenId);
+        (, uint256 sharesAfter,,,) = autoLend.lendStates(tokenId);
         assertEq(sharesAfter, 0, "shares should be cleared");
         assertGt(positionManager.getPositionLiquidity(tokenId), 0, "existing position should regain liquidity");
     }
@@ -501,7 +504,7 @@ contract AutoLendTest is AutomatorTestBase {
 
         _deposit(operator, _depositParams(tokenId));
 
-        (, uint256 shares,,) = autoLend.lendStates(tokenId);
+        (, uint256 shares,,,) = autoLend.lendStates(tokenId);
         assertGt(shares, 0, "deposit should create vault shares");
 
         _pushTickIntoUpperWithdrawWindow(poolKey, posInfo.tickUpper());
@@ -518,9 +521,36 @@ contract AutoLendTest is AutomatorTestBase {
         _withdraw(operator, _withdrawParams(tokenId));
 
         assertEq(positionManager.nextTokenId(), nextTokenBefore, "withdraw should reuse the existing position");
-        (, uint256 sharesAfter,,) = autoLend.lendStates(tokenId);
+        (, uint256 sharesAfter,,,) = autoLend.lendStates(tokenId);
         assertEq(sharesAfter, 0, "shares should be cleared");
         assertGt(positionManager.getPositionLiquidity(tokenId), 0, "existing position should regain liquidity");
+    }
+
+    function testV4LE45_PartialRemintPreservesSourceClaim() public {
+        PoolKey memory poolKey = _createPool();
+        _createFullRangePosition(poolKey);
+        uint256 tokenId = _createNarrowPosition(poolKey);
+
+        _configureAndApprove(tokenId, _configWithWithdrawZones(10000, 0));
+
+        (, PositionInfo posInfo) = positionManager.getPoolAndPositionInfo(tokenId);
+        _pushTickToOrAbove(poolKey, posInfo.tickUpper());
+
+        LimitedRedeemERC4626Vault limited = new LimitedRedeemERC4626Vault(IERC20(address(weth)), "Limited WETH", "limWETH");
+        autoLend.setAutoLendVault(address(weth), IERC4626(address(limited)));
+        _deposit(operator, _depositParams(tokenId));
+
+        _pushTickBelow(poolKey, posInfo.tickUpper());
+
+        (,uint256 shares,,,) = autoLend.lendStates(tokenId);
+        limited.setRedeemLimit(shares / 2);
+        AutoLend.WithdrawParams memory params = _withdrawParams(tokenId);
+        params.hookData = abi.encodePacked(bytes4(keccak256("RevertHookRemintMigration(uint256)")), tokenId);
+        vm.prank(operator);
+        vm.expectRevert(AutoLend.PartialRemintClaim.selector);
+        autoLend.withdraw(params);
+        (,uint256 remaining,,,) = autoLend.lendStates(tokenId);
+        assertEq(remaining, shares);
     }
 
     function test_WithdrawToken1LentMintsShiftedPositionWhenPriceReturnsBelowUpper() public {
@@ -607,7 +637,7 @@ contract AutoLendTest is AutomatorTestBase {
 
         _deposit(operator, depositParams);
 
-        (address lentToken,, uint256 principal, address lendVault) = autoLend.lendStates(tokenId);
+        (address lentToken,, uint256 principal, address lendVault,) = autoLend.lendStates(tokenId);
         assertEq(lentToken, address(usdc), "expected USDC lend side");
         assertEq(lendVault, address(usdcLendVault), "expected USDC lend vault");
         assertGt(principal, 0, "principal should be recorded");
@@ -707,7 +737,7 @@ contract AutoLendTest is AutomatorTestBase {
         _swapExactInputSingle(poolKey, true, 10000e6, 0);
         _deposit(operator, _depositParams(tokenId));
 
-        (, uint256 shares, uint256 principal,) = autoLend.lendStates(tokenId);
+        (, uint256 shares, uint256 principal,,) = autoLend.lendStates(tokenId);
         assertGt(shares, 0, "position should be lent");
         assertEq(autoLend.vaultPositionCount(address(usdcLendVault)), 1, "vault should be referenced");
 
@@ -717,7 +747,7 @@ contract AutoLendTest is AutomatorTestBase {
         autoLend.forceExit(tokenId);
         _assertNoAutomatorDust(address(autoLend), "AutoLend");
 
-        (, uint256 sharesAfter,,) = autoLend.lendStates(tokenId);
+        (, uint256 sharesAfter,,,) = autoLend.lendStates(tokenId);
         assertEq(sharesAfter, 0, "lend state should be cleared");
         assertEq(autoLend.vaultPositionCount(address(usdcLendVault)), 0, "vault reference should be released");
         assertGe(usdc.balanceOf(WHALE_ACCOUNT) - ownerUsdcBefore, principal, "owner should receive lent principal");
@@ -780,7 +810,7 @@ contract AutoLendTest is AutomatorTestBase {
         autoLend.forceExit(tokenId);
     }
 
-    function test_ForceExitChargesProtocolFeeOnYield() public {
+    function testV4LE581_ForceExitChargesDepositTimeYieldFee() public {
         PoolKey memory poolKey = _createPool();
         _createFullRangePosition(poolKey);
         uint256 tokenId = _createNarrowPosition(poolKey);
@@ -791,8 +821,11 @@ contract AutoLendTest is AutomatorTestBase {
         _swapExactInputSingle(poolKey, true, 10000e6, 0);
         _deposit(operator, _depositParams(tokenId));
 
-        (, uint256 shares, uint256 principal,) = autoLend.lendStates(tokenId);
+        (, uint256 shares, uint256 principal,,) = autoLend.lendStates(tokenId);
         assertGt(shares, 0, "position should be lent");
+
+        vm.prank(WHALE_ACCOUNT);
+        autoLend.configToken(tokenId, _defaultConfig(0));
 
         uint256 donatedYield = principal + 1;
         vm.prank(WHALE_ACCOUNT);
@@ -823,7 +856,7 @@ contract AutoLendTest is AutomatorTestBase {
         _swapExactInputSingleEth(poolKey, true, 1e16, 0);
         _deposit(operator, _depositParams(tokenId));
 
-        (address lentToken, uint256 shares, uint256 principal,) = autoLend.lendStates(tokenId);
+        (address lentToken, uint256 shares, uint256 principal,,) = autoLend.lendStates(tokenId);
         assertEq(lentToken, address(0), "expected native ETH lend side");
         assertGt(shares, 0, "position should be lent");
 
@@ -833,7 +866,7 @@ contract AutoLendTest is AutomatorTestBase {
         autoLend.forceExit(tokenId);
         _assertNoAutomatorDust(address(autoLend), "AutoLend");
 
-        (, uint256 sharesAfter,,) = autoLend.lendStates(tokenId);
+        (, uint256 sharesAfter,,,) = autoLend.lendStates(tokenId);
         assertEq(sharesAfter, 0, "lend state should be cleared");
         assertEq(address(autoLend).balance, 0, "no native ETH should remain in contract");
         assertGe(WHALE_ACCOUNT.balance - ownerEthBefore, principal, "owner should receive native ETH proceeds");
@@ -859,7 +892,7 @@ contract AutoLendTest is AutomatorTestBase {
         });
         _deposit(operator, depositParams);
 
-        (, uint256 shares, uint256 principal,) = autoLend.lendStates(tokenId);
+        (, uint256 shares, uint256 principal,,) = autoLend.lendStates(tokenId);
         assertGt(shares, 0, "position should be lent");
 
         uint256 donatedYield = principal + 1;
@@ -930,7 +963,7 @@ contract AutoLendTest is AutomatorTestBase {
         _swapExactInputSingle(poolKey, true, 10000e6, 0);
         vm.prank(operator);
         autoLend.deposit(_depositParams(tokenId));
-        (, shares,, lendVault) = autoLend.lendStates(tokenId);
+        (, shares,, lendVault,) = autoLend.lendStates(tokenId);
         assertGt(shares, 0, "whale position should be lent");
     }
 
@@ -999,7 +1032,7 @@ contract AutoLendTest is AutomatorTestBase {
         // Lent while lUSDC2 is still unknown: idle USDC goes to the currently registered usdcLendVault.
         vm.prank(operator);
         autoLend.deposit(_depositParams(tokenId));
-        (, uint256 shares, uint256 principal, address lendVault) = autoLend.lendStates(tokenId);
+        (, uint256 shares, uint256 principal, address lendVault,) = autoLend.lendStates(tokenId);
         assertEq(lendVault, address(usdcLendVault));
         assertGt(shares, 0);
 
@@ -1023,7 +1056,7 @@ contract AutoLendTest is AutomatorTestBase {
     function test_ForceExitDoesNotSweepOtherPositionsCustodiedShares() public {
         // Fresh instance so registration order can be controlled: meta vault (asset lUSDC) first.
         AutoLend lend2 =
-            new AutoLend(positionManager, address(swapRouter), EX0x, permit2, v4Oracle, operator, protocolFeeRecipient);
+            new AutoLend(positionManager, address(swapRouter), EX0x, permit2, v4Oracle, operator, protocolFeeRecipient, autoExit);
         lend2.setVault(address(vault));
         MockERC4626Vault metaVault = new MockERC4626Vault(IERC20(address(usdcLendVault)), "Meta lUSDC", "mlUSDC");
         lend2.setAutoLendVault(address(usdcLendVault), IERC4626(address(metaVault)));
@@ -1043,7 +1076,7 @@ contract AutoLendTest is AutomatorTestBase {
         lend2.configToken(tokenA, _defaultConfig(0));
         vm.prank(operator);
         lend2.deposit(_depositParams(tokenA));
-        (address lentA, uint256 sharesA, uint256 principalA, address vaultA) = lend2.lendStates(tokenA);
+        (address lentA, uint256 sharesA, uint256 principalA, address vaultA,) = lend2.lendStates(tokenA);
         assertEq(lentA, address(usdcLendVault));
         assertEq(vaultA, address(metaVault));
         assertEq(lend2.custodiedShares(address(metaVault)), sharesA);
@@ -1068,7 +1101,7 @@ contract AutoLendTest is AutomatorTestBase {
         assertEq(lend2.custodiedShares(address(metaVault)), 0);
 
         // B can still exit and gets its principal.
-        (,, uint256 principalB,) = lend2.lendStates(tokenB);
+        (,, uint256 principalB,,) = lend2.lendStates(tokenB);
         uint256 whaleUsdcBefore = usdc.balanceOf(WHALE_ACCOUNT);
         vm.prank(WHALE_ACCOUNT);
         lend2.forceExit(tokenB);
@@ -1095,7 +1128,7 @@ contract AutoLendTest is AutomatorTestBase {
         // a claim naming this very position is forwarded (this pool has no hook, so it is simply ignored)
         params.hookData = abi.encodePacked(tag, tokenId);
         _withdraw(operator, params);
-        (, uint256 sharesAfter,,) = autoLend.lendStates(tokenId);
+        (, uint256 sharesAfter,,,) = autoLend.lendStates(tokenId);
         assertEq(sharesAfter, 0, "withdraw with a self-claim completes");
     }
 
@@ -1119,14 +1152,14 @@ contract AutoLendTest is AutomatorTestBase {
     ///         cleared. It now redeems what is permitted and keeps the residual recorded and custodied.
     function testV4LE96_WithdrawRedeemsOnlyPermittedSharesAndKeepsResidualCustody() public {
         (uint256 tokenId, uint256 shares, LimitedRedeemERC4626Vault limited) = _lendWhaleUsdcPositionIntoLimitedVault();
-        (,, uint256 principal,) = autoLend.lendStates(tokenId);
+        (,, uint256 principal,,) = autoLend.lendStates(tokenId);
         uint256 cap = shares / 3;
         limited.setRedeemLimit(cap);
         uint256 nextId = positionManager.nextTokenId();
 
         _withdraw(operator, _withdrawParams(tokenId));
 
-        (, uint256 sharesLeft, uint256 amountLeft, address vaultLeft) = autoLend.lendStates(tokenId);
+        (, uint256 sharesLeft, uint256 amountLeft, address vaultLeft,) = autoLend.lendStates(tokenId);
         assertEq(sharesLeft, shares - cap, "residual shares stay recorded");
         assertEq(amountLeft, principal - principal * cap / shares, "residual principal pro rata");
         assertEq(vaultLeft, address(limited), "vault reference kept");
@@ -1142,7 +1175,7 @@ contract AutoLendTest is AutomatorTestBase {
         limited.setRedeemLimit(type(uint256).max);
         _withdraw(operator, _withdrawParams(tokenId));
 
-        (, sharesLeft,,) = autoLend.lendStates(tokenId);
+        (, sharesLeft,,,) = autoLend.lendStates(tokenId);
         assertEq(sharesLeft, 0, "fully redeemed");
         assertEq(autoLend.custodiedShares(address(limited)), 0, "custody released");
         assertEq(autoLend.vaultPositionCount(address(limited)), 0, "vault reference released");
@@ -1157,7 +1190,7 @@ contract AutoLendTest is AutomatorTestBase {
         vm.expectRevert(AutoLend.NoRedeemableShares.selector);
         autoLend.withdraw(_withdrawParams(tokenId));
 
-        (, uint256 sharesLeft,,) = autoLend.lendStates(tokenId);
+        (, uint256 sharesLeft,,,) = autoLend.lendStates(tokenId);
         assertGt(sharesLeft, 0, "lend state intact");
     }
 
@@ -1165,7 +1198,7 @@ contract AutoLendTest is AutomatorTestBase {
     ///         redeemed right now is handed to the owner as vault shares, so the entitlement follows the owner.
     function testV4LE96_ForceExitHandsUnredeemableSharesToTheOwner() public {
         (uint256 tokenId, uint256 shares, LimitedRedeemERC4626Vault limited) = _lendWhaleUsdcPositionIntoLimitedVault();
-        (,, uint256 principal,) = autoLend.lendStates(tokenId);
+        (,, uint256 principal,,) = autoLend.lendStates(tokenId);
         uint256 cap = shares / 2;
         limited.setRedeemLimit(cap);
         uint256 ownerUsdcBefore = usdc.balanceOf(WHALE_ACCOUNT);
@@ -1179,7 +1212,7 @@ contract AutoLendTest is AutomatorTestBase {
         assertEq(limited.balanceOf(WHALE_ACCOUNT) - ownerSharesBefore, shares - cap, "the rest handed over as shares");
         assertEq(limited.balanceOf(address(autoLend)), 0, "nothing left custodied");
         assertEq(autoLend.custodiedShares(address(limited)), 0, "custody released");
-        (, uint256 sharesAfter,,) = autoLend.lendStates(tokenId);
+        (, uint256 sharesAfter,,,) = autoLend.lendStates(tokenId);
         assertEq(sharesAfter, 0, "lend state cleared");
         assertEq(autoLend.vaultPositionCount(address(limited)), 0, "vault reference released");
 
@@ -1202,7 +1235,21 @@ contract AutoLendTest is AutomatorTestBase {
         assertEq(usdc.balanceOf(WHALE_ACCOUNT), ownerUsdcBefore, "nothing redeemable");
         assertEq(limited.balanceOf(WHALE_ACCOUNT), shares, "all shares handed to the owner");
         assertEq(limited.balanceOf(address(autoLend)), 0, "nothing left custodied");
-        (, uint256 sharesAfter,,) = autoLend.lendStates(tokenId);
+        (, uint256 sharesAfter,,,) = autoLend.lendStates(tokenId);
         assertEq(sharesAfter, 0, "lend state cleared");
     }
+    function testV4LE842_ArmedDirectExitBlocksLending() public {
+        uint256 tokenId = _createNarrowPosition(_createPool());
+        _configureAndApprove(tokenId, _defaultConfig(0));
+        AutoExit.PositionConfig memory config;
+        config.isActive = true;
+        config.token1TriggerTick = 1;
+        vm.prank(WHALE_ACCOUNT);
+        autoExit.configToken(tokenId, config);
+        AutoLend.DepositParams memory params = _depositParams(tokenId);
+        vm.expectRevert(AutoLend.ActiveAutoExit.selector);
+        vm.prank(operator);
+        autoLend.deposit(params);
+    }
+
 }

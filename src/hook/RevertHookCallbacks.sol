@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity ^0.8.30;
 
+import {IMsgSender} from "@uniswap/v4-periphery/src/interfaces/IMsgSender.sol";
+
 import {BaseHook} from "@openzeppelin/uniswap-hooks/src/base/BaseHook.sol";
 
 import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
@@ -10,6 +12,7 @@ import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
 import {BeforeSwapDelta, BeforeSwapDeltaLibrary} from "@uniswap/v4-core/src/types/BeforeSwapDelta.sol";
 import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
+import {TransientStateLibrary} from "@uniswap/v4-core/src/libraries/TransientStateLibrary.sol";
 
 import {TickLinkedList} from "./lib/TickLinkedList.sol";
 import {PositionModeFlags} from "./lib/PositionModeFlags.sol";
@@ -98,7 +101,7 @@ abstract contract RevertHookCallbacks is RevertHookExecution {
         returns (bytes4, int128)
     {
         PoolId poolId = key.toId();
-        if (caller == address(this)) {
+        if (caller == address(this) || _actionActive()) {
             return (this.afterSwap.selector, 0);
         }
 
@@ -109,7 +112,9 @@ abstract contract RevertHookCallbacks is RevertHookExecution {
         // write entirely (the dominant per-swap costs), from the slot already loaded. The cursor
         // is left stale on purpose - _addPositionTriggers re-baselines it when the first trigger
         // registers, so pre-registration price movement can never fire a trigger.
-        if (!triggerCursor.hasTriggers) {
+        // A locked PositionManager cannot service any dispatched liquidity action. Resume
+        // from the saved cursor after its outer batch releases the lock.
+        if (!triggerCursor.hasTriggers || IMsgSender(address(positionManager)).msgSender() != address(0)) {
             return (this.afterSwap.selector, 0);
         }
         int24 liveTick = _getTickLower(_getTick(poolId), key.tickSpacing);
@@ -122,6 +127,7 @@ abstract contract RevertHookCallbacks is RevertHookExecution {
         if (!oracleOk) {
             return (this.afterSwap.selector, 0);
         }
+        _setActionActive(true);
         uint256 executedActions;
         while (executedActions < _MAX_EXECUTIONS_PER_SWAP) {
             liveTick = _getTickLower(_getTick(poolId), key.tickSpacing);
@@ -158,6 +164,16 @@ abstract contract RevertHookCallbacks is RevertHookExecution {
                 continue;
             }
 
+            // A locker that left the PositionManager with an open delta on one of the pool's
+            // currencies (a bare TAKE before the crossing swap, V4LE-236) would make every
+            // liquidity action refuse to run and be consumed, disarming the position for free.
+            // Pop nothing: the cursor stays before the tick and the next clean swap resumes here,
+            // as for the locked PositionManager above.
+            if (_positionManagerHasDelta(key)) break;
+            if (gasleft() < DISPATCH_GAS_FLOOR) {
+                if (executedActions == 0) revert InsufficientGasForAutomation();
+                break;
+            }
             (uint256[] memory tokenIdsAtTick, bool tickDrained) =
                 list.popTokenIds(tick, _MAX_EXECUTIONS_PER_SWAP - executedActions);
 
@@ -168,17 +184,23 @@ abstract contract RevertHookCallbacks is RevertHookExecution {
             }
             bool directionReversed;
             for (uint256 i; i < length;) {
-                PositionConfig storage config = _positionConfigs[tokenIdsAtTick[i]];
-                _dispatchAutomationAction(
-                    key,
-                    tokenIdsAtTick[i],
-                    config.modeFlags,
-                    increasing,
-                    tick,
-                    config.autoExitIsRelative,
-                    config.autoExitTickLower,
-                    config.autoExitTickUpper
-                );
+                // An id armed in this block waits for the next one (one remint per block,
+                // V4LE-2347). Put only that id back and go on with the rest of the tick; the
+                // tick then counts as not drained, so the walk stops here with the cursor one
+                // bucket short and the next block's first swap finds it again.
+                if (_positionStates[tokenIdsAtTick[i]].lastArmedBlock == block.number) {
+                    list.insert(tick, tokenIdsAtTick[i]);
+                    tickDrained = false;
+                    unchecked { ++i; }
+                    continue;
+                }
+                bool shortGas = gasleft() < DISPATCH_GAS_FLOOR;
+                if (shortGas && executedActions == 0) revert InsufficientGasForAutomation();
+                if (shortGas || _dispatchAutomationAction(key, tokenIdsAtTick[i], increasing, tick, false) == DispatchStatus.DEFERRED) {
+                    _requeueTokenIdsAtTick(list, tick, tokenIdsAtTick, i);
+                    tickDrained = false;
+                    break;
+                }
                 unchecked {
                     ++executedActions;
                     ++i;
@@ -232,9 +254,15 @@ abstract contract RevertHookCallbacks is RevertHookExecution {
             }
         }
 
+        _setActionActive(false);
         triggerCursor.tickLowerLast = cursor;
         triggerCursor.tickLowerOpposite = oppositeCursor;
         return (this.afterSwap.selector, 0);
+    }
+
+    function _positionManagerHasDelta(PoolKey calldata key) private view returns (bool) {
+        return TransientStateLibrary.currencyDelta(poolManager, address(positionManager), key.currency0) != 0
+            || TransientStateLibrary.currencyDelta(poolManager, address(positionManager), key.currency1) != 0;
     }
 
     function _beforeAddLiquidity(address sender, PoolKey calldata key, ModifyLiquidityParams calldata, bytes calldata)

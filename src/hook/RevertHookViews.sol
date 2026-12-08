@@ -120,6 +120,12 @@ abstract contract RevertHookViews is RevertHookBase {
         );
     }
 
+    /// @notice Uncollected LP fees earned before activation.
+    function inactiveFees(uint256 tokenId) external view returns (uint128, uint128) {
+        PendingProtocolFee storage fees = _inactiveFees[tokenId];
+        return (fees.amount0, fees.amount1);
+    }
+
     /// @notice Outstanding carried fees; fee-paying INCREASE(0) can settle them before a removal
     function pendingProtocolFees(uint256 tokenId) external view returns (uint128 amount0, uint128 amount1) {
         PendingProtocolFee storage pending = _pendingProtocolFees[tokenId];

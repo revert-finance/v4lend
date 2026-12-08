@@ -110,6 +110,15 @@ contract RevertHookOracleOvershootTest is RevertHookTest {
         (,, uint256 collateralValue,,) = vault.loanInfo(tokenId);
         uint256 targetDebt = collateralValue * 7490 / 10000;
         vault.borrow(tokenId, targetDebt);
+        // Queue the exits first so the leverage action pops first at the shared tick.
+        (, int24 liveTick,,) = StateLibrary.getSlot0(poolManager, key.toId());
+        int24 firstTrigger = _bucket(liveTick, key.tickSpacing) + (up ? int24(10) : -int24(10)) * key.tickSpacing;
+        uint256 sameTickExit;
+        uint256 laterTickExit;
+        if (queueExits) {
+            sameTickExit = _queueExit(key, firstTrigger, up);
+            laterTickExit = _queueExit(key, firstTrigger + (up ? key.tickSpacing : -key.tickSpacing), up);
+        }
         hook.setPositionConfig(
             tokenId,
             RevertHookState.PositionConfig({
@@ -132,17 +141,11 @@ contract RevertHookOracleOvershootTest is RevertHookTest {
 
         int24 cursorBefore = hook.tickLowerLasts(key.toId());
         (,,,,,,, int24 baseBefore) = hook.positionStates(tokenId);
-        int24 firstTrigger = baseBefore + (up ? int24(10) : -int24(10)) * key.tickSpacing;
-        uint256 sameTickExit;
-        uint256 laterTickExit;
-        if (queueExits) {
-            sameTickExit = _queueExit(key, firstTrigger, up);
-            laterTickExit = _queueExit(key, firstTrigger + (up ? key.tickSpacing : -key.tickSpacing), up);
-        }
         assertEq(cursorBefore, baseBefore);
         (uint256 debtBeforeAction,,,,) = vault.loanInfo(tokenId);
 
         vm.recordLogs();
+        vm.roll(vm.getBlockNumber() + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: 5431e16,
             amountOutMin: 0,
@@ -176,8 +179,11 @@ contract RevertHookOracleOvershootTest is RevertHookTest {
             assertGt(positionManager.getPositionLiquidity(laterTickExit), 0, "later exit remains queued");
         }
 
-        // Negative control: ordinary externally armed triggers are rejected while stale.
-        (uint256 unarmedTokenId,) = positionManager.mint(
+        // Control: the action's own swap dragged the opposite cursor to the live bucket, so the
+        // pending return sweep covers everything between it and the lagging cursor. An
+        // externally armed exit at the return trigger is therefore accepted (not
+        // TriggerCursorStale) and fires in the same return swap as the rearmed trigger.
+        (uint256 externalExitTokenId,) = positionManager.mint(
             key,
             TickMath.minUsableTick(key.tickSpacing),
             TickMath.maxUsableTick(key.tickSpacing),
@@ -188,9 +194,8 @@ contract RevertHookOracleOvershootTest is RevertHookTest {
             block.timestamp,
             Constants.ZERO_BYTES
         );
-        vm.expectRevert(abi.encodeWithSignature("TriggerCursorStale()"));
         hook.setPositionConfig(
-            unarmedTokenId,
+            externalExitTokenId,
             RevertHookState.PositionConfig({
                 modeFlags: PositionModeFlags.MODE_AUTO_EXIT,
                 autoCollectMode: RevertHookState.AutoCollectMode.NONE,
@@ -216,6 +221,7 @@ contract RevertHookOracleOvershootTest is RevertHookTest {
         }
         (uint256 debtBeforeDown,,,,) = vault.loanInfo(tokenId);
         vm.recordLogs();
+        vm.roll(vm.getBlockNumber() + 1);
         swapRouter.swapExactTokensForTokens({
             amountIn: queueExits ? 25e16 : 1e18,
             amountOutMin: 0,
@@ -229,13 +235,14 @@ contract RevertHookOracleOvershootTest is RevertHookTest {
         (uint256 debtAfterDown,,,,) = vault.loanInfo(tokenId);
         int24 returnSwapTick = _outerSwapTick(downLogs, key);
         assertLt(up ? returnSwapTick : -returnSwapTick, up ? returnTrigger : -returnTrigger);
+        assertEq(positionManager.getPositionLiquidity(externalExitTokenId), 0, "exit armed during the lag is reachable");
         if (restoreDebt) {
             assertTrue(_sawAutoLeverage(downLogs, tokenId), "rearmed return trigger must execute");
             assertLt(debtAfterDown, debtBeforeDown, "crossing the rearmed trigger must reduce debt");
         } else {
             // The exact PoC reaches the action now. Its unchanged mock valuation makes the
             // leverage increase fail NoImprovement, which must emit the normal recovery event.
-            assertTrue(_sawIndexedTokenEvent(downLogs, keccak256("HookActionFailed(uint256,uint8)"), tokenId));
+            assertTrue(_sawIndexedTokenEvent(downLogs, keccak256("HookActionFailed(uint256,uint8,bool,int24)"), tokenId));
             assertEq(debtAfterDown, debtBeforeDown);
         }
         if (queueExits) {

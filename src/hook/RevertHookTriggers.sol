@@ -60,21 +60,23 @@ abstract contract RevertHookTriggers is RevertHookState {
         return int24(result);
     }
 
-    /// @notice Calculates AUTO_RANGE trigger ticks based on position range and limits
+    /// @notice Lower range actions fire strictly below the threshold bucket, upper actions at or above it.
     /// @param tickLower Position's lower tick
     /// @param tickUpper Position's upper tick
     /// @param autoRangeLowerLimit Lower limit config (type(int24).min means disabled)
     /// @param autoRangeUpperLimit Upper limit config (type(int24).max means disabled)
+    /// @param tickSpacing Pool tick spacing
     /// @return rangeLower Lower trigger tick (type(int24).min if disabled)
     /// @return rangeUpper Upper trigger tick (type(int24).max if disabled)
     function _calculateRangeTriggerTicks(
         int24 tickLower,
         int24 tickUpper,
         int24 autoRangeLowerLimit,
-        int24 autoRangeUpperLimit
+        int24 autoRangeUpperLimit,
+        int24 tickSpacing
     ) internal pure returns (int24 rangeLower, int24 rangeUpper) {
         rangeLower = autoRangeLowerLimit != type(int24).min
-            ? _offsetTick(tickLower, -int256(autoRangeLowerLimit))
+            ? _offsetTick(tickLower, -int256(autoRangeLowerLimit) - tickSpacing)
             : type(int24).min;
         rangeUpper = autoRangeUpperLimit != type(int24).max
             ? _offsetTick(tickUpper, int256(autoRangeUpperLimit))
@@ -144,8 +146,8 @@ abstract contract RevertHookTriggers is RevertHookState {
         }
 
         // The replacement AutoRangeLib.plan mints from a trigger fired in bucket B is
-        // [B + lowerDelta, B + upperDelta], so its own triggers sit at B + lowerDelta - lowerLimit
-        // and B + upperDelta + upperLimit, and a relative exit at B + lowerDelta - exitLower and
+        // [B + lowerDelta, B + upperDelta], so its own triggers sit at B + lowerDelta - lowerLimit - tickSpacing
+        // and B + upperDelta + upperLimit, and a relative exit at B + lowerDelta - exitLower - tickSpacing and
         // B + upperDelta + exitUpper: whether one of them is already satisfied at B does not depend
         // on B at all, only on the config. Such a trigger would be inserted at or behind the
         // traversal cursor (which rests on the fired bucket and searches strictly past it) and lie
@@ -153,7 +155,7 @@ abstract contract RevertHookTriggers is RevertHookState {
         // vault remint path re-checks the live tick because a manual range change is arbitrary;
         // the hook's own remint is fully determined here, so refuse the configuration up front.
         if (
-            (config.autoRangeLowerLimit != type(int24).min && config.autoRangeLowerDelta >= config.autoRangeLowerLimit)
+            (config.autoRangeLowerLimit != type(int24).min && config.autoRangeLowerDelta > config.autoRangeLowerLimit)
                 || (
                     config.autoRangeUpperLimit != type(int24).max
                         && int256(config.autoRangeUpperDelta) + int256(config.autoRangeUpperLimit) <= 0
@@ -163,7 +165,7 @@ abstract contract RevertHookTriggers is RevertHookState {
         }
         if (PositionModeFlags.hasAutoExit(config.modeFlags) && config.autoExitIsRelative) {
             if (
-                (config.autoExitTickLower != type(int24).min && config.autoExitTickLower <= config.autoRangeLowerDelta)
+                (config.autoExitTickLower != type(int24).min && config.autoExitTickLower < config.autoRangeLowerDelta)
                     || (
                         config.autoExitTickUpper != type(int24).max
                             && int256(config.autoExitTickUpper) + int256(config.autoRangeUpperDelta) <= 0
@@ -174,7 +176,7 @@ abstract contract RevertHookTriggers is RevertHookState {
         }
 
         (int24 rangeLower, int24 rangeUpper) = _calculateRangeTriggerTicks(
-            positionTickLower, positionTickUpper, config.autoRangeLowerLimit, config.autoRangeUpperLimit
+            positionTickLower, positionTickUpper, config.autoRangeLowerLimit, config.autoRangeUpperLimit, tickSpacing
         );
 
         if (
@@ -293,6 +295,8 @@ abstract contract RevertHookTriggers is RevertHookState {
     /// @notice Marks position as activated (triggers are now active)
     function _activatePosition(uint256 tokenId) internal {
         if (_positionStates[tokenId].lastActivated == 0) {
+            _positionStates[tokenId].lastCollect = uint32(block.timestamp);
+            _positionStates[tokenId].accumulatedActiveTime = 0;
             _positionStates[tokenId].lastActivated = uint32(block.timestamp);
         }
     }
@@ -315,6 +319,10 @@ abstract contract RevertHookTriggers is RevertHookState {
 
     /// @notice Adds position triggers based on the current position configuration
     function _addPositionTriggers(uint256 tokenId, PoolKey memory poolKey) internal {
+        _addPositionTriggers(tokenId, poolKey, false);
+    }
+
+    function _addPositionTriggers(uint256 tokenId, PoolKey memory poolKey, bool limitNewTicks) internal {
         PositionConfig storage config = _positionConfigs[tokenId];
 
         if (!PositionModeFlags.hasTriggers(config.modeFlags)) {
@@ -323,6 +331,7 @@ abstract contract RevertHookTriggers is RevertHookState {
 
         PoolId poolId = poolKey.toId();
 
+        _positionStates[tokenId].lastArmedBlock = uint48(block.number);
         // The afterSwap loop leaves the tick cursor stale while a pool has never registered a
         // trigger (it skips all trigger bookkeeping for gas). Re-baseline the cursor to the
         // current bucket when the first trigger registers, so price movement from before
@@ -337,30 +346,38 @@ abstract contract RevertHookTriggers is RevertHookState {
 
         (, PositionInfo posInfo) = _getPoolAndPositionInfo(tokenId);
         int24[4] memory ticks = _computeTriggerTicks(tokenId, poolKey, config, posInfo.tickLower(), posInfo.tickUpper());
-        _insertTriggerTicks(poolId, tokenId, ticks);
+        _insertTriggerTicks(poolId, tokenId, ticks, limitNewTicks);
     }
 
-    /// @dev Registration guard for the external arming paths (setPositionConfig, a vault remint).
-    ///      While the cursor lags the live bucket - dispatch was deferred because the pool sits
-    ///      outside the oracle window, or a swap hit the per-swap action cap - a trigger inserted
-    ///      relative to the live price can land on the far side of the pending walk: the next
-    ///      in-window swap infers its direction from cursor to live and would never visit it.
-    ///      Refuse instead; the caller retries once a swap has brought the pool back in line.
-    ///      Not used on the hook's own arming inside a walk: the walk retains both directional
-    ///      cursors so newly armed ticks remain reachable even if an action leaves the oracle window.
+    /// @dev Registration guard for the external arming paths (setPositionConfig, an external
+    ///      activation on add, a vault remint). The walk sweeps the upper list from the lower of
+    ///      its two cursors up to the live bucket and the lower list from the higher one down to
+    ///      it, so an unsatisfied new node can only be missed when both cursors sit strictly on
+    ///      the same side of the live bucket: an upper node between the live bucket and the
+    ///      cursors (a lower node between the cursors and the live bucket) is crossed by the move
+    ///      back toward the cursors, which the resumed walk reads as the pending sweep in the
+    ///      other list, and it would then lie behind both cursors until a full recross. That
+    ///      state only arises when a walk stopped before popping anything (pool outside the
+    ///      oracle window, gas floor, locked PositionManager, foreign PositionManager delta). A
+    ///      deferred, capped or direction-reversed stop drags the opposite cursor to the live
+    ///      bucket first, so arming stays available in a pool while a vault action is pending
+    ///      (V4LE-14, V4LE-6531). A placement that is already satisfied is the callers' concern
+    ///      (_checkTriggerConditions: immediate execution, TriggerAlreadySatisfied, InvalidConfig),
+    ///      not this guard's. Not used on the hook's own arming inside a walk, which accounts for
+    ///      the new ticks itself.
     function _requireTriggerCursorFresh(PoolId poolId, int24 tickSpacing) internal view {
         TriggerCursor storage triggerCursor = _triggerCursors[poolId];
-        if (
-            triggerCursor.hasTriggers
-                && (triggerCursor.tickLowerLast != triggerCursor.tickLowerOpposite
-                    || triggerCursor.tickLowerLast != _getTickLower(_getCurrentTick(poolId), tickSpacing))
-        ) {
+        if (!triggerCursor.hasTriggers) return;
+        int24 live = _getTickLower(_getCurrentTick(poolId), tickSpacing);
+        int24 last = triggerCursor.tickLowerLast;
+        int24 opposite = triggerCursor.tickLowerOpposite;
+        if ((last > live && opposite > live) || (last < live && opposite < live)) {
             revert TriggerCursorStale();
         }
     }
 
     /// @notice Inserts precomputed trigger ticks into the linked lists
-    function _insertTriggerTicks(PoolId poolId, uint256 tokenId, int24[4] memory ticks) internal {
+    function _insertTriggerTicks(PoolId poolId, uint256 tokenId, int24[4] memory ticks, bool limitNewTicks) internal {
         TickLinkedList.List storage lowerList = _lowerTriggerAfterSwap[poolId];
         TickLinkedList.List storage upperList = _upperTriggerAfterSwap[poolId];
 
@@ -368,10 +385,17 @@ abstract contract RevertHookTriggers is RevertHookState {
             upperList.increasing = true;
         }
 
-        if (ticks[0] != type(int24).min) lowerList.insert(ticks[0], tokenId);
-        if (ticks[1] != type(int24).min) lowerList.insert(ticks[1], tokenId);
-        if (ticks[2] != type(int24).max) upperList.insert(ticks[2], tokenId);
-        if (ticks[3] != type(int24).max) upperList.insert(ticks[3], tokenId);
+        if (ticks[0] != type(int24).min) _insertTrigger(lowerList, ticks[0], tokenId, limitNewTicks);
+        if (ticks[1] != type(int24).min) _insertTrigger(lowerList, ticks[1], tokenId, limitNewTicks);
+        if (ticks[2] != type(int24).max) _insertTrigger(upperList, ticks[2], tokenId, limitNewTicks);
+        if (ticks[3] != type(int24).max) _insertTrigger(upperList, ticks[3], tokenId, limitNewTicks);
+    }
+
+    function _insertTrigger(TickLinkedList.List storage list, int24 tick, uint256 tokenId, bool limitNewTicks) private {
+        if (limitNewTicks && list.size >= 256 && list.tokenIds[tick].length == 0) {
+            revert TickLinkedList.TickLimitExceeded();
+        }
+        list.insert(tick, tokenId);
     }
 
     /// @notice Removes position triggers based on the current position configuration
@@ -550,7 +574,7 @@ abstract contract RevertHookTriggers is RevertHookState {
         int24 rangeUpper = type(int24).max;
         if (hasAutoRange) {
             (rangeLower, rangeUpper) =
-                _calculateRangeTriggerTicks(tickLower, tickUpper, autoRangeLowerLimit, autoRangeUpperLimit);
+                _calculateRangeTriggerTicks(tickLower, tickUpper, autoRangeLowerLimit, autoRangeUpperLimit, poolKey.tickSpacing);
         }
 
         // Compute AUTO_LEVERAGE trigger ticks
@@ -583,7 +607,7 @@ abstract contract RevertHookTriggers is RevertHookState {
             int24 exitUpper;
             if (autoExitIsRelative) {
                 exitLower = autoExitTickLower != type(int24).min
-                    ? _offsetTick(tickLower, -int256(autoExitTickLower))
+                    ? _offsetTick(tickLower, -int256(autoExitTickLower) - poolKey.tickSpacing)
                     : type(int24).min;
                 exitUpper = autoExitTickUpper != type(int24).max
                     ? _offsetTick(tickUpper, int256(autoExitTickUpper))
@@ -605,7 +629,7 @@ abstract contract RevertHookTriggers is RevertHookState {
             }
         }
 
-        // AUTO_LEND triggers (mutually exclusive with AUTO_EXIT and AUTO_LEVERAGE per validation)
+        // AUTO_LEND triggers (mutually exclusive with AUTO_EXIT, AUTO_RANGE and AUTO_LEVERAGE per validation)
         if (PositionModeFlags.hasAutoLend(modeFlags)) {
             PositionState storage state = _positionStates[tokenId];
             if (state.autoLendShares > 0) {

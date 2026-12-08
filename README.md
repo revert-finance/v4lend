@@ -115,6 +115,7 @@ A per-pool auction that converts arbitrage value (LVR) into LP income on dynamic
 - Per-pool wind-down via `setBiddingEnabled(false)`: new bids stop, the running epoch is honored, vested proceeds finish dripping.
 - Staged launch: `configurePool` with `biddingEnabled: false` mirrors the baseline fee without opening bidding - a dynamic-fee pool otherwise trades at the v4 default of 0% LP fee until configured. Create the pool, configure it staged (ideally in the same script), and flip `setBiddingEnabled(true)` when the bidder ecosystem is ready. (`HookLeaseController` supports the same via `leasingEnabled: false`.)
 - Bidding is permissionless; an owner-managed executor denylist (`setExecutorDenied`) blocks shared routers so a bidder cannot hand the discount to all router traffic.
+- A bid names the epoch it is for: `nextBidQuote(poolId)` returns `(targetEpoch, minBid)` and `bidNext(key, executor, expectedEpoch, amount)` reverts `StaleEpoch(expected, actual)` when the pool has rolled past the quoted epoch (a transaction included after the boundary no longer lands as an opening bid for the epoch after). `minNextBid(poolId)` remains as a wrapper around the quote; `BidPlaced` reports the target epoch.
 
 Auctioned pools must be created with `LPFeeLibrary.DYNAMIC_FEE_FLAG`. The hook calls the controller directly from `beforeSwap` / `beforeAddLiquidity` / `beforeRemoveLiquidity`; the controller's hook entrypoints are non-reverting by construction, and a misbehaving auction currency (blacklist, fee-on-transfer) only pauses dripping - it cannot block swaps, liquidity changes, or liquidations.
 
@@ -129,6 +130,8 @@ An alternative to the epoch auction that sells the same discounted-fee executor 
 - Anyone can take the slot at any time by buying it out at the self-assessed price plus `minBuyoutBumpPpm`; the old lessee's deposit and rent remaining after the minimum charge go to pull-refund escrow. Self-assessing low invites a cheap buyout, self-assessing high costs more rent - the classic Harberger honesty incentive.
 - The discount is active only while the prepaid rent covers the current time; when it runs out the discount stops automatically (no eviction needed for correctness).
 - Per-pool wind-down via `setLeasingEnabled(false)`: no new leases, buyouts, rent top-ups or price raises; the running lease is honored while its prepaid rent lasts, and `evictLease` can clear a rent-insolvent lease whose lessee never exits.
+- Rent parked in the pending bucket (no in-range liquidity, failed donate, early-termination charge) releases at a pace of one `dripHorizonSeconds` of rent at the lease price, and a contribution can raise that pace by at most its own size: entering at the minimum price, raising the refundable price and exiting no longer re-paces the whole bucket.
+- A lease action inside a drip window (`fundRent`, `setPrice`, ...) accrues the rent due into `throttledRent(poolId)` instead of the slow pending stream; it is donated as fresh rent at the next unthrottled touch and folded into the exit bucket on exit, buyout or eviction, so dusting the lease with 1-wei top-ups cannot divert the live rent stream.
 
 Both controllers implement the same hook-facing `IHookAuctionController` interface with the same safety construction (non-reverting entrypoints, isolated donate leg, exact-transfer checks, executor denylist). A deployment chooses the mechanism by wiring ONE of the two as the hook's immutable auction controller; the deploy scripts wire the epoch auction by default.
 
@@ -146,6 +149,13 @@ Operator-driven contracts that execute one automation strategy at a time:
 - [AuctionArbExecutor.sol](src/automators/AuctionArbExecutor.sol) - an owner-operated arbitrage router intended to be registered as an auction winner's executor
 
 These are useful when automation should be triggered by operators or keepers instead of fully inside the hook path.
+
+Behaviour worth knowing when operating them (Cantina remediation):
+
+- Vault remints follow the loan. An automator answers `supportsVaultRemint()` with `true` (AutoLend: `false`, its lending state is keyed by the NFT and must be exited first); the vault tracks such targets per loan when they are approved with `approveTransform` - at most 8 per loan, the ninth approval reverts `InvalidConfig` - and after a remint by another transformer calls `migrateVaultPosition(oldTokenId, newTokenId)` on each. The config moves to the replacement inside the same pool (`ConfigMigrated`); a replacement in another pool (a `V4Utils` CHANGE_RANGE into another fee tier or hook) retires the config (`ConfigRetired`) because its tick thresholds refer to the original pool, and the owner reconfigures the new token if wanted. The vault copies the target approval to the replacement in both cases.
+- `AutoLend.deposit` refuses an NFT with an active standalone `AutoExit` config (`ActiveAutoExit`): a lent position cannot be exited and an armed exit cannot be lent. Deactivate one of the two first.
+- `AutoLend.withdraw` refuses a RevertHook remint-migration claim (36-byte tagged `hookData`) on a partial redeem that mints a new NFT (`PartialRemintClaim`): the hook honours such a claim once, so operators mint non-final tranches untagged and tag only the final tranche, which then carries the hook config.
+- `AutoLeverage` deleverage sizes the removal with conversion costs included (`AutoLeverageLib.removalToTarget`): the owner's `maxSwapSlippageBps` in bounded mode, a fixed 300 bps when oracle slippage is disabled (`maxSwapSlippageBps == 10000`). Bounded mode budgets the full bound for the whole removal even when only part of it needs converting or the realised cost is lower, so a deleverage lands at or below target inside the band rather than above it.
 
 ### Vault transformers
 
@@ -244,14 +254,25 @@ rate-limits and is not an archive endpoint, so set your own:
 MAINNET_RPC_URL=<your archive RPC URL> forge test
 ```
 
-The fork suites are the `AutomatorTestBase` suites (`test/automators/Auto*.t.sol`),
+The fork suites are the `AutomatorTestBase` suites (`test/automators/Auto*.t.sol` and
+`test/automators/CantinaFixesAutomators.t.sol`),
 `test/oracle/V4OracleTest.t.sol`, and the `V4ForkTestBase` suites (`test/vault/V4Vault.t.sol`,
 `test/vault/V4VaultHook.t.sol`, `test/vault/transformers/V4Utils*Test.sol`). To run only what CI
 runs, exclude them with the same glob as `.github/workflows/test.yml`:
 
 ```sh
-forge test --no-match-path "{test/automators/Auto*.t.sol,test/oracle/V4OracleTest.t.sol,test/vault/V4Vault.t.sol,test/vault/V4VaultHook.t.sol,test/vault/transformers/V4Utils*Test.sol}"
+forge test --no-match-path "{test/automators/Auto*.t.sol,test/automators/CantinaFixesAutomators.t.sol,test/oracle/V4OracleTest.t.sol,test/vault/V4Vault.t.sol,test/vault/V4VaultHook.t.sol,test/vault/transformers/V4Utils*Test.sol}"
 ```
+
+Run the Cantina regressions, swap gas profiles and production runtime-size check with the same compiler settings as CI. Use the archive RPC for regressions that exercise fork fixtures.
+
+```sh
+forge test --match-test 'testV4LE[0-9]+_'
+forge test --match-contract SwapGasProfileTest -vv
+forge build --sizes --skip test script
+```
+
+The [Cantina findings ledger](docs/audit-cantina-findings.md) maps contest IDs to the relevant regression names.
 
 Run with traces:
 
@@ -391,7 +412,7 @@ Relevant admin calls:
 - The hook and the automators are intentionally separate execution models. The hook is for swap-time automation; the automators are for operator-triggered workflows.
 - Delegatecall targets under [src/hook](src/hook) are execution helpers for the hook, not standalone products.
 - Auction executors must call `PoolManager.swap` directly. Registering a shared router as an executor would give every trader routing through it the discounted fee; deploy scripts seed the denylist with each chain's UniversalRouter, and operators should extend it with other shared routers or aggregators used on the chain.
-- Hook automation follows a reminted position through `V4Vault.transform` automatically, and through a direct `V4Utils` range change when the caller opts in by setting `increaseLiquidityHookData` to `abi.encodePacked(REMINT_MIGRATION_TAG, oldTokenId)` (tag: `bytes4(keccak256("RevertHookRemintMigration(uint256)"))`); the hook checks that claim against the caller's ERC721 authority over the old token. Without the opt-in the replacement NFT starts with no automation config and the owner calls `RevertHook.setPositionConfig(...)` on it; the old NFT stays with the owner, so its config and any auto-lend shares remain reachable.
+- Hook automation follows a reminted position through `V4Vault.transform` automatically, and through a direct `V4Utils` range change when the caller opts in by setting `increaseLiquidityHookData` to `abi.encodePacked(REMINT_MIGRATION_TAG, oldTokenId)` (tag: `bytes4(keccak256("RevertHookRemintMigration(uint256)"))`); the hook checks that claim against the caller's ERC721 authority over the old token. Without the opt-in the replacement NFT starts with no automation config and the owner calls `RevertHook.setPositionConfig(...)` on it; the old NFT stays with the owner, so its config and any auto-lend shares remain reachable. The tag is for direct (non-vault) range changes only: a `V4Utils` instruction executed through `V4Vault.transform` must leave `increaseLiquidityHookData` empty, because the vault's own `migrateVaultPosition` notification already migrates the automation and the hook refuses a second, tagged claim on a vault-held token by reverting the whole transform.
 - Hook-managed swaps have no default output floor. They are bounded by the oracle window (`setMaxTicksFromOracle`, 100 ticks at deploy) and by the oracle's own pool-deviation guard, not by an `amountOutMin`; owners of large positions should set `RevertHook.setSwapProtectionConfig(...)`. Trigger-driven actions inherit that window from swap traversal; permissionless `autoCollect` is price-checked against it directly, since it never traverses. The assumptions and worst case are recorded at `AUDIT-ACCEPTED-HOOK-SWAP-NO-SLIPPAGE-FLOOR` in [src/hook/RevertHookSwapActions.sol](src/hook/RevertHookSwapActions.sol).
 - The auction's drip distribution is point-in-time to in-range liquidity (like v4 swap fees), with throttled release bounding JIT capture; it is not time-weighted per position.
 
