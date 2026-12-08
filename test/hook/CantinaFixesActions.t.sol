@@ -201,6 +201,46 @@ contract CantinaFixesActionsTest is RevertHookTest {
         assertGt(currency1.balanceOf(address(this)) - owner1Before, 0, "and token1");
     }
 
+    /// @dev A harvest sale large enough to carry the price through an armed peer bucket stops one
+    ///      wei inside the live bucket instead: the peer stays armed, the remainder is paid out
+    ///      unswapped (HookSwapPartial). Fails on f6d0fb4: the hook-owned swap ran unlimited through
+    ///      the peer's bucket without dispatching its trigger.
+    function testV4LE259_HarvestStopsAtArmedPeerBucket() public {
+        _setupAutoCollectTest(RevertHookState.AutoCollectMode.HARVEST_TOKEN_1);
+        hook.setPositionConfig(token3Id, _exitConfig(-poolKey.tickSpacing, type(int24).max));
+        (, uint32 lowerSizeBefore,) = hook.lowerTriggerAfterSwap(poolId);
+        uint128 peerLiquidity = positionManager.getPositionLiquidity(token3Id);
+
+        // seed enough token0 fees that an unlimited sale would cross the peer's bucket
+        FeeSeeder seeder = new FeeSeeder(poolManager);
+        currency0.transfer(address(seeder), 3e18);
+        seeder.donate(poolKey, 3e18, 0);
+        (, int24 tickBefore,,) = poolManager.getSlot0(poolId);
+        assertGe(tickBefore, 0, "price in the live bucket");
+
+        uint256 owner0Before = currency0.balanceOf(address(this));
+        uint256 owner1Before = currency1.balanceOf(address(this));
+        uint256[] memory ids = new uint256[](1);
+        ids[0] = token2Id;
+        vm.recordLogs();
+        vm.prank(makeAddr("keeper"));
+        hook.autoCollect(ids);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+
+        (, int24 tickAfter,,) = poolManager.getSlot0(poolId);
+        assertLt(tickAfter, tickBefore, "the harvest sold token0");
+        assertGe(tickAfter, 0, "but stopped inside the live bucket");
+        (, uint32 lowerSizeAfter,) = hook.lowerTriggerAfterSwap(poolId);
+        assertEq(lowerSizeAfter, lowerSizeBefore, "peer still armed");
+        assertEq(positionManager.getPositionLiquidity(token3Id), peerLiquidity, "peer not exited");
+        (bool partialFill, uint256 requested, uint256 swapped) = _findSwapPartial(logs, token2Id);
+        assertTrue(partialFill, "partial fill reported");
+        assertGt(swapped, 0);
+        assertLt(swapped, requested);
+        assertGt(currency0.balanceOf(address(this)) - owner0Before, 0, "unswapped token0 paid out");
+        assertGt(currency1.balanceOf(address(this)) - owner1Before, 0, "harvested token1 paid out");
+    }
+
     // ==================== V4LE-740: collect on an inactive position ====================
 
     /// @dev The auditors' scenario: AUTO_COLLECT|AUTO_EXIT position deactivated by a partial removal
