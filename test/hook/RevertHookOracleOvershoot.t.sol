@@ -239,7 +239,7 @@ contract RevertHookOracleOvershootTest is RevertHookTest {
         } else {
             // The exact PoC reaches the action now. Its unchanged mock valuation makes the
             // leverage increase fail NoImprovement, which must emit the normal recovery event.
-            assertTrue(_sawIndexedTokenEvent(downLogs, keccak256("HookActionFailed(uint256,uint8)"), tokenId));
+            assertTrue(_sawIndexedTokenEvent(downLogs, keccak256("HookActionFailed(uint256,uint8,bool,int24)"), tokenId));
             assertEq(debtAfterDown, debtBeforeDown);
         }
         if (queueExits) {

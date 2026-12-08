@@ -373,4 +373,16 @@ contract CantinaFixesDispatchTest is RevertHookTest {
         assertEq(_liquidity(token2Id), 0, "the exit executed");
         assertEq(_deferrals(token2Id), 0, "counter reset by the execution");
     }
+
+    // ==================== item 6: one failure event per consumption ====================
+
+    function testConsumedDispatchEmitsASingleFailureEvent() public {
+        _mockedVaultExit(abi.encodeWithSignature("TransformFailed()"));
+        vm.recordLogs();
+        _swap(true, 7e17);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        assertEq(_count(logs, FAILED_DETAIL_TOPIC, token2Id), 1, "the detailed form is emitted once");
+        assertEq(_count(logs, FAILED_TOPIC, token2Id), 0, "the action-level form is not duplicated");
+        assertEq(_lastActivated(token2Id), 0, "consumed and disarmed");
+    }
 }

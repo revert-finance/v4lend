@@ -67,10 +67,11 @@ contract RevertHookDispatchActions is RevertHookLookupBase {
             if (!attempted || ++_positionStates[id].deferrals < 4) return status;
             status = DispatchStatus.CONSUMED;
             if (mode == Mode.AUTO_LEVERAGE) autoLeverageNeedsAttention[id] = true;
-            emit HookActionFailed(id, mode);
         }
         delete _positionStates[id].deferrals;
         if (status == DispatchStatus.CONSUMED) {
+            // One failure event per consumption, carrying mode, side and tick; the action-level
+            // two-argument form is left to the sidecars' soft failures and autoCollect.
             emit HookActionFailed(id, mode, upper, tick);
             if (_isActivated(id) && !_hasArmedTrigger(key, id)) {
                 _deactivatePosition(id);
@@ -161,7 +162,6 @@ contract RevertHookDispatchActions is RevertHookLookupBase {
             return (DispatchStatus.DEFERRED, attempted);
         }
         if (mode == Mode.AUTO_LEVERAGE) autoLeverageNeedsAttention[id] = true;
-        emit HookActionFailed(id, mode);
         return (DispatchStatus.CONSUMED, attempted);
     }
 
