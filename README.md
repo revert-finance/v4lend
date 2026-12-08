@@ -254,13 +254,14 @@ rate-limits and is not an archive endpoint, so set your own:
 MAINNET_RPC_URL=<your archive RPC URL> forge test
 ```
 
-The fork suites are the `AutomatorTestBase` suites (`test/automators/Auto*.t.sol`),
+The fork suites are the `AutomatorTestBase` suites (`test/automators/Auto*.t.sol` and
+`test/automators/CantinaFixesAutomators.t.sol`),
 `test/oracle/V4OracleTest.t.sol`, and the `V4ForkTestBase` suites (`test/vault/V4Vault.t.sol`,
 `test/vault/V4VaultHook.t.sol`, `test/vault/transformers/V4Utils*Test.sol`). To run only what CI
 runs, exclude them with the same glob as `.github/workflows/test.yml`:
 
 ```sh
-forge test --no-match-path "{test/automators/Auto*.t.sol,test/oracle/V4OracleTest.t.sol,test/vault/V4Vault.t.sol,test/vault/V4VaultHook.t.sol,test/vault/transformers/V4Utils*Test.sol}"
+forge test --no-match-path "{test/automators/Auto*.t.sol,test/automators/CantinaFixesAutomators.t.sol,test/oracle/V4OracleTest.t.sol,test/vault/V4Vault.t.sol,test/vault/V4VaultHook.t.sol,test/vault/transformers/V4Utils*Test.sol}"
 ```
 
 Run the Cantina regressions, swap gas profiles and production runtime-size check with the same compiler settings as CI. Use the archive RPC for regressions that exercise fork fixtures.

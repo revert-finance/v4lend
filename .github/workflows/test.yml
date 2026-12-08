@@ -12,14 +12,14 @@ env:
   # the snapshots in the same change.
   FOUNDRY_VERSION: v1.5.0
   # Fork suites fork mainnet at a fixed block and need an archive RPC: the AutomatorTestBase suites
-  # (test/automators/Auto*.t.sol), V4OracleTest, and the V4ForkTestBase suites (V4Vault, V4VaultHook,
+  # (Auto*.t.sol and CantinaFixesAutomators.t.sol), V4OracleTest, and the V4ForkTestBase suites (V4Vault, V4VaultHook,
   # test/vault/transformers/V4Utils*Test.sol). CI holds no RPC credential and does not run them;
   # they are run locally with MAINNET_RPC_URL set (see README, Testing). The glob names the fork
   # files precisely: the local suites next to them (AuctionArbExecutor,
   # V4UtilsSimple/Custody/RemintClaim, LeverageTransformerNativeLeverageIn) run here. Keep it in
   # sync when adding a suite that inherits one of the fork bases.
   FOUNDRY_FFI: "false"
-  FORK_SUITES: "{test/automators/Auto*.t.sol,test/oracle/V4OracleTest.t.sol,test/vault/V4Vault.t.sol,test/vault/V4VaultHook.t.sol,test/vault/transformers/V4Utils*Test.sol}"
+  FORK_SUITES: "{test/automators/Auto*.t.sol,test/automators/CantinaFixesAutomators.t.sol,test/oracle/V4OracleTest.t.sol,test/vault/V4Vault.t.sol,test/vault/V4VaultHook.t.sol,test/vault/transformers/V4Utils*Test.sol}"
 
 permissions:
   contents: read
