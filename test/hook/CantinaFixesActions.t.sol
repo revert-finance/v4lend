@@ -155,6 +155,52 @@ contract CantinaFixesActionsTest is RevertHookTest {
 
     // ==================== V4LE-259: hook-owned swaps vs armed peer buckets ====================
 
+    /// @dev The pool price rests exactly on the edge of an armed peer bucket, so the harvest swap
+    ///      cannot move at all without crossing it. The harvest must say so (HookSwapFailed with
+    ///      SwapBlockedByArmedTrigger) instead of silently paying out both tokens.
+    ///      Fails on f6d0fb4: the hook-owned swap ran unlimited through the peer's bucket.
+    function testV4LE259_HarvestAtPeerEdgeIsBlockedAndReported() public {
+        _setupAutoCollectTest(RevertHookState.AutoCollectMode.HARVEST_TOKEN_1);
+
+        // pin the price exactly on the lower edge of the live bucket
+        _swap(false, 2e17);
+        LimitSwapper swapper = new LimitSwapper(poolManager);
+        currency0.transfer(address(swapper), 1e18);
+        vm.roll(vm.getBlockNumber() + 1);
+        // (one wei above the edge: a price exactly on a tick boundary reads as the tick below)
+        uint160 edge = TickMath.getSqrtPriceAtTick(0) + 1;
+        swapper.swapToLimit(poolKey, true, 1e18, edge);
+        (uint160 sqrtPriceBefore, int24 tickBefore,,) = poolManager.getSlot0(poolId);
+        assertEq(sqrtPriceBefore, edge, "price on the bucket edge");
+        assertEq(tickBefore, 0);
+
+        // a peer stop-loss one bucket below: any downward movement would cross it
+        hook.setPositionConfig(token3Id, _exitConfig(-poolKey.tickSpacing, type(int24).max));
+        (, uint32 lowerSizeBefore,) = hook.lowerTriggerAfterSwap(poolId);
+        uint128 peerLiquidity = positionManager.getPositionLiquidity(token3Id);
+
+        uint256 owner0Before = currency0.balanceOf(address(this));
+        uint256 owner1Before = currency1.balanceOf(address(this));
+        uint256[] memory ids = new uint256[](1);
+        ids[0] = token2Id;
+        vm.recordLogs();
+        vm.prank(makeAddr("keeper"));
+        hook.autoCollect(ids);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+
+        (bool failed, bytes memory reason) = _findSwapFailed(logs);
+        assertTrue(failed, "the blocked swap is reported");
+        assertEq(bytes4(reason), RevertHookSwapActions.SwapBlockedByArmedTrigger.selector, "with its reason");
+        (uint160 sqrtPriceAfter, int24 tickAfter,,) = poolManager.getSlot0(poolId);
+        assertEq(sqrtPriceAfter, sqrtPriceBefore, "no movement");
+        assertEq(tickAfter, 0);
+        (, uint32 lowerSizeAfter,) = hook.lowerTriggerAfterSwap(poolId);
+        assertEq(lowerSizeAfter, lowerSizeBefore, "peer still armed");
+        assertEq(positionManager.getPositionLiquidity(token3Id), peerLiquidity, "peer untouched");
+        assertGt(currency0.balanceOf(address(this)) - owner0Before, 0, "harvest downgraded: token0 paid out");
+        assertGt(currency1.balanceOf(address(this)) - owner1Before, 0, "and token1");
+    }
+
     // ==================== V4LE-740: collect on an inactive position ====================
 
     // ==================== V4LE-3: force exit and automatic partial redeem ====================
