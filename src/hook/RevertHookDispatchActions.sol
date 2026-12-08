@@ -50,16 +50,18 @@ contract RevertHookDispatchActions is RevertHookLookupBase {
             return DispatchStatus.CONSUMED;
         }
         PositionConfig storage config = _positionConfigs[id];
-        if (!immediateLeverage) {
-            int24[4] memory ticks = _computeTriggerTicks(id, key, config, live.tickLower(), live.tickUpper());
-            uint256 index = upper ? 2 : 0;
-            if (tick != ticks[index] && tick != ticks[index + 1]) return DispatchStatus.CONSUMED;
-        }
         Mode mode = immediateLeverage ? Mode.AUTO_LEVERAGE : _selectMode(key, id, upper, tick, config);
-        _setDispatchStatus(DispatchStatus.EXECUTED);
         bool attempted;
-        (status, attempted) = _run(key, id, upper, mode);
-        _setDispatchStatus(DispatchStatus.EXECUTED);
+        if (!immediateLeverage && !_isLiveTriggerTick(key, id, config, live, upper, tick)) {
+            // The popped node no longer matches one of the position's live trigger ticks
+            // (V4LE-4099): consume it without an action, through the same activation tail as
+            // every other consumption, so the activated <=> armed invariant has a single exit.
+            status = DispatchStatus.CONSUMED;
+        } else {
+            _setDispatchStatus(DispatchStatus.EXECUTED);
+            (status, attempted) = _run(key, id, upper, mode);
+            _setDispatchStatus(DispatchStatus.EXECUTED);
+        }
         if (status == DispatchStatus.DEFERRED) {
             // Only an attempted action spends the deferral budget. The vault-mutex pre-check
             // (V4LE-14) attempts nothing and is entirely under a third party's control, so
@@ -78,6 +80,14 @@ contract RevertHookDispatchActions is RevertHookLookupBase {
                 emit AutomationDisarmed(id);
             }
         }
+    }
+
+    function _isLiveTriggerTick(
+        PoolKey calldata key, uint256 id, PositionConfig storage config, PositionInfo live, bool upper, int24 tick
+    ) private view returns (bool) {
+        int24[4] memory ticks = _computeTriggerTicks(id, key, config, live.tickLower(), live.tickUpper());
+        uint256 index = upper ? 2 : 0;
+        return tick == ticks[index] || tick == ticks[index + 1];
     }
 
     function _hasArmedTrigger(PoolKey calldata key, uint256 id) private view returns (bool) {

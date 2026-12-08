@@ -385,4 +385,27 @@ contract CantinaFixesDispatchTest is RevertHookTest {
         assertEq(_count(logs, FAILED_TOPIC, token2Id), 0, "the action-level form is not duplicated");
         assertEq(_lastActivated(token2Id), 0, "consumed and disarmed");
     }
+
+    // ==================== item 7: the stale-node gate runs the activation tail ====================
+
+    /// @dev A popped node that no longer matches the position's live triggers (V4LE-4099) is
+    ///      consumed; when no live node is armed the position must be deactivated like every
+    ///      other consumption, otherwise the fee clock keeps running on a dead position.
+    function testStaleNodeConsumptionDeactivatesAnUnarmedPosition() public {
+        hook.setMaxTicksFromOracle(1000);
+        int24 lower = _lowerExit();
+        hook.setPositionConfig(token2Id, _exitConfig(lower, type(int24).max));
+        bytes memory code = address(hook).code;
+        vm.etch(address(hook), type(StaleTickFixture).runtimeCode);
+        StaleTickFixture(address(hook)).moveConfig(token2Id, lower - 6 * poolKey.tickSpacing);
+        vm.etch(address(hook), code);
+
+        vm.recordLogs();
+        _moveTickDownUntil(lower, 2e16, 160);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        assertGt(_liquidity(token2Id), 0, "the stale node did not dispatch");
+        assertEq(_count(logs, FAILED_DETAIL_TOPIC, token2Id), 1, "consumed with the detailed event");
+        assertEq(_count(logs, DISARMED_TOPIC, token2Id), 1, "no live node is armed: disarmed");
+        assertEq(_lastActivated(token2Id), 0);
+    }
 }
