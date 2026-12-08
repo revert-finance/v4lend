@@ -22,7 +22,7 @@ This checklist captures deployment gates that should be completed before a produ
 
 ## Vault
 
-- Set `setLiquidationDripper(hook, dripper)` to the auction or lease controller for each supported dynamic-fee hook (`Deploy*` and `DeployBaseHookUpgrade` register the `HookAuctionController` they deploy and clear the old hook's entry; a lease-controller hook or a manual deployment must do it by hand). Verify the mapping and a successful checkpoint on a fork. The vault attempts the checkpoint before its health check and proceeds if the dripper reverts, returns nothing or has no code. A zero address disables the checkpoint.
+- Set `setLiquidationDripper(hook, dripper)` to the auction or lease controller for each supported dynamic-fee hook (`Deploy*` and `DeployBaseHookUpgrade` register the `HookAuctionController` they deploy and preserve the old hook's entry; a lease-controller hook or a manual deployment must do it by hand). Verify the mapping and a successful checkpoint on a fork. The vault attempts the checkpoint before its health check and proceeds if the dripper reverts, returns nothing or has no code. Before rotating hooks, verify the old controller remains registered for any legacy loans with vested proceeds. Retire that entry after the outstanding exposure and distributions are settled. A zero address disables the checkpoint.
 - Set static collateral pool fees and dynamic controller `normalLpFee` at or below 10,000 ppm (1%). Debt-bearing replacements go through the oracle's borrowing-source recovery check.
 
 - Enable `V4Vault.setTokenConfig(...)` only after the token's oracle configuration is healthy.

@@ -14,12 +14,19 @@ import {MockV4Oracle} from "test/utils/MockV4Oracle.sol";
 import {RevertHook} from "src/RevertHook.sol";
 import {HookAuctionController} from "src/hook/HookAuctionController.sol";
 import {HookFeeController} from "src/hook/HookFeeController.sol";
+import {V4Vault} from "src/vault/V4Vault.sol";
+import {requireLiquidationDripperRegistry, rotateVaultHooks} from "script/DeployBaseHookUpgrade.s.sol";
 import {IVault} from "src/vault/interfaces/IVault.sol";
 import {V4VaultOracleLiquidationBase} from "test/vault/support/V4VaultOracleLiquidationBase.sol";
 
 /// @dev Hook stand-in with no permission bits: a dynamic-fee pool only needs a nonzero hook address.
 contract PlainHook {
     function validateVaultPosition(uint256, address) external pure {}
+}
+
+/// @dev Models the audited vault generation which exposed escrow but had no dripper registry.
+contract EscrowOnlyVault {
+    address public liquidationEscrow = address(1);
 }
 
 /// @dev A registered dripper that always reverts.
@@ -45,6 +52,18 @@ contract CantinaV4LE1121DripperLivenessTest is V4VaultOracleLiquidationBase {
         vault.setHookAllowList(address(hook), true);
         dynamicKey = PoolKey(currency0, currency1, LPFeeLibrary.DYNAMIC_FEE_FLAG, 60, IHooks(address(hook)));
         poolManager.initialize(dynamicKey, V4Constants.SQRT_PRICE_1_1);
+    }
+
+    function testV4LE1121_UpgradeRejectsEscrowOnlyVaultBeforeBroadcast() public {
+        EscrowOnlyVault legacy = new EscrowOnlyVault();
+        assertTrue(legacy.liquidationEscrow() != address(0));
+        vm.expectRevert(bytes("DeployBaseHookUpgrade: redeploy dripper-capable vault first"));
+        this.checkUpgradeRegistry(V4Vault(payable(address(legacy))));
+        this.checkUpgradeRegistry(vault);
+    }
+
+    function checkUpgradeRegistry(V4Vault candidate) external view {
+        requireLiquidationDripperRegistry(candidate, address(hook));
     }
 
     function _unhealthyLoan() internal returns (uint256 id) {
@@ -180,6 +199,19 @@ contract CantinaV4LE1121AuctionControllerDripTest is V4VaultOracleLiquidationBas
         uint256 id = _loanHealthyOnlyAfterTheDrip();
         _liquidate(id, false);
         assertEq(vault.loans(id), 0, "liquidated although the drip would have restored health");
+    }
+
+    function testV4LE1121_HookRotationPreservesLegacyLoanCheckpoint() public {
+        uint256 id = _loanHealthyOnlyAfterTheDrip();
+        vault.setLiquidationDripper(address(hook), address(controller));
+        address replacement = makeAddr("new hook");
+        address newController = makeAddr("new controller");
+        rotateVaultHooks(vault, address(hook), replacement, newController);
+        assertFalse(vault.hookAllowList(address(hook)));
+        assertTrue(vault.hookAllowList(replacement));
+        assertEq(vault.liquidationDrippers(replacement), newController);
+        assertEq(vault.liquidationDrippers(address(hook)), address(controller));
+        _liquidate(id, true);
     }
 
     function testV4LE1121_RegisteredControllerDripsBeforeTheHealthCheck() public {
