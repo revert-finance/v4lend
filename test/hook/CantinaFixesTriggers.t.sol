@@ -274,4 +274,87 @@ contract CantinaFixesTriggersTest is RevertHookTest {
         assertEq(positionManager.nextTokenId(), nextTokenId + 1, "replacement minted");
     }
 
+    // ==================== V4LE-1424: a boundary-pinned crossing keeps the co-armed exit ====================
+
+    uint256 internal constant ONE_TICK = type(uint256).max;
+
+    /// @dev The crossing swap ends `offset` sqrt-price units above the replacement's lower bound
+    ///      (`autoRangeLowerDelta == 0`, so the replacement starts on the fired bucket). The withdrawn
+    ///      holdings are 100% token0 while the price is strictly inside the new range, so the plan has
+    ///      to buy a sliver of token1 through the fee-bearing same-pool bisection. The audited solve
+    ///      returned 0 input there, the mint produced no liquidity and the restore branch stripped every
+    ///      node of the position, the stop-loss included. The remint must go through (V4LE-1181 minimal
+    ///      input that buys output) and the exit must follow the replacement. A failure is only
+    ///      acceptable as an atomic revert that leaves the exit armed on the old token (V4LE-6543):
+    ///      that is what happens one sqrt-price unit inside the bound, where any 1-wei input would
+    ///      already carry the same-pool swap past the range bound the plan stops at (V4LE-6441), so
+    ///      no balancing swap exists and the one-sided mint yields no liquidity.
+    function _assertPinnedCrossingKeepsExit(uint256 offset, bool expectRemint) internal {
+        hook.setMaxTicksFromOracle(1000);
+        // the attacked path is the fee-bearing same-pool bisection, not the analytic planner
+        feeController.setDefaultSwapFeeBps(uint8(RevertHookState.Mode.AUTO_RANGE), 100);
+        IERC721(address(positionManager)).setApprovalForAll(address(hook), true);
+        int24 spacing = poolKey.tickSpacing;
+        (uint32 lowerInitial, uint32 upperInitial) = _getTriggerListSizes();
+        assertEq(lowerInitial, 0, "fixture starts without lower nodes");
+
+        RevertHookState.PositionConfig memory config = _emptyConfig();
+        config.modeFlags = PositionModeFlags.MODE_AUTO_RANGE | PositionModeFlags.MODE_AUTO_EXIT;
+        config.autoExitTickUpper = tickUpper3 + spacing; // co-armed stop on the upper list
+        config.autoRangeLowerLimit = spacing;
+        config.autoRangeLowerDelta = 0; // replacement starts on the fired bucket's boundary
+        config.autoRangeUpperDelta = 2 * spacing;
+        hook.setPositionConfig(token3Id, config);
+        (uint32 lowerArmed, uint32 upperArmed) = _getTriggerListSizes();
+        assertEq(lowerArmed, 1, "range node armed");
+        assertEq(upperArmed, upperInitial + 1, "exit node armed");
+        (, int24 firedBucket) = _lowerList(); // the first bucket the range node fires in
+        uint160 bound = TickMath.getSqrtPriceAtTick(firedBucket); // the replacement's lower bound
+        uint160 pin = offset == ONE_TICK ? TickMath.getSqrtPriceAtTick(firedBucket + 1) : uint160(bound + offset);
+        uint256 nextTokenId = positionManager.nextTokenId();
+        uint128 liquidityBefore = positionManager.getPositionLiquidity(token3Id);
+
+        vm.recordLogs();
+        _swapToPrice(pin);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        (, uint32 upperAfter) = _getTriggerListSizes();
+        assertEq(upperAfter, upperInitial + 1, "the co-armed exit survives the crossing");
+        bool failed = _sawHookActionFailed(logs, token3Id, RevertHookState.Mode.AUTO_RANGE);
+        if (!expectRemint) {
+            // atomic failure: nothing minted, nothing withdrawn, exit still armed on the old token
+            assertTrue(failed, "the pinned remint is expected to fail atomically here");
+            assertEq(positionManager.nextTokenId(), nextTokenId, "failed remint mints nothing");
+            assertEq(positionManager.getPositionLiquidity(token3Id), liquidityBefore, "failed remint rolls back");
+            (uint8 oldFlags,,,,,,,,,,,,) = hook.positionConfigs(token3Id);
+            assertEq(oldFlags, config.modeFlags, "failed remint keeps the config");
+            _verifyNoLeftoverBalances("pinned crossing rollback");
+            return;
+        }
+        assertFalse(failed, "the pinned remint must succeed");
+        assertEq(positionManager.getPositionLiquidity(token3Id), 0, "old position emptied");
+        assertEq(positionManager.nextTokenId(), nextTokenId + 1, "replacement minted");
+        assertGt(positionManager.getPositionLiquidity(nextTokenId), 0, "replacement holds liquidity");
+        (, PositionInfo info) = positionManager.getPoolAndPositionInfo(nextTokenId);
+        assertEq(info.tickLower(), firedBucket, "replacement starts on the fired bucket");
+        (uint8 flags,,,,,,,,,,,,) = hook.positionConfigs(nextTokenId);
+        assertEq(flags, config.modeFlags, "replacement carries range and exit");
+        _verifyNoLeftoverBalances("pinned crossing");
+    }
+
+    function testV4LE1424_CrossingPinnedOnTheNewBoundKeepsExit() public {
+        _assertPinnedCrossingKeepsExit(0, true);
+    }
+
+    function testV4LE1424_CrossingPinnedOneUnitInsideTheNewBoundFailsAtomicallyAndKeepsExit() public {
+        _assertPinnedCrossingKeepsExit(1, false);
+    }
+
+    function testV4LE1424_CrossingPinned1e13InsideTheNewBoundKeepsExit() public {
+        _assertPinnedCrossingKeepsExit(1e13, true);
+    }
+
+    function testV4LE1424_CrossingPinnedOneTickInsideTheNewBoundKeepsExit() public {
+        _assertPinnedCrossingKeepsExit(ONE_TICK, true);
+    }
+
 }
