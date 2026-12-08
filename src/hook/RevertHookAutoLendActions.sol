@@ -311,7 +311,9 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
             _sendLendingProtocolFee(tokenId, poolKey, lendCurrency, payout, protocolFee);
             payout.transfer(owner, redeemedAmount - protocolFee);
 
-            emit AutoLendForceExit(tokenId, lendCurrency, redeemedAmount, shares);
+            // `redeemable`, not the recorded total: the shares the vault could not honour were
+            // transferred to the depositor above and never redeemed here (V4LE-3).
+            emit AutoLendForceExit(tokenId, lendCurrency, redeemedAmount, redeemable);
             return;
         }
 

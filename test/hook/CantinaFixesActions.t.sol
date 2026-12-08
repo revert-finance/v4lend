@@ -205,6 +205,25 @@ contract CantinaFixesActionsTest is RevertHookTest {
 
     // ==================== V4LE-3: force exit and automatic partial redeem ====================
 
+    /// @dev AutoLendForceExit reports the shares actually redeemed, not the recorded total: the
+    ///      unhonoured remainder is handed to the depositor as shares. Fails on f6d0fb4: the event
+    ///      carried the full recorded amount for a half-honoured redeem.
+    function testV4LE3_ForceExitEventReportsRedeemedShares() public {
+        uint256 id = _createActiveAutoLendPosition();
+        (,,,, uint256 shares,, address lendVault,) = hook.positionStates(id);
+        vm.mockCall(lendVault, abi.encodeCall(IERC4626.maxRedeem, (address(hook))), abi.encode(shares / 2));
+        uint256 shareBalanceBefore = IERC20(lendVault).balanceOf(address(this));
+
+        vm.recordLogs();
+        hook.autoLendForceExit(id);
+        (bool found, uint256 amount, uint256 reportedShares) = _findForceExit(vm.getRecordedLogs(), id);
+
+        assertTrue(found);
+        assertEq(reportedShares, shares / 2, "the event reports the shares actually redeemed");
+        assertEq(amount, IERC4626(lendVault).previewRedeem(shares / 2), "and their assets");
+        assertEq(IERC20(lendVault).balanceOf(address(this)) - shareBalanceBefore, shares - shares / 2);
+    }
+
     // ==================== V4LE-2999: custody change during the walk ====================
 
     // ==================== V4LE-829: partial repayment vs minLoanSize ====================
