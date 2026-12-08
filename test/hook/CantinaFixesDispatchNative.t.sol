@@ -130,4 +130,26 @@ contract CantinaFixesDispatchNativeTest is RevertHookNativeAutoLendTest {
         assertEq(positionManager.getPositionLiquidity(honest), 0, "the stop-loss beyond the traps fired");
         assertEq(address(hook).balance, 0, "hook holds no ETH");
     }
+
+    /// @dev V4LE-2808: an owner whose `receive()` settles 1 wei it never takes back, leaving a
+    ///      PoolManager credit that fails the swapper's unlock with CurrencyNotSettled and re-arms
+    ///      the trap. The walk must complete with the PoolManager settled, the trap's ETH untouched
+    ///      and the stop-loss behind it fired.
+    function testV4LE2808_CreditTrapOwnerCannotPinThePool() public {
+        _disableFixtureAutomation();
+        TrapOwner owner = new TrapOwner(TrapOwner.Trap.CREDIT, poolManager);
+        vm.deal(address(owner), 1 ether);
+        uint256 trap = _trapPosition(owner);
+        uint256 honest = _mintPositionEth(poolKey, positionTickLower, positionTickUpper, TRAP_LIQUIDITY);
+        hook.setPositionConfig(honest, _exitConfig(positionTickLower - 2 * poolKey.tickSpacing));
+
+        assertTrue(_crossingSwap(2e18), "the crossing swap lands");
+
+        assertEq(TransientStateLibrary.getNonzeroDeltaCount(poolManager), 0, "PoolManager settled");
+        assertEq(positionManager.getPositionLiquidity(trap), 0, "trap exit executed");
+        assertEq(owner.callbacks(), 0, "the credit callback never ran");
+        assertEq(address(owner).balance, 1 ether, "trap ETH untouched");
+        assertGt(weth.balanceOf(address(owner)), 0, "proceeds paid as WETH");
+        assertEq(positionManager.getPositionLiquidity(honest), 0, "the stop-loss behind the trap fired");
+    }
 }
