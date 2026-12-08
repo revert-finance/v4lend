@@ -451,6 +451,38 @@ contract CantinaFixesActionsTest is RevertHookTest {
 
     // ==================== V4LE-1479: price-limited debt exit ====================
 
+    /// @dev With a real price limit the first repayment swap fills only partially; the consolidation
+    ///      swap is partial too and its proceeds must repay the rest before the exit reports success.
+    ///      Fails on f6d0fb4: no second repayment, the exit succeeded with debt left in the vault.
+    function testV4LE1479_PriceLimitedExitRepaysFromConsolidation() public {
+        V4Vault lendVault = _deployLendVault(currency1, 0.005 ether);
+        IERC20(Currency.unwrap(currency1)).approve(address(lendVault), 1e18);
+        lendVault.deposit(1e18, address(this));
+        IERC721(address(positionManager)).approve(address(lendVault), token2Id);
+        lendVault.create(token2Id, address(this));
+        lendVault.approveTransform(token2Id, address(hook), true);
+        lendVault.borrow(token2Id, 0.08 ether);
+        hook.setSwapProtectionConfig(token2Id, 10, 10);
+        uint256 vaultBalanceBefore = currency1.balanceOf(address(lendVault));
+
+        RevertHookState.PositionConfig memory config = _exitConfig(tickLower2, type(int24).max);
+        hook.setPositionConfig(token2Id, config);
+
+        vm.recordLogs();
+        _swap(true, 1e18); // crosses the exit
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+
+        assertTrue(_sawTopic(logs, RevertHookState.AutoExit.selector, token2Id), "exit reported");
+        assertFalse(_sawActionFailed(logs, token2Id));
+        (bool partialFill,,) = _findSwapPartial(logs, token2Id);
+        assertTrue(partialFill, "the consolidation swap was price-limited");
+        assertEq(positionManager.getPositionLiquidity(token2Id), 0, "position exited");
+        (uint256 debt,,,,) = lendVault.loanInfo(token2Id);
+        assertEq(debt, 0, "no debt left behind a successful exit");
+        assertEq(currency1.balanceOf(address(lendVault)) - vaultBalanceBefore, 0.08 ether, "vault repaid in full");
+        assertEq(currency0.balanceOf(address(hook)) + currency1.balanceOf(address(hook)), 0, "no stranded tokens");
+    }
+
     // ==================== helpers ====================
 
     function _modeNoneConfig() internal pure returns (RevertHookState.PositionConfig memory config) {}
