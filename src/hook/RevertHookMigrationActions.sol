@@ -223,8 +223,11 @@ contract RevertHookMigrationActions is RevertHookActionBase {
     ///      before this add, no config and no swap protection of its own - and the old position must
     ///      already be drained, so the claim is bound to a real replacement rather than a dust mint
     ///      that would park the old token's owed fee and switch off automation that keeps running.
-    ///      Vault-held positions are skipped here so the vault's own notification
-    ///      (migrateVaultPosition, bound to the running transform) handles them once.
+    ///      A tag naming a vault-held position is refused (InvalidConfig): the vault's own
+    ///      notification (migrateVaultPosition, bound to the running transform) migrates those
+    ///      once, and a second, caller-supplied claim on the same token would be ambiguous
+    ///      (V4LE-1708). The refusal reverts the whole add, so a V4Utils range change run through
+    ///      `vault.transform` must not carry the tag; integrators drop it on vault transforms.
     function _migrateMintedPosition(uint256 oldTokenId, uint256 newTokenId, int256 liquidityDelta) internal {
         IERC721 nft = IERC721(address(positionManager));
         address oldOwner = nft.ownerOf(oldTokenId);

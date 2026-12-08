@@ -250,7 +250,6 @@ contract RevertHookSwapActions is RevertHookState {
 
         if (mode == Mode.AUTO_COLLECT && address(poolKey.hooks) == address(this)) {
             sqrtPriceLimitX96 = _collectLimit(poolKey, zeroForOne, sqrtPriceLimitX96);
-            if (sqrtPriceLimitX96 == 0) return delta;
         }
 
         SwapParams memory params = SwapParams({
@@ -259,6 +258,14 @@ contract RevertHookSwapActions is RevertHookState {
             amountSpecified: specified,
             sqrtPriceLimitX96: sqrtPriceLimitX96
         });
+
+        // The price already sits on the edge of an armed peer bucket: no movement in this
+        // direction is possible without crossing it. Say so instead of swapping nothing silently,
+        // so a keeper can tell a downgraded harvest (both tokens paid out) from a failed swap.
+        if (sqrtPriceLimitX96 == 0) {
+            emit HookSwapFailed(poolKey, params, abi.encodeWithSelector(SwapBlockedByArmedTrigger.selector));
+            return delta;
+        }
 
         if (address(poolKey.hooks) == address(this) && poolKey.fee == LPFeeLibrary.DYNAMIC_FEE_FLAG
             && address(auctionController) != address(0)) {
@@ -279,8 +286,18 @@ contract RevertHookSwapActions is RevertHookState {
         }
     }
 
-    /// @dev Stop before the first price that would enter an armed bucket. A lower trigger
-    /// fires as the price drops below its bucket's upper edge. Upper triggers fire at entry.
+    error SwapBlockedByArmedTrigger();
+
+    /// @dev Stop before the first price that would enter an armed bucket strictly beyond the live
+    ///      one in the swap direction (V4LE-259). A lower trigger fires as the price drops below its
+    ///      bucket's upper edge; upper triggers fire at entry. Read from the live lists against the
+    ///      live bucket, independent of the walk cursor: a swap of the hook's own runs no walk, so
+    ///      it is the next external swap's resumed walk (cursor to live bucket) that fires whatever
+    ///      this swap crossed. Nodes between a lagging cursor and the live bucket were crossed
+    ///      before this swap and are reached or passed by that walk exactly as if this swap had
+    ///      been external; nodes beyond the live bucket are the only ones this swap would cross
+    ///      unseen, and the limit keeps the price out of their buckets whatever the cursor says.
+    ///      Returns 0 when the price already rests on that edge (zero swap possible).
     function _collectLimit(PoolKey memory key, bool zeroForOne, uint160 limit) private view returns (uint160) {
         PoolId id = key.toId();
         TickLinkedList.List storage list = zeroForOne ? _lowerTriggerAfterSwap[id] : _upperTriggerAfterSwap[id];
@@ -289,8 +306,6 @@ contract RevertHookSwapActions is RevertHookState {
         int24 bucket = tick / key.tickSpacing;
         if (tick < 0 && tick % key.tickSpacing != 0) --bucket;
         bucket *= key.tickSpacing;
-        TriggerCursor storage cursor = _triggerCursors[id];
-        if (cursor.tickLowerLast != bucket || cursor.tickLowerOpposite != bucket) return 0;
         (bool exists, int24 trigger) = TickLinkedList.searchFirstAfter(list, bucket);
         if (!exists) return limit;
         int256 edge = zeroForOne ? int256(trigger) + key.tickSpacing : int256(trigger);

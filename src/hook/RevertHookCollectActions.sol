@@ -49,6 +49,10 @@ contract RevertHookCollectActions is RevertHookActionBase {
     function checkpointDeactivation(uint256 tokenId, uint16 feeBps) external {
         if (address(this) == _selfAddress) revert Unauthorized();
         (PoolKey memory key, PositionInfo info) = positionManager.getPoolAndPositionInfo(tokenId);
+        _checkpointDeactivation(tokenId, key, info, feeBps);
+    }
+
+    function _checkpointDeactivation(uint256 tokenId, PoolKey memory key, PositionInfo info, uint16 feeBps) private {
         PendingProtocolFee memory gross = _uncollectedFees(tokenId, key, info);
         PendingProtocolFee memory exempt = _inactiveFees[tokenId];
         PendingProtocolFee storage pending = _pendingProtocolFees[tokenId];
@@ -82,7 +86,17 @@ contract RevertHookCollectActions is RevertHookActionBase {
     }
 
     /// @notice Settle fees before an active position's owner disables automation.
-    function settleOnDisable(uint256 tokenId, PoolKey calldata key) external {
+    /// @dev Disabling must always be possible, so this never reverts on the collect's account.
+    ///      The fee-only collect (INCREASE(0) + TAKE_PAIR, run directly or inside a vault
+    ///      transform) pays the protocol cut for the active interval and the net fees to the
+    ///      owner. When it cannot run - the hook's NFT approval was revoked, the vault refuses or
+    ///      fails the transform (no transform approval, liquidation in progress, health check),
+    ///      the carried fee exceeds the uncollected fees so the collect's delta would go negative,
+    ///      or a foreign PositionManager delta is outstanding - the active interval is crystallised
+    ///      into the carried fee instead (same as a dispatch that disarms the position) and settles
+    ///      on the position's next liquidity touch. Either way the fee clock stops here.
+    /// @param feeBps The protocol's LP fee cut, for the crystallised fallback
+    function settleOnDisable(uint256 tokenId, PoolKey calldata key, uint16 feeBps) external {
         if (address(this) == _selfAddress) revert Unauthorized();
         // A liquidity touch has already settled this interval if neither fee-growth
         // accumulator changed. No NFT approval is necessary in that case.
@@ -93,38 +107,56 @@ contract RevertHookCollectActions is RevertHookActionBase {
         (uint256 now0, uint256 now1) = StateLibrary.getFeeGrowthInside(poolManager, key.toId(), info.tickLower(), info.tickUpper());
         if (last0 == now0 && last1 == now1) return;
         address owner = _getOwner(tokenId, false);
+        bool settled;
         if (_vaults[owner]) {
             _setHookTransformToken(tokenId);
-            IVault(owner).transform(tokenId, address(this), abi.encodeCall(this.settleDisableForVault, (tokenId, key)));
+            // A failed transform rolls the collect back in full; the transform entry reverts on a
+            // collect it could not run so that outcome lands here as well.
+            try IVault(owner).transform(tokenId, address(this), abi.encodeCall(this.settleDisableForVault, (tokenId, key)))
+                returns (uint256) {
+                settled = true;
+            } catch {}
             _setHookTransformToken(0);
         } else {
-            _collectOnDisable(tokenId, key, owner);
+            settled = _collectOnDisable(tokenId, key, owner);
         }
+        if (!settled) _checkpointDeactivation(tokenId, key, info, feeBps);
     }
 
     function settleDisableForVault(uint256 tokenId, PoolKey calldata key) external {
         _requireAuthorization(key, tokenId);
-        _collectOnDisable(tokenId, key, _getOwner(tokenId, true));
+        if (!_collectOnDisable(tokenId, key, _getOwner(tokenId, true))) revert InvalidConfig();
     }
 
-    function _collectOnDisable(uint256 tokenId, PoolKey calldata key, address recipient) private {
+    /// @dev Fee-only collect paid out to `recipient`. Returns false, with nothing changed, when the
+    ///      PositionManager batch could not run (see settleOnDisable for the cases).
+    function _collectOnDisable(uint256 tokenId, PoolKey calldata key, address recipient) private returns (bool) {
         uint256 before0 = key.currency0.balanceOfSelf();
         uint256 before1 = key.currency1.balanceOfSelf();
         bytes memory actions = abi.encodePacked(uint8(Actions.INCREASE_LIQUIDITY), uint8(Actions.TAKE_PAIR));
         bytes memory primary = abi.encode(tokenId, uint256(0), type(uint128).max, type(uint128).max, bytes(""));
         if (TransientStateLibrary.isUnlocked(poolManager)) {
-            if (!_modifyLiquiditiesWithPair(actions, primary, key.currency0, key.currency1, 0)) revert InvalidConfig();
+            // Inside a third party's unlock: the shared builder refuses a foreign delta and catches a
+            // failed batch; a take the hook cannot receive surfaces as a revert, caught here too.
+            (bool ok, bytes memory result) = address(swapActions).delegatecall(abi.encodeCall(
+                swapActions.modifyLiquiditiesWithPair, (positionManager, actions, primary, key.currency0, key.currency1, 0)
+            ));
+            if (!ok || !abi.decode(result, (bool))) return false;
         } else {
             bytes[] memory params = new bytes[](2);
             params[0] = primary;
             params[1] = abi.encode(key.currency0, key.currency1, address(this));
-            positionManager.modifyLiquidities(abi.encode(actions, params), block.timestamp);
+            try positionManager.modifyLiquidities(abi.encode(actions, params), block.timestamp) {}
+            catch {
+                return false;
+            }
         }
         uint256 paid0 = key.currency0.balanceOfSelf() - before0;
         uint256 paid1 = key.currency1.balanceOfSelf() - before1;
         NativeAssetLib.payWrapped(weth, key.currency0, recipient, paid0);
         NativeAssetLib.payWrapped(weth, key.currency1, recipient, paid1);
         emit SendLeftoverTokens(tokenId, key.currency0, key.currency1, paid0, paid1, recipient);
+        return true;
     }
 
     // ==================== Auto Collect ====================
