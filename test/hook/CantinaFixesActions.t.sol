@@ -132,6 +132,48 @@ contract CantinaFixesActionsTest is RevertHookTest {
         assertEq(uint256(pending0) + pending1, 0, "carried fee settled");
     }
 
+    function testV4LE238_DisableCheckpointsOnceWhenOwnerPayoutFails() public {
+        _setupAutoCollectTest(RevertHookState.AutoCollectMode.HARVEST_TOKENS);
+        vm.warp(block.timestamp + 1 days);
+        uint256 before0 = currency0.balanceOf(protocolFeeRecipient);
+        uint256 before1 = currency1.balanceOf(protocolFeeRecipient);
+        uint256 owner0 = currency0.balanceOf(address(this));
+        uint256 owner1 = currency1.balanceOf(address(this));
+
+        // Measure the fee owed and ensure both legs would pay out in this exact state.
+        uint256 snapshot = vm.snapshotState();
+        hook.setPositionConfig(token2Id, _modeNoneConfig());
+        uint256 expected0 = currency0.balanceOf(protocolFeeRecipient) - before0;
+        uint256 expected1 = currency1.balanceOf(protocolFeeRecipient) - before1;
+        assertGt(expected0, 0);
+        assertGt(expected1, 0);
+        assertGt(currency0.balanceOf(address(this)), owner0);
+        uint256 net1 = currency1.balanceOf(address(this)) - owner1;
+        assertGt(net1, 0);
+        assertTrue(vm.revertToState(snapshot));
+
+        bytes memory payout = abi.encodeCall(IERC20.transfer, (address(this), net1));
+        vm.mockCallRevert(Currency.unwrap(currency1), payout, "recipient refused");
+        vm.expectCall(Currency.unwrap(currency1), payout);
+        hook.setPositionConfig(token2Id, _modeNoneConfig());
+        (,, uint32 activeSince,,,,,) = hook.positionStates(token2Id);
+        assertEq(activeSince, 0);
+        assertEq(currency0.balanceOf(address(this)), owner0);
+        assertEq(currency1.balanceOf(address(this)), owner1);
+        assertEq(currency0.balanceOf(protocolFeeRecipient), before0);
+        assertEq(currency1.balanceOf(protocolFeeRecipient), before1);
+        (uint128 pending0, uint128 pending1) = hook.pendingProtocolFees(token2Id);
+        assertEq(pending0, expected0);
+        assertEq(pending1, expected1);
+
+        vm.clearMockedCalls();
+        _collectNetFees(token2Id);
+        assertEq(currency0.balanceOf(protocolFeeRecipient) - before0, expected0);
+        assertEq(currency1.balanceOf(protocolFeeRecipient) - before1, expected1);
+        (pending0, pending1) = hook.pendingProtocolFees(token2Id);
+        assertEq(uint256(pending0) + pending1, 0);
+    }
+
     /// @dev A carried fee larger than the uncollected fees makes the fee-only collect's TAKE_PAIR
     ///      fail (DeltaNotPositive). MODE_NONE must still succeed and crystallise the fee share.
     function testDisableSucceedsWhenCarriedFeeExceedsUncollected() public {

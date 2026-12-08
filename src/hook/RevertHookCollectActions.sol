@@ -118,45 +118,42 @@ contract RevertHookCollectActions is RevertHookActionBase {
             } catch {}
             _setHookTransformToken(0);
         } else {
-            settled = _collectOnDisable(tokenId, key, owner);
+            // Keep the liquidity touch and both owner transfers atomic. A rejected payout
+            // rolls back the collect before we read fee growth for the checkpoint.
+            (settled,) = _selfAddress.delegatecall(abi.encodeCall(this.collectOnDisable, (tokenId, key, owner)));
         }
         if (!settled) _checkpointDeactivation(tokenId, key, info, feeBps);
     }
 
     function settleDisableForVault(uint256 tokenId, PoolKey calldata key) external {
         _requireAuthorization(key, tokenId);
-        if (!_collectOnDisable(tokenId, key, _getOwner(tokenId, true))) revert InvalidConfig();
+        _collectOnDisable(tokenId, key, _getOwner(tokenId, true));
     }
 
-    /// @dev Fee-only collect paid out to `recipient`. Returns false, with nothing changed, when the
-    ///      PositionManager batch could not run (see settleOnDisable for the cases).
-    function _collectOnDisable(uint256 tokenId, PoolKey calldata key, address recipient) private returns (bool) {
+    /// @dev Delegatecall entry used by settleOnDisable to isolate the complete payout.
+    function collectOnDisable(uint256 tokenId, PoolKey calldata key, address recipient) external {
+        if (address(this) == _selfAddress) revert Unauthorized();
+        _collectOnDisable(tokenId, key, recipient);
+    }
+
+    function _collectOnDisable(uint256 tokenId, PoolKey calldata key, address recipient) private {
         uint256 before0 = key.currency0.balanceOfSelf();
         uint256 before1 = key.currency1.balanceOfSelf();
         bytes memory actions = abi.encodePacked(uint8(Actions.INCREASE_LIQUIDITY), uint8(Actions.TAKE_PAIR));
         bytes memory primary = abi.encode(tokenId, uint256(0), type(uint128).max, type(uint128).max, bytes(""));
         if (TransientStateLibrary.isUnlocked(poolManager)) {
-            // Inside a third party's unlock: the shared builder refuses a foreign delta and catches a
-            // failed batch; a take the hook cannot receive surfaces as a revert, caught here too.
-            (bool ok, bytes memory result) = address(swapActions).delegatecall(abi.encodeCall(
-                swapActions.modifyLiquiditiesWithPair, (positionManager, actions, primary, key.currency0, key.currency1, 0)
-            ));
-            if (!ok || !abi.decode(result, (bool))) return false;
+            if (!_modifyLiquiditiesWithPair(actions, primary, key.currency0, key.currency1, 0)) revert InvalidConfig();
         } else {
             bytes[] memory params = new bytes[](2);
             params[0] = primary;
             params[1] = abi.encode(key.currency0, key.currency1, address(this));
-            try positionManager.modifyLiquidities(abi.encode(actions, params), block.timestamp) {}
-            catch {
-                return false;
-            }
+            positionManager.modifyLiquidities(abi.encode(actions, params), block.timestamp);
         }
         uint256 paid0 = key.currency0.balanceOfSelf() - before0;
         uint256 paid1 = key.currency1.balanceOfSelf() - before1;
         NativeAssetLib.payWrapped(weth, key.currency0, recipient, paid0);
         NativeAssetLib.payWrapped(weth, key.currency1, recipient, paid1);
         emit SendLeftoverTokens(tokenId, key.currency0, key.currency1, paid0, paid1, recipient);
-        return true;
     }
 
     // ==================== Auto Collect ====================
