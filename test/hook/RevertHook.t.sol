@@ -5916,16 +5916,20 @@ contract RevertHookTest is BaseTest {
         assertEq(modeFlags, PositionModeFlags.MODE_NONE, "Position should be disabled after exact-boundary exit");
     }
 
+    /// @notice V4LE-961: the lower AUTO_RANGE node must fire only once the price is strictly below
+    ///         `tickLower - autoRangeLowerLimit`, i.e. the position has actually left its range. The
+    ///         audited placement armed the node on the threshold bucket itself, so a price in the lowest
+    ///         in-range bucket already reminted; the first phase of this test fails there.
     function testV4LE961_AutoRangeTriggersOneBucketBelowLowerLimit() public {
         hook.setMaxTicksFromOracle(1000);
 
-        _moveTickDownUntil(tickLower3 - poolKey.tickSpacing, 2e16, 160);
-        (, int24 currentTick,,) = StateLibrary.getSlot0(poolManager, poolId);
-        int24 currentTickLower = _getTickLower(currentTick, poolKey.tickSpacing);
-        assertLt(currentTickLower, tickLower3, "Position must be below range before exact-boundary check");
+        int24 spacing = poolKey.tickSpacing;
+        int24 lowerLimit = 0;
+        int24 threshold = tickLower3 - lowerLimit; // the range is left once tick < threshold
 
         uint256 nextTokenIdBefore = positionManager.nextTokenId();
-        IERC721(address(positionManager)).approve(address(hook), token3Id);
+        uint128 liquidityBefore = positionManager.getPositionLiquidity(token3Id);
+        IERC721(address(positionManager)).setApprovalForAll(address(hook), true);
         hook.setPositionConfig(
             token3Id,
             RevertHookState.PositionConfig({
@@ -5936,21 +5940,32 @@ contract RevertHookTest is BaseTest {
                 autoExitTickUpper: type(int24).max,
                 autoExitSwapOnLowerTrigger: true,
                 autoExitSwapOnUpperTrigger: true,
-                autoRangeLowerLimit: tickLower3 - currentTickLower - poolKey.tickSpacing,
+                autoRangeLowerLimit: lowerLimit,
                 autoRangeUpperLimit: type(int24).max,
-                autoRangeLowerDelta: -poolKey.tickSpacing,
-                autoRangeUpperDelta: poolKey.tickSpacing,
+                autoRangeLowerDelta: -spacing,
+                autoRangeUpperDelta: spacing,
                 autoLendToleranceTick: 0,
                 autoLeverageTargetBps: 0
             })
         );
+        assertEq(positionManager.nextTokenId(), nextTokenIdBefore, "in range at config time: nothing fires");
 
+        // Into the lowest in-range bucket [threshold, threshold + spacing): still in range, nothing fires.
+        int24 tick = _moveTickDownUntil(threshold + spacing / 2, 2e16, 160);
+        assertGe(tick, threshold, "negative case needs the price at or above the lower limit");
         assertEq(
-            positionManager.getPositionLiquidity(token3Id), 0, "Exact lower-tick AUTO_RANGE should remint immediately"
+            positionManager.getPositionLiquidity(token3Id),
+            liquidityBefore,
+            "lower range trigger must not fire while the position is still in range"
         );
-        assertEq(
-            positionManager.nextTokenId(), nextTokenIdBefore + 1, "Immediate exact-boundary range should mint one token"
-        );
+        assertEq(positionManager.nextTokenId(), nextTokenIdBefore, "no remint in the lowest in-range bucket");
+
+        // One bucket further, strictly below the limit: the range action fires.
+        tick = _moveTickDownUntil(threshold - 1, 2e16, 160);
+        assertLt(tick, threshold, "positive case needs the price strictly below the lower limit");
+        assertEq(positionManager.getPositionLiquidity(token3Id), 0, "AUTO_RANGE fires once tick < tickLower - limit");
+        assertEq(positionManager.nextTokenId(), nextTokenIdBefore + 1, "one replacement minted");
+        _verifyNoLeftoverBalances("lower range crossing");
     }
 
     function testImmediateExecution_AutoLendTriggersAtExactLowerTick() public {
