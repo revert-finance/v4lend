@@ -191,6 +191,262 @@ contract CantinaV4LE15NestedLiquidationTest is V4VaultLocalBase {
 }
 
 // ====================================================================================================
+// V4LE-3197: FlashloanLiquidator callback origin / data binding
+// ====================================================================================================
+
+/// @dev Mirror of the audited helper's callback payload (the fixed helper carries extra start balances,
+///      but it rejects the payload on its hash before decoding, so the layout only matters for the
+///      audited code, where the forged payload must decode).
+struct ForgedSwap {
+    Currency tokenIn;
+    Currency tokenOut;
+    uint256 amountIn;
+    uint256 amountOutMin;
+    bytes swapData;
+}
+
+struct ForgedCallbackData {
+    uint256 tokenId;
+    uint256 liquidationCost;
+    address vault;
+    Currency asset;
+    ForgedSwap swap0;
+    ForgedSwap swap1;
+    address liquidator;
+    uint256 minReward;
+    uint256 deadline;
+    bytes decreaseLiquidityHookData;
+}
+
+/// @dev Vault stand-in named in forged payloads: `liquidate` is a no-op.
+contract FakeVault {
+    function liquidate(IVault.LiquidateParams calldata) external pure returns (uint256, uint256) {
+        return (0, 0);
+    }
+}
+
+/// @dev Minimal v3-style flash pool lending the vault asset (token0) at 5 bps. Optionally routes the
+///      callback through a second contract (a "different pool" caller) that forwards the repayment.
+contract MockFlashPool {
+    address public immutable token0;
+    address public relay;
+
+    constructor(address asset) {
+        token0 = asset;
+    }
+
+    function setRelay(address _relay) external {
+        relay = _relay;
+    }
+
+    function flash(address recipient, uint256 amount0, uint256 amount1, bytes calldata data) external {
+        uint256 amount = amount0 + amount1;
+        uint256 balBefore = IERC20(token0).balanceOf(address(this));
+        uint256 fee = (amount * 5 + 9_999) / 10_000;
+        IERC20(token0).transfer(recipient, amount);
+        if (relay == address(0)) {
+            IUniswapV3FlashCallback(msg.sender).uniswapV3FlashCallback(fee, 0, data);
+        } else {
+            RelayPool(relay).relay(msg.sender, fee, data);
+        }
+        require(IERC20(token0).balanceOf(address(this)) >= balBefore + fee, "flash not repaid");
+    }
+}
+
+/// @dev A second "pool": delivers the callback from its own address and forwards whatever the helper
+///      repays to the real pool, so the audited helper's flow completes through it.
+contract RelayPool {
+    address internal immutable asset;
+    address internal immutable realPool;
+
+    constructor(address _asset, address _realPool) {
+        asset = _asset;
+        realPool = _realPool;
+    }
+
+    function relay(address helper, uint256 fee, bytes calldata data) external {
+        IUniswapV3FlashCallback(helper).uniswapV3FlashCallback(fee, 0, data);
+        IERC20(asset).transfer(realPool, IERC20(asset).balanceOf(address(this)));
+    }
+}
+
+/// @dev Stand-in for the Universal Router at the helper's configured router address: sells the token it
+///      received 1:1 for freshly minted vault asset. When armed it first re-enters the helper's flash
+///      callback with a forged payload, standing in for the hook / subscriber code the auditors used to
+///      gain execution inside the liquidator's own collateral sale.
+contract MaliciousRouter {
+    MockERC20 internal immutable asset;
+    address internal immutable helper;
+
+    Currency public tokenIn;
+    bytes public forged;
+    bool public armed;
+    bool public fired;
+    bool public forgedOk;
+    bytes4 public forgedError;
+
+    constructor(MockERC20 _asset, address _helper) {
+        asset = _asset;
+        helper = _helper;
+    }
+
+    function setTokenIn(Currency _tokenIn) external {
+        tokenIn = _tokenIn;
+    }
+
+    function arm(Currency _tokenIn, bytes calldata _forged) external {
+        tokenIn = _tokenIn;
+        forged = _forged;
+        armed = true;
+    }
+
+    function execute(bytes calldata, bytes[] calldata, uint256) external payable {
+        if (armed && !fired) {
+            fired = true;
+            (bool ok, bytes memory ret) = helper.call(
+                abi.encodeCall(IUniswapV3FlashCallback.uniswapV3FlashCallback, (0, 0, forged))
+            );
+            forgedOk = ok;
+            if (!ok && ret.length >= 4) forgedError = bytes4(ret);
+        }
+        uint256 received = IERC20(Currency.unwrap(tokenIn)).balanceOf(address(this));
+        asset.mint(msg.sender, received);
+    }
+}
+
+/// @notice Cantina V4LE-3197: `uniswapV3FlashCallback` had no origin check and did whatever its payload
+///         said. During an honest liquidation the helper holds the liquidator's whole payout while it runs
+///         the collateral swaps, and the hook hands arbitrary accounts execution inside those swaps, so a
+///         forged nested callback could sweep the liquidator's proceeds. The callback must come from the
+///         pool the helper is flashing from, carry exactly the payload it registered, be consumed once,
+///         and the payout must be the liquidation's own delta.
+contract CantinaV4LE3197FlashCallbackTest is V4VaultLocalBase {
+    using EasyPosm for IPositionManager;
+
+    FlashloanLiquidator internal helper;
+    MaliciousRouter internal router;
+    MockFlashPool internal flashPool;
+    FakeVault internal fakeVault;
+    MockERC20 internal dummy;
+    address internal attacker = makeAddr("attacker");
+    uint256 internal tokenId;
+    uint256 internal collateral0;
+    uint256 internal collateral1;
+
+    function setUp() public override {
+        super.setUp();
+        // the helper binds its router at construction and the router stand-in binds the helper: deploy the
+        // helper against a reserved address, then put the stand-in's code (immutables inlined) there
+        address routerAddress = makeAddr("router");
+        helper = new FlashloanLiquidator(positionManager, routerAddress, makeAddr("allowanceHolder"));
+        vm.etch(routerAddress, address(new MaliciousRouter(asset, address(helper))).code);
+        router = MaliciousRouter(routerAddress);
+
+        flashPool = new MockFlashPool(address(asset));
+        asset.mint(address(flashPool), 1e24);
+        fakeVault = new FakeVault();
+        dummy = new MockERC20("dummy", "DUM", 18);
+
+        _deposit(lender, 1000e18);
+        oracle.setMockPositionValue(1000e18);
+        tokenId = _createLoan(1e22);
+        _borrow(tokenId, 500e18);
+        // deeply underwater: the whole position is liquidated (mock sizing returns all liquidity)
+        oracle.setMockPositionValue(300e18);
+        (collateral0, collateral1) = LiquidityAmounts.getAmountsForLiquidity(
+            V4Constants.SQRT_PRICE_1_1, TickMath.getSqrtPriceAtTick(-600), TickMath.getSqrtPriceAtTick(600), 1e22
+        );
+    }
+
+    /// @dev Honest params: sell the whole currency0 leg through the router, keep currency1 in kind.
+    function _honestParams() internal view returns (FlashloanLiquidator.LiquidateParams memory) {
+        bytes[] memory inputs = new bytes[](0);
+        bytes memory swapData = abi.encode(
+            address(router), abi.encode(Swapper.UniversalRouterData({commands: "", inputs: inputs, deadline: 0}))
+        );
+        return FlashloanLiquidator.LiquidateParams({
+            tokenId: tokenId,
+            vault: IVault(address(vault)),
+            flashLoanPool: IUniswapV3Pool(address(flashPool)),
+            amount0In: collateral0,
+            swapData0: swapData,
+            amount1In: 0,
+            swapData1: "",
+            minReward: 0,
+            deadline: block.timestamp,
+            decreaseLiquidityHookData: ""
+        });
+    }
+
+    /// @dev Forged payload: a no-op vault, a dummy asset, and the token to sweep as `swap0.tokenIn`.
+    function _forged(Currency sweep, address payoutTo) internal view returns (bytes memory) {
+        return abi.encode(
+            ForgedCallbackData({
+                tokenId: 0,
+                liquidationCost: 0,
+                vault: address(fakeVault),
+                asset: Currency.wrap(address(dummy)),
+                swap0: ForgedSwap(sweep, Currency.wrap(address(dummy)), 0, 0, ""),
+                swap1: ForgedSwap(Currency.wrap(address(dummy)), Currency.wrap(address(dummy)), 0, 0, ""),
+                liquidator: payoutTo,
+                minReward: 0,
+                deadline: block.timestamp,
+                decreaseLiquidityHookData: ""
+            })
+        );
+    }
+
+    /// @dev The theft path: the liquidator's own collateral sale hands the attacker execution (here the
+    ///      router stand-in), which calls the helper's callback with a forged payload while the helper
+    ///      holds the in-kind currency1 leg. Before the fix the forged call swept that leg to the attacker
+    ///      and the honest flow still completed; now it is refused and the liquidator is paid in full.
+    function testV4LE3197_ForgedCallbackNestedInHonestFlashIsRefused() public {
+        router.arm(currency0, _forged(currency1, attacker));
+        // a stray balance left in the helper must not reach the liquidator either (delta accounting)
+        asset.mint(address(helper), 7e18);
+        (,,, uint256 liquidationCost,) = vault.loanInfo(tokenId);
+        uint256 fee = (liquidationCost * 5 + 9_999) / 10_000;
+
+        vm.prank(liquidator);
+        helper.liquidate(_honestParams());
+
+        assertTrue(router.fired(), "the forged callback was attempted mid-swap");
+        assertEq(currency1.balanceOf(attacker), 0, "the in-kind leg is not sweepable");
+        assertEq(currency1.balanceOf(liquidator), collateral1, "the liquidator keeps the in-kind leg");
+        assertFalse(router.forgedOk(), "nested forged callback is refused");
+        assertEq(router.forgedError(), bytes4(keccak256("Unauthorized()")));
+        assertEq(vault.loans(tokenId), 0, "the honest liquidation completed");
+        // the asset payout is exactly what this liquidation redeemed: the 1:1 sale of the currency0 leg
+        // minus the flash repayment, no more (stray balance), no less
+        assertEq(asset.balanceOf(liquidator), collateral0 - liquidationCost - fee, "exact asset delta");
+        assertEq(asset.balanceOf(address(helper)), 7e18, "stray balance untouched");
+        assertEq(currency0.balanceOf(liquidator), 0, "the whole currency0 leg was sold");
+    }
+
+    /// @dev A callback delivered by a contract that is not the pool the helper flashed from must be
+    ///      refused even when it carries the genuine payload.
+    function testV4LE3197_CallbackFromAnotherPoolIsRefused() public {
+        // an honest-looking swap path so that a helper honoring the relayed callback completes the flow
+        router.setTokenIn(currency0);
+        flashPool.setRelay(address(new RelayPool(address(asset), address(flashPool))));
+        vm.prank(liquidator);
+        vm.expectRevert(abi.encodeWithSignature("Unauthorized()"));
+        helper.liquidate(_honestParams());
+        assertEq(vault.loans(tokenId), 500e18, "nothing happened");
+    }
+
+    /// @dev A direct call with a well-formed forged payload outside any flash is refused and sweeps
+    ///      nothing, the audited helper's accepted "stray balance" exposure included.
+    function testV4LE3197_DirectForgedCallbackIsRefused() public {
+        MockERC20(Currency.unwrap(currency1)).mint(address(helper), 5e18);
+        vm.prank(attacker);
+        vm.expectRevert(abi.encodeWithSignature("Unauthorized()"));
+        helper.uniswapV3FlashCallback(0, 0, _forged(currency1, attacker));
+        assertEq(currency1.balanceOf(attacker), 0);
+    }
+}
+
+// ====================================================================================================
 // V4LE-270 sibling: the reserve write-down resizes the day's debt quota too
 // ====================================================================================================
 
