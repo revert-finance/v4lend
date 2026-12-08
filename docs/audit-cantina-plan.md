@@ -454,6 +454,42 @@ Sequencing / process:
 24. **Decided 2026-12-07:** relocated code goes into new, properly named sidecars (`RevertHookDispatchActions`, `RevertHookCollectActions`), never into an existing sidecar chosen for its spare room. Each costs ~80 B of core, paid for by the dispatcher move.
 25. Whether `V4Vault.transform` may bubble transformer revert data (~40 B) instead of `TransformFailed()`; the plan assumes sidecar pre-flights instead.
 
+## 7. Integration rules (binding for every workstream)
+
+Semantic rules, found by checking the workstreams against each other:
+
+1. **Two transient slots, not one.** `WALK` is set only by the `_afterSwap` walk and the immediate
+   dispatch, and is the only thing that exempts a liquidity add from the V4LE-70 cursor/satisfied checks
+   (740, 1708). `ACTION` is set by every walk and every hook `unlockCallback` and blocks the
+   permissionless entries `autoCollect`, `autoLendForceExit`, `setPositionConfig` while set (538, 2147).
+   Both constants live in `RevertHookAccess` next to `_HOOK_TRANSFORM_TOKEN_SLOT`; WS-A1 defines both
+   and sets them around the walk; WS-A2 and WS-D consume them.
+2. **`PositionState` free bytes are allocated in order.** Slot 3 holds `autoLendVault` + `autoLeverageBaseTick`
+   (23 B). WS-A1 appends `uint8 deferrals`; WS-A2 then appends `uint32 lastArmedBlock`. No other field goes there.
+3. **Gas budget calibration** (WS-A2) is measured only on a tree that already contains WS-B and WS-C.
+4. **Test rules for every new test:** use `setApprovalForAll` (never per-token `approve`) when configuring
+   AUTO_RANGE or AUTO_LEND; assert "fires strictly below / at-or-above the threshold" rather than a
+   literal bucket, because WS-A3 shifts the lower nodes (961) and requires durable approval (551).
+5. **1424 part 2 belongs to WS-C** (the 6543 revert deletes the restore branch).
+
+Ownership and order on shared files:
+
+| Shared file / area | Writers, in merge order |
+|---|---|
+| `RevertHookSwapActions.sol` | C (clamp, price stop) → A1 (classify transfer failures) → D (delta guard, exact-out swap, controller checkpoint, constructor) |
+| `RevertHookPositionActions.autoRange` | C only (6543; deletes the restore branch) |
+| `RevertHookMigrationActions._migratePositionState` | D (lend shares, tag revert, `migrated`) → A2 (block stamp) |
+| `_payCollectRewards`, `autoLendForceExit` | D relocates/rewrites first → A2 edits payout currency and amounts |
+| `V4Vault._sendPositionValue` | E (sqrt-return adaptation) only; F owns the rest of V4Vault and all `IVault` additions (incl. `minLoanSize()` for D) |
+| `RevertHookAutoLendActions.validatePositionConfig` | A3 (63, 551) → D (787, 2201) |
+| `script/Deploy*.s.sol`, `DeployBaseHookUpgrade` | each workstream changes only what it needs to compile and deploy its own sidecar; final wiring once in Phase 3 |
+| `snapshots/*.json` | never committed by a workstream; regenerated once in Phase 3 |
+| Test bases (`RevertHook.t.sol`, `RevertHookAuditFixes.t.sol`, `RevertHookNativeAutoLend.t.sol`) | new tests go in new files per workstream; edit a base only to fix an assertion the workstream invalidates |
+
+Resulting order: Phase 1 = B, C, E, A1, G, H in parallel (G and H are independent of the hook
+workstreams); integrate as B, C, E, A1, G, H. Phase 2 = D, A3, F in parallel off the integrated tree;
+then A2 last (needs D's relocations and B/C for calibration).
+
 ## 6. Risks and mitigations
 
 - **Hook redeploy.** S1–S3 change behaviour and constructor wiring (SwapActions gets the controller
