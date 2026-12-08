@@ -1,0 +1,323 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.26;
+
+import {Vm} from "forge-std/Vm.sol";
+
+import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
+import {IPoolManager, SwapParams} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
+import {IUnlockCallback} from "@uniswap/v4-core/src/interfaces/callback/IUnlockCallback.sol";
+import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
+import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
+import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
+import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
+import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
+import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
+import {Constants} from "@uniswap/v4-core/test/utils/Constants.sol";
+import {IPositionManager} from "@uniswap/v4-periphery/src/interfaces/IPositionManager.sol";
+import {Actions} from "@uniswap/v4-periphery/src/libraries/Actions.sol";
+import {NativeWrapper} from "@uniswap/v4-periphery/src/base/NativeWrapper.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
+import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
+
+import {EasyPosm} from "test/utils/libraries/EasyPosm.sol";
+import {RevertHookTest} from "test/hook/RevertHook.t.sol";
+import {HookLeaseControllerTest} from "test/hook/HookLeaseController.t.sol";
+import {LimitedRedeemERC4626Vault} from "test/automators/utils/LimitedRedeemERC4626Vault.sol";
+import {RevertHookState} from "src/hook/RevertHookState.sol";
+import {RevertHookSwapActions} from "src/hook/RevertHookSwapActions.sol";
+import {HookLeaseController} from "src/hook/HookLeaseController.sol";
+import {PositionModeFlags} from "src/hook/lib/PositionModeFlags.sol";
+import {V4Vault} from "src/vault/V4Vault.sol";
+import {InterestRateModel} from "src/vault/InterestRateModel.sol";
+
+/// @dev Donates LP fees to a pool's in-range liquidity (settles from its own balance).
+contract FeeSeeder is IUnlockCallback {
+    IPoolManager internal immutable poolManager;
+
+    constructor(IPoolManager _poolManager) {
+        poolManager = _poolManager;
+    }
+
+    function donate(PoolKey memory key, uint256 amount0, uint256 amount1) external {
+        poolManager.unlock(abi.encode(key, amount0, amount1));
+    }
+
+    function unlockCallback(bytes calldata data) external returns (bytes memory) {
+        require(msg.sender == address(poolManager), "FeeSeeder: not poolManager");
+        (PoolKey memory key, uint256 amount0, uint256 amount1) = abi.decode(data, (PoolKey, uint256, uint256));
+        poolManager.donate(key, amount0, amount1, "");
+        if (amount0 > 0) _pay(key.currency0, amount0);
+        if (amount1 > 0) _pay(key.currency1, amount1);
+        return "";
+    }
+
+    function _pay(Currency currency, uint256 amount) internal {
+        poolManager.sync(currency);
+        IERC20(Currency.unwrap(currency)).transfer(address(poolManager), amount);
+        poolManager.settle();
+    }
+}
+
+/// @dev Exact-input swap with a caller-chosen price limit: moves the pool to an exact price.
+contract LimitSwapper is IUnlockCallback {
+    IPoolManager internal immutable poolManager;
+
+    constructor(IPoolManager _poolManager) {
+        poolManager = _poolManager;
+    }
+
+    function swapToLimit(PoolKey memory key, bool zeroForOne, uint256 amountIn, uint160 sqrtPriceLimitX96) external {
+        poolManager.unlock(abi.encode(key, zeroForOne, amountIn, sqrtPriceLimitX96));
+    }
+
+    function unlockCallback(bytes calldata data) external returns (bytes memory) {
+        require(msg.sender == address(poolManager), "LimitSwapper: not poolManager");
+        (PoolKey memory key, bool zeroForOne, uint256 amountIn, uint160 limit) =
+            abi.decode(data, (PoolKey, bool, uint256, uint160));
+        BalanceDelta delta = poolManager.swap(
+            key, SwapParams({zeroForOne: zeroForOne, amountSpecified: -int256(amountIn), sqrtPriceLimitX96: limit}), ""
+        );
+        Currency inCurrency = zeroForOne ? key.currency0 : key.currency1;
+        Currency outCurrency = zeroForOne ? key.currency1 : key.currency0;
+        uint256 owed = uint256(uint128(-(zeroForOne ? delta.amount0() : delta.amount1())));
+        uint256 received = uint256(uint128(zeroForOne ? delta.amount1() : delta.amount0()));
+        poolManager.sync(inCurrency);
+        IERC20(Currency.unwrap(inCurrency)).transfer(address(poolManager), owed);
+        poolManager.settle();
+        if (received > 0) poolManager.take(outCurrency, address(this), received);
+        return "";
+    }
+}
+
+/// @notice Regression tests for the Cantina remediation review of the hook action sidecars
+///         (collect, swap, auto-lend, auto-leverage, debt exit).
+contract CantinaFixesActionsTest is RevertHookTest {
+    using EasyPosm for IPositionManager;
+    using PoolIdLibrary for PoolKey;
+    using StateLibrary for IPoolManager;
+
+    uint256 internal constant POSITION_STATES_SLOT = 4;
+
+    // ==================== setPositionConfig(MODE_NONE) never reverts ====================
+
+    /// @dev The owner revoked the hook's approval, so the fee-only collect on disable cannot run.
+    ///      MODE_NONE must still succeed: the fee clock stops and the accrued share is crystallised
+    ///      into the carried fee, paid by the next fee-paying liquidity operation.
+    function testDisableSucceedsWithoutHookApproval() public {
+        _setupAutoCollectTest(RevertHookState.AutoCollectMode.HARVEST_TOKENS);
+        IERC721(address(positionManager)).setApprovalForAll(address(hook), false);
+        IERC721(address(positionManager)).approve(address(0), token2Id);
+        vm.warp(block.timestamp + 1 days);
+
+        uint256 recipient0Before = currency0.balanceOf(protocolFeeRecipient);
+        uint256 recipient1Before = currency1.balanceOf(protocolFeeRecipient);
+        hook.setPositionConfig(token2Id, _modeNoneConfig());
+
+        (,, uint32 lastActivated,,,,,) = hook.positionStates(token2Id);
+        assertEq(lastActivated, 0, "deactivated");
+        (uint128 pending0, uint128 pending1) = hook.pendingProtocolFees(token2Id);
+        assertGt(uint256(pending0) + pending1, 0, "the accrued fee share is crystallised, not dropped");
+        assertEq(currency0.balanceOf(protocolFeeRecipient), recipient0Before, "nothing collected on disable");
+        assertEq(currency1.balanceOf(protocolFeeRecipient), recipient1Before);
+
+        // the clock is stopped: later fees earn the protocol nothing beyond the crystallised amount
+        _swapHookedPoolBothWays(1e17);
+        vm.warp(block.timestamp + 1 days);
+        IERC721(address(positionManager)).setApprovalForAll(address(hook), true);
+        _collectNetFees(token2Id);
+        assertEq(currency0.balanceOf(protocolFeeRecipient) - recipient0Before, pending0, "carried fee paid, no more");
+        assertEq(currency1.balanceOf(protocolFeeRecipient) - recipient1Before, pending1);
+        (pending0, pending1) = hook.pendingProtocolFees(token2Id);
+        assertEq(uint256(pending0) + pending1, 0, "carried fee settled");
+    }
+
+    /// @dev A carried fee larger than the uncollected fees makes the fee-only collect's TAKE_PAIR
+    ///      fail (DeltaNotPositive). MODE_NONE must still succeed and crystallise the fee share.
+    function testDisableSucceedsWhenCarriedFeeExceedsUncollected() public {
+        _setupAutoCollectTest(RevertHookState.AutoCollectMode.HARVEST_TOKENS);
+        _seedLegacyFees(token2Id, 1e18, 1e18);
+        vm.warp(block.timestamp + 1 days);
+
+        uint256 recipient0Before = currency0.balanceOf(protocolFeeRecipient);
+        uint256 recipient1Before = currency1.balanceOf(protocolFeeRecipient);
+        hook.setPositionConfig(token2Id, _modeNoneConfig());
+
+        (,, uint32 lastActivated,,,,,) = hook.positionStates(token2Id);
+        assertEq(lastActivated, 0, "deactivated");
+        (uint128 pending0, uint128 pending1) = hook.pendingProtocolFees(token2Id);
+        assertGe(pending0, 1e18, "legacy carry kept");
+        assertGe(pending1, 1e18);
+        assertGt(uint256(pending0) + pending1, 2e18, "the accrued fee share is crystallised on top");
+        assertEq(currency0.balanceOf(protocolFeeRecipient), recipient0Before, "nothing collected on disable");
+        assertEq(currency1.balanceOf(protocolFeeRecipient), recipient1Before);
+    }
+
+    // ==================== V4LE-259: hook-owned swaps vs armed peer buckets ====================
+
+    // ==================== V4LE-740: collect on an inactive position ====================
+
+    // ==================== V4LE-3: force exit and automatic partial redeem ====================
+
+    // ==================== V4LE-2999: custody change during the walk ====================
+
+    // ==================== V4LE-829: partial repayment vs minLoanSize ====================
+
+    // ==================== V4LE-1479: price-limited debt exit ====================
+
+    // ==================== helpers ====================
+
+    function _modeNoneConfig() internal pure returns (RevertHookState.PositionConfig memory config) {}
+
+    function _exitConfig(int24 lower, int24 upper) internal pure returns (RevertHookState.PositionConfig memory) {
+        return RevertHookState.PositionConfig({
+            modeFlags: PositionModeFlags.MODE_AUTO_EXIT,
+            autoCollectMode: RevertHookState.AutoCollectMode.NONE,
+            autoExitIsRelative: false,
+            autoExitTickLower: lower,
+            autoExitTickUpper: upper,
+            autoExitSwapOnLowerTrigger: true,
+            autoExitSwapOnUpperTrigger: true,
+            autoRangeLowerLimit: 0,
+            autoRangeUpperLimit: 0,
+            autoRangeLowerDelta: 0,
+            autoRangeUpperDelta: 0,
+            autoLendToleranceTick: 0,
+            autoLeverageTargetBps: 0
+        });
+    }
+
+    function _autoLeverageConfig(uint16 targetBps) internal pure returns (RevertHookState.PositionConfig memory) {
+        return RevertHookState.PositionConfig({
+            modeFlags: PositionModeFlags.MODE_AUTO_LEVERAGE,
+            autoCollectMode: RevertHookState.AutoCollectMode.NONE,
+            autoExitIsRelative: false,
+            autoExitTickLower: type(int24).min,
+            autoExitTickUpper: type(int24).max,
+            autoExitSwapOnLowerTrigger: true,
+            autoExitSwapOnUpperTrigger: true,
+            autoRangeLowerLimit: 0,
+            autoRangeUpperLimit: 0,
+            autoRangeLowerDelta: 0,
+            autoRangeUpperDelta: 0,
+            autoLendToleranceTick: 0,
+            autoLeverageTargetBps: targetBps
+        });
+    }
+
+    /// @dev A configured, not yet lent AUTO_LEND position on [tickLower2, tickUpper2].
+    function _mintAutoLendPosition(int24 tolerance) internal returns (uint256 id) {
+        hook.setMaxTicksFromOracle(1000);
+        (id,) = positionManager.mint(
+            poolKey, tickLower2, tickUpper2, 50e18, type(uint256).max, type(uint256).max, address(this),
+            block.timestamp, Constants.ZERO_BYTES
+        );
+        RevertHookState.PositionConfig memory config = _modeNoneConfig();
+        config.modeFlags = PositionModeFlags.MODE_AUTO_LEND;
+        config.autoExitTickLower = type(int24).min;
+        config.autoExitTickUpper = type(int24).max;
+        config.autoLendToleranceTick = tolerance;
+        hook.setPositionConfig(id, config);
+        IERC721(address(positionManager)).setApprovalForAll(address(hook), true);
+    }
+
+    function _deployLendVault(Currency lendCurrency, uint256 minLoanSize) internal returns (V4Vault lendVault) {
+        InterestRateModel interestRateModel = new InterestRateModel(0, 0, 0, 0);
+        lendVault = new V4Vault(
+            "Local lending vault",
+            "lLOCAL",
+            Currency.unwrap(lendCurrency),
+            positionManager,
+            interestRateModel,
+            v4Oracle,
+            NativeWrapper(payable(address(positionManager))).WETH9()
+        );
+        uint32 collateralFactor = uint32(uint256(2 ** 32) * 9 / 10);
+        lendVault.setTokenConfig(Currency.unwrap(currency0), collateralFactor, type(uint32).max);
+        lendVault.setTokenConfig(Currency.unwrap(currency1), collateralFactor, type(uint32).max);
+        lendVault.setHookAllowList(address(hook), true);
+        lendVault.setTransformer(address(hook), true);
+        lendVault.setLimits(minLoanSize, 10e18, 10e18, 10e18, 10e18);
+        hook.setVault(address(lendVault));
+    }
+
+    function _swap(bool zeroForOne, uint256 amountIn) internal {
+        vm.roll(vm.getBlockNumber() + 1);
+        swapRouter.swapExactTokensForTokens({
+            amountIn: amountIn,
+            amountOutMin: 0,
+            zeroForOne: zeroForOne,
+            poolKey: poolKey,
+            hookData: Constants.ZERO_BYTES,
+            receiver: address(this),
+            deadline: block.timestamp
+        });
+    }
+
+    function _currentTick() internal view returns (int24 tick) {
+        (, tick,,) = poolManager.getSlot0(poolId);
+    }
+
+    function _increaseRaw(uint256 id, uint128 liquidity) internal {
+        bytes memory actions = abi.encodePacked(uint8(Actions.INCREASE_LIQUIDITY), uint8(Actions.SETTLE_PAIR));
+        bytes[] memory params = new bytes[](2);
+        params[0] = abi.encode(id, liquidity, type(uint128).max, type(uint128).max, bytes(""));
+        params[1] = abi.encode(poolKey.currency0, poolKey.currency1);
+        positionManager.modifyLiquidities(abi.encode(actions, params), block.timestamp);
+    }
+
+    /// @dev PositionState.deferrals: slot 3 of the struct, byte 23 (after autoLendVault and
+    ///      autoLeverageBaseTick). Not exposed by a view.
+    function _deferrals(uint256 id) internal view returns (uint8) {
+        bytes32 base = keccak256(abi.encode(id, POSITION_STATES_SLOT));
+        uint256 word = uint256(vm.load(address(hook), bytes32(uint256(base) + 3)));
+        return uint8(word >> (23 * 8));
+    }
+
+    function _sawTopic(Vm.Log[] memory logs, bytes32 topic, uint256 forTokenId) internal pure returns (bool) {
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].topics[0] != topic) continue;
+            if (forTokenId == 0 || (logs[i].topics.length > 1 && uint256(logs[i].topics[1]) == forTokenId)) return true;
+        }
+        return false;
+    }
+
+    function _sawActionFailed(Vm.Log[] memory logs, uint256 forTokenId) internal pure returns (bool) {
+        return _sawTopic(logs, keccak256("HookActionFailed(uint256,uint8)"), forTokenId)
+            || _sawTopic(logs, keccak256("HookActionFailed(uint256,uint8,bool,int24)"), forTokenId);
+    }
+
+    function _findSwapFailed(Vm.Log[] memory logs) internal pure returns (bool found, bytes memory reason) {
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].topics[0] != RevertHookState.HookSwapFailed.selector) continue;
+            (,, reason) = abi.decode(logs[i].data, (PoolKey, SwapParams, bytes));
+            return (true, reason);
+        }
+    }
+
+    function _findSwapPartial(Vm.Log[] memory logs, uint256 forTokenId)
+        internal
+        pure
+        returns (bool found, uint256 requested, uint256 swapped)
+    {
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].topics[0] != RevertHookState.HookSwapPartial.selector) continue;
+            if (uint256(logs[i].topics[1]) != forTokenId) continue;
+            (, requested, swapped) = abi.decode(logs[i].data, (bool, uint256, uint256));
+            return (true, requested, swapped);
+        }
+    }
+
+    function _findForceExit(Vm.Log[] memory logs, uint256 forTokenId)
+        internal
+        pure
+        returns (bool found, uint256 amount, uint256 shares)
+    {
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].topics[0] != RevertHookState.AutoLendForceExit.selector) continue;
+            if (uint256(logs[i].topics[1]) != forTokenId) continue;
+            (, amount, shares) = abi.decode(logs[i].data, (address, uint256, uint256));
+            return (true, amount, shares);
+        }
+    }
+}

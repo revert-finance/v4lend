@@ -101,8 +101,11 @@ abstract contract RevertHookConfig is RevertHookImmediate {
             address(autoLendActions), abi.encodeCall(autoLendActions.validatePositionConfig, (tokenId, config))
         );
 
+        // Settles the active interval's protocol fee (or crystallises it when the collect cannot
+        // run); never reverts on the collect's account, so MODE_NONE is always available.
         if (PositionModeFlags.isNone(config.modeFlags) && _isActivated(tokenId)) {
-            _delegatecallPassthrough(address(collectActions), abi.encodeCall(collectActions.settleOnDisable, (tokenId, poolKey)));
+            _delegatecallPassthrough(address(collectActions),
+                abi.encodeCall(collectActions.settleOnDisable, (tokenId, poolKey, hookFeeController.lpFeeBps())));
         }
         if (!PositionModeFlags.isNone(config.modeFlags) && !_isActivated(tokenId)) {
             _delegatecallPassthrough(address(collectActions), abi.encodeCall(collectActions.checkpointActivation, (tokenId, poolKey)));
