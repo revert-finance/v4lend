@@ -312,4 +312,65 @@ contract CantinaFixesDispatchTest is RevertHookTest {
         _swap(true, 2e16);
         assertEq(_liquidity(token2Id), 0, "the exit fires on the next swap");
     }
+
+    // ==================== item 5 / 16: the deferral budget ====================
+
+    /// @dev V4LE-14: the vault-mutex pre-check attempts nothing and costs the attacker nothing,
+    ///      so it must not spend the budget: ten busy-vault crossings leave the node armed with
+    ///      a zero counter, and the exit fires once the vault is free.
+    function testV4LE14_MutexDeferralsNeverSpendTheDeferralBudget() public {
+        address vault = _mockedVaultExit("");
+        vm.mockCall(vault, abi.encodeWithSignature("transformedTokenId()"), abi.encode(uint256(1)));
+
+        _swap(true, 7e17);
+        for (uint256 i; i < 9; ++i) {
+            _swap(true, 1e16);
+        }
+        assertGt(_liquidity(token2Id), 0, "ten busy-vault crossings: liquidity untouched");
+        assertGt(_lastActivated(token2Id), 0, "still active");
+        assertEq(_deferrals(token2Id), 0, "mutex deferrals are not counted");
+
+        vm.clearMockedCalls();
+        _swap(true, 1e16);
+        assertEq(_liquidity(token2Id), 0, "the exit fires once the vault is free");
+    }
+
+    /// @dev V4LE-6531 budget: a deferral from an attempted action counts; the fourth consecutive
+    ///      one consumes the node with the detailed failure event and disarms the position.
+    function testV4LE6531_FourConsecutiveLimitDeferralsConsumeTheNode() public {
+        _mockedVaultExit(abi.encodeWithSignature("DailyDebtIncreaseLimit()"));
+
+        _swap(true, 7e17);
+        for (uint256 i = 1; i < 3; ++i) {
+            assertEq(_deferrals(token2Id), uint8(i), "deferral counted");
+            assertGt(_lastActivated(token2Id), 0, "still active");
+            _swap(true, 1e16);
+        }
+        assertEq(_deferrals(token2Id), 3);
+        assertGt(_lastActivated(token2Id), 0, "three deferrals: still active");
+
+        vm.recordLogs();
+        _swap(true, 1e16);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        assertEq(_count(logs, FAILED_DETAIL_TOPIC, token2Id), 1, "the fourth deferral consumes the node");
+        assertEq(_count(logs, DISARMED_TOPIC, token2Id), 1, "and disarms the position");
+        assertEq(_lastActivated(token2Id), 0);
+        assertEq(_deferrals(token2Id), 0, "counter cleared on consumption");
+
+        vm.clearMockedCalls();
+        _swap(true, 1e16);
+        assertGt(_liquidity(token2Id), 0, "nothing is armed any more");
+    }
+
+    function testV4LE6531_SuccessfulExecutionResetsTheDeferralCounter() public {
+        _mockedVaultExit(abi.encodeWithSignature("GlobalDebtLimit()"));
+        _swap(true, 7e17);
+        _swap(true, 1e16);
+        assertEq(_deferrals(token2Id), 2);
+
+        vm.clearMockedCalls();
+        _swap(true, 1e16);
+        assertEq(_liquidity(token2Id), 0, "the exit executed");
+        assertEq(_deferrals(token2Id), 0, "counter reset by the execution");
+    }
 }

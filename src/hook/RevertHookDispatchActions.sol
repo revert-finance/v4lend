@@ -57,11 +57,16 @@ contract RevertHookDispatchActions is RevertHookLookupBase {
         }
         Mode mode = immediateLeverage ? Mode.AUTO_LEVERAGE : _selectMode(key, id, upper, tick, config);
         _setDispatchStatus(DispatchStatus.EXECUTED);
-        status = _run(key, id, upper, mode);
+        bool attempted;
+        (status, attempted) = _run(key, id, upper, mode);
         _setDispatchStatus(DispatchStatus.EXECUTED);
         if (status == DispatchStatus.DEFERRED) {
-            if (++_positionStates[id].deferrals < 4) return status;
+            // Only an attempted action spends the deferral budget. The vault-mutex pre-check
+            // (V4LE-14) attempts nothing and is entirely under a third party's control, so
+            // counting it would turn the one-transform disarm into a four-transform one.
+            if (!attempted || ++_positionStates[id].deferrals < 4) return status;
             status = DispatchStatus.CONSUMED;
+            if (mode == Mode.AUTO_LEVERAGE) autoLeverageNeedsAttention[id] = true;
             emit HookActionFailed(id, mode);
         }
         delete _positionStates[id].deferrals;
@@ -84,10 +89,16 @@ contract RevertHookDispatchActions is RevertHookLookupBase {
             || _upperTriggerAfterSwap[pool].slotOf[ticks[3]][id] != 0;
     }
 
-    function _run(PoolKey calldata key, uint256 id, bool upper, Mode mode) private returns (DispatchStatus) {
+    /// @return status The dispatch outcome.
+    /// @return attempted Whether an action was actually run (false only for the vault-mutex
+    ///         pre-check deferral, which the deferral budget must not count).
+    function _run(PoolKey calldata key, uint256 id, bool upper, Mode mode)
+        private returns (DispatchStatus status, bool attempted)
+    {
+        attempted = true;
         (address owner, bool exists) = _tryGetOwner(id, false);
         if (!exists || (mode == Mode.AUTO_LEVERAGE && !_vaults[owner]) || (mode == Mode.AUTO_LEND && _vaults[owner])) {
-            return DispatchStatus.CONSUMED;
+            return (DispatchStatus.CONSUMED, attempted);
         }
         address target;
         bytes memory data;
@@ -106,14 +117,14 @@ contract RevertHookDispatchActions is RevertHookLookupBase {
             data = shares == 0 ? abi.encodeCall(autoLendActions.autoLendDeposit, (key, id, upper))
                 : abi.encodeCall(autoLendActions.autoLendWithdraw, (key, id, shares));
         } else {
-            return DispatchStatus.CONSUMED;
+            return (DispatchStatus.CONSUMED, attempted);
         }
 
         bool success;
         bytes4 errorSelector;
         uint256 budget = ACTION_GAS_BUDGET;
         if (_vaults[owner]) {
-            if (IVault(owner).transformedTokenId() != 0) return DispatchStatus.DEFERRED;
+            if (IVault(owner).transformedTokenId() != 0) return (DispatchStatus.DEFERRED, false);
             _setHookTransformToken(id);
             data = abi.encodeCall(IVault.transform, (id, address(this), data));
             uint256 replacementId;
@@ -131,7 +142,7 @@ contract RevertHookDispatchActions is RevertHookLookupBase {
                 success := delegatecall(budget, target, add(data, 32), mload(data), 0, 0)
             }
         }
-        if (success) return _dispatchStatus();
+        if (success) return (_dispatchStatus(), attempted);
         assembly ("memory-safe") {
             if iszero(lt(returndatasize(), 4)) {
                 returndatacopy(0, 0, 4)
@@ -147,11 +158,11 @@ contract RevertHookDispatchActions is RevertHookLookupBase {
         // DEFERRED back into a consumption. Treat it as environmental; the deferral budget bounds
         // the retries.
         if (_isEnvironmental(errorSelector) || errorSelector == CollateralFail.selector) {
-            return DispatchStatus.DEFERRED;
+            return (DispatchStatus.DEFERRED, attempted);
         }
         if (mode == Mode.AUTO_LEVERAGE) autoLeverageNeedsAttention[id] = true;
         emit HookActionFailed(id, mode);
-        return DispatchStatus.CONSUMED;
+        return (DispatchStatus.CONSUMED, attempted);
     }
 
     /// @dev After the hook's own remint of a vault-held AUTO_RANGE|AUTO_LEVERAGE position, run
@@ -178,7 +189,8 @@ contract RevertHookDispatchActions is RevertHookLookupBase {
             autoLeverageNeedsAttention[id] = true;
             return;
         }
-        if (_run(key, id, ratio == target ? bucket >= upper : ratio < target, Mode.AUTO_LEVERAGE) != DispatchStatus.EXECUTED) {
+        (DispatchStatus status,) = _run(key, id, ratio == target ? bucket >= upper : ratio < target, Mode.AUTO_LEVERAGE);
+        if (status != DispatchStatus.EXECUTED) {
             autoLeverageNeedsAttention[id] = true;
         }
         // The nested leverage dispatch rewrote the transient status; the range action completed.
