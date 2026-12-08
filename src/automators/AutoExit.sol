@@ -61,6 +61,10 @@ contract AutoExit is Automator {
         delete positionConfigs[oldTokenId];
     }
 
+    function _deleteConfig(uint256 tokenId) internal override {
+        delete positionConfigs[tokenId];
+    }
+
 
     function isActive(uint256 tokenId) external view returns (bool) {
         return positionConfigs[tokenId].isActive;

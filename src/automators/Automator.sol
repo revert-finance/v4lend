@@ -25,6 +25,9 @@ import {IV4Oracle} from "../oracle/interfaces/IV4Oracle.sol";
 abstract contract Automator is Transformer, Swapper, IERC721Receiver, ReentrancyGuard {
     event OperatorChanged(address newOperator, bool active);
     event ProtocolFeeRecipientChanged(address newProtocolFeeRecipient);
+    /// @notice The vault reminted a loan into another pool; this automator's config for the retired token
+    ///         was deleted because its tick thresholds and token-sided preferences refer to the original pool.
+    event ConfigRetired(uint256 indexed oldTokenId, uint256 indexed newTokenId);
 
     /// @notice Permit2 contract for token approvals
     IPermit2 public immutable permit2;
@@ -71,12 +74,23 @@ abstract contract Automator is Transformer, Swapper, IERC721Receiver, Reentrancy
             || IVault(msg.sender).ownerOf(oldTokenId) != IVault(msg.sender).ownerOf(newTokenId)) revert Unauthorized();
         (PoolKey memory oldPool,) = positionManager.getPoolAndPositionInfo(oldTokenId);
         (PoolKey memory newPool,) = positionManager.getPoolAndPositionInfo(newTokenId);
-        // Tick thresholds and token-sided preferences refer to the original pool.
-        if (keccak256(abi.encode(oldPool)) != keccak256(abi.encode(newPool))) revert InvalidConfig();
+        // Tick thresholds and token-sided preferences refer to the original pool. A replacement in
+        // another pool (V4Utils CHANGE_RANGE into another fee tier / hook) cannot be served, so the
+        // config is retired instead of failing the owner's transform - the same rule the pool hook's
+        // own migrateVaultPosition applies. The owner reconfigures the replacement if wanted.
+        if (keccak256(abi.encode(oldPool)) != keccak256(abi.encode(newPool))) {
+            _deleteConfig(oldTokenId);
+            emit ConfigRetired(oldTokenId, newTokenId);
+            return;
+        }
         _migrateConfig(oldTokenId, newTokenId);
     }
 
+    /// @dev Moves this automator's token-id keyed config from the retired token to its replacement.
     function _migrateConfig(uint256, uint256) internal virtual {}
+
+    /// @dev Deletes this automator's token-id keyed config for a retired token.
+    function _deleteConfig(uint256) internal virtual {}
 
     /// @notice Owner controlled function to activate/deactivate operator address
     /// @param _operator operator address

@@ -53,6 +53,10 @@ contract AutoRange is Automator {
         delete positionConfigs[oldTokenId];
     }
 
+    function _deleteConfig(uint256 tokenId) internal override {
+        delete positionConfigs[tokenId];
+    }
+
 
     struct ExecuteParams {
         uint256 tokenId;
