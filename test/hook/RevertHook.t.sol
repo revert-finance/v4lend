@@ -239,7 +239,7 @@ contract RevertHookTest is BaseTest {
                 autoLeverageTargetBps: 0
             })
         );
-        IERC721(address(positionManager)).approve(address(hook), token3Id);
+        (uint32 lowerConfigured, uint32 upperConfigured) = _getTriggerListSizes();
 
         // Assert that token3Id position has > 0 liquidity after swap (out of range)
         uint128 token3Liquidity = positionManager.getPositionLiquidity(token3Id);
@@ -256,6 +256,7 @@ contract RevertHookTest is BaseTest {
         // Perform swap to activate auto range
         uint256 amountIn = 7e17;
         vm.roll(vm.getBlockNumber() + 1);
+        vm.recordLogs();
         BalanceDelta swapDelta = swapRouter.swapExactTokensForTokens({
             amountIn: amountIn,
             amountOutMin: 0,
@@ -267,6 +268,7 @@ contract RevertHookTest is BaseTest {
         });
 
         vm.snapshotGasLastCall("SwapGasProfile", "automation_autoRange");
+        Vm.Log[] memory logs = vm.getRecordedLogs();
         // Assert swap was successful
         assertEq(int256(swapDelta.amount0()), -int256(amountIn), "Swap should consume amountIn token0");
 
@@ -314,6 +316,22 @@ contract RevertHookTest is BaseTest {
                 newTickLower != initialTickLower || newTickUpper != initialTickUpper,
                 "New position should have a different range than the old position"
             );
+
+            // The replacement must carry the automation, not just the liquidity: configured,
+            // activated and armed on both sides (V4LE-551 leaves it disarmed without operator approval).
+            assertFalse(
+                _sawIndexedTokenEvent(logs, keccak256("AutomationDisarmed(uint256)"), newTokenId),
+                "replacement must not be disarmed"
+            );
+            (uint8 newFlags,,,,,,,,,,,,) = hook.positionConfigs(newTokenId);
+            assertEq(newFlags, PositionModeFlags.MODE_AUTO_RANGE, "replacement keeps the AUTO_RANGE config");
+            (,, uint32 newActivated,,,,,) = hook.positionStates(newTokenId);
+            assertGt(newActivated, 0, "replacement is activated");
+            (uint8 oldFlags,,,,,,,,,,,,) = hook.positionConfigs(token3Id);
+            assertEq(oldFlags, PositionModeFlags.MODE_NONE, "old token is disabled");
+            (uint32 lowerAfter, uint32 upperAfter) = _getTriggerListSizes();
+            assertEq(lowerAfter, lowerConfigured, "replacement re-arms the lower range trigger");
+            assertEq(upperAfter, upperConfigured, "replacement re-arms the upper range trigger");
         }
 
         // Verify hook contract has no leftover token balances
@@ -1131,7 +1149,6 @@ contract RevertHookTest is BaseTest {
                 autoLeverageTargetBps: 0
             })
         );
-        IERC721(address(positionManager)).approve(address(hook), token3Id);
         (uint32 lowerConfigured, uint32 upperConfigured) = _getTriggerListSizes();
         assertEq(lowerConfigured, lowerInitial + 1, "AUTO_RANGE config should add the lower trigger");
         assertEq(upperConfigured, upperInitial + 1, "opposite exit is armed");
@@ -3478,7 +3495,7 @@ contract RevertHookTest is BaseTest {
         IERC721(address(positionManager)).setApprovalForAll(address(hook), false);
         IERC721(address(positionManager)).approve(address(hook), token2Id);
         RevertHookState.PositionConfig memory config = _buildNonVaultModeConfig(PositionModeFlags.MODE_AUTO_LEND, false, false, type(int24).min, type(int24).max);
-        vm.expectRevert();
+        vm.expectRevert(abi.encodeWithSignature("Unauthorized()"));
         hook.setPositionConfig(token2Id, config);
     }
 
@@ -5760,9 +5777,7 @@ contract RevertHookTest is BaseTest {
         int24 rangeLower = tickLower3 - spacing;
         int24 exitLower = tickLower3 - 3 * spacing;
 
-
         uint256 nextTokenIdBefore = positionManager.nextTokenId();
-        IERC721(address(positionManager)).approve(address(hook), token3Id);
 
         hook.setPositionConfig(
             token3Id,
@@ -5901,16 +5916,20 @@ contract RevertHookTest is BaseTest {
         assertEq(modeFlags, PositionModeFlags.MODE_NONE, "Position should be disabled after exact-boundary exit");
     }
 
+    /// @notice V4LE-961: the lower AUTO_RANGE node must fire only once the price is strictly below
+    ///         `tickLower - autoRangeLowerLimit`, i.e. the position has actually left its range. The
+    ///         audited placement armed the node on the threshold bucket itself, so a price in the lowest
+    ///         in-range bucket already reminted; the first phase of this test fails there.
     function testV4LE961_AutoRangeTriggersOneBucketBelowLowerLimit() public {
         hook.setMaxTicksFromOracle(1000);
 
-        _moveTickDownUntil(tickLower3 - poolKey.tickSpacing, 2e16, 160);
-        (, int24 currentTick,,) = StateLibrary.getSlot0(poolManager, poolId);
-        int24 currentTickLower = _getTickLower(currentTick, poolKey.tickSpacing);
-        assertLt(currentTickLower, tickLower3, "Position must be below range before exact-boundary check");
+        int24 spacing = poolKey.tickSpacing;
+        int24 lowerLimit = 0;
+        int24 threshold = tickLower3 - lowerLimit; // the range is left once tick < threshold
 
         uint256 nextTokenIdBefore = positionManager.nextTokenId();
-        IERC721(address(positionManager)).approve(address(hook), token3Id);
+        uint128 liquidityBefore = positionManager.getPositionLiquidity(token3Id);
+        IERC721(address(positionManager)).setApprovalForAll(address(hook), true);
         hook.setPositionConfig(
             token3Id,
             RevertHookState.PositionConfig({
@@ -5921,21 +5940,32 @@ contract RevertHookTest is BaseTest {
                 autoExitTickUpper: type(int24).max,
                 autoExitSwapOnLowerTrigger: true,
                 autoExitSwapOnUpperTrigger: true,
-                autoRangeLowerLimit: tickLower3 - currentTickLower - poolKey.tickSpacing,
+                autoRangeLowerLimit: lowerLimit,
                 autoRangeUpperLimit: type(int24).max,
-                autoRangeLowerDelta: -poolKey.tickSpacing,
-                autoRangeUpperDelta: poolKey.tickSpacing,
+                autoRangeLowerDelta: -spacing,
+                autoRangeUpperDelta: spacing,
                 autoLendToleranceTick: 0,
                 autoLeverageTargetBps: 0
             })
         );
+        assertEq(positionManager.nextTokenId(), nextTokenIdBefore, "in range at config time: nothing fires");
 
+        // Into the lowest in-range bucket [threshold, threshold + spacing): still in range, nothing fires.
+        int24 tick = _moveTickDownUntil(threshold + spacing / 2, 2e16, 160);
+        assertGe(tick, threshold, "negative case needs the price at or above the lower limit");
         assertEq(
-            positionManager.getPositionLiquidity(token3Id), 0, "Exact lower-tick AUTO_RANGE should remint immediately"
+            positionManager.getPositionLiquidity(token3Id),
+            liquidityBefore,
+            "lower range trigger must not fire while the position is still in range"
         );
-        assertEq(
-            positionManager.nextTokenId(), nextTokenIdBefore + 1, "Immediate exact-boundary range should mint one token"
-        );
+        assertEq(positionManager.nextTokenId(), nextTokenIdBefore, "no remint in the lowest in-range bucket");
+
+        // One bucket further, strictly below the limit: the range action fires.
+        tick = _moveTickDownUntil(threshold - 1, 2e16, 160);
+        assertLt(tick, threshold, "positive case needs the price strictly below the lower limit");
+        assertEq(positionManager.getPositionLiquidity(token3Id), 0, "AUTO_RANGE fires once tick < tickLower - limit");
+        assertEq(positionManager.nextTokenId(), nextTokenIdBefore + 1, "one replacement minted");
+        _verifyNoLeftoverBalances("lower range crossing");
     }
 
     function testImmediateExecution_AutoLendTriggersAtExactLowerTick() public {
