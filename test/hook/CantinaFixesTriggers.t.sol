@@ -408,4 +408,117 @@ contract CantinaFixesTriggersTest is RevertHookTest {
         _verifyNoLeftoverBalances("routed auto range");
     }
 
+    // ==================== V4LE-2047: the hook's own remint keeps the leverage checkpoint ====================
+
+    function _deployLocalVault() internal returns (V4Vault vault) {
+        vault = new V4Vault(
+            "Local", "LOCAL", Currency.unwrap(currency0), positionManager, new InterestRateModel(0, 0, 0, 0), v4Oracle,
+            NativeWrapper(payable(address(positionManager))).WETH9()
+        );
+        vault.setHookAllowList(address(hook), true);
+        vault.setTransformer(address(hook), true);
+        hook.setVault(address(vault));
+    }
+
+    function _leverageConfig(bool withRange) internal view returns (RevertHookState.PositionConfig memory config) {
+        config = _emptyConfig();
+        config.modeFlags = PositionModeFlags.MODE_AUTO_LEVERAGE;
+        config.autoLeverageTargetBps = 5000;
+        if (withRange) {
+            config.modeFlags |= PositionModeFlags.MODE_AUTO_RANGE;
+            config.autoRangeLowerLimit = 0;
+            config.autoRangeLowerDelta = -poolKey.tickSpacing;
+            config.autoRangeUpperDelta = poolKey.tickSpacing;
+        }
+    }
+
+    /// @dev AUTO_RANGE|AUTO_LEVERAGE on a vault position: the range node (one spacing out) fires long
+    ///      before the leverage checkpoint (ten spacings from the base). The audited copy recentred
+    ///      `autoLeverageBaseTick` on the fired bucket, so every remint pushed the checkpoint away and
+    ///      leverage never ran. The hook's own remint now carries the base; with the loan exactly on
+    ///      target nothing is due, so the carried checkpoint is all that keeps the replacement's leverage
+    ///      armed from where it was.
+    function testV4LE2047_HookRemintCarriesLeverageBaseTick() public {
+        hook.setMaxTicksFromOracle(1000);
+        int24 spacing = poolKey.tickSpacing;
+        V4Vault vault = _deployLocalVault();
+        IERC721(address(positionManager)).approve(address(vault), token3Id);
+        vault.create(token3Id, address(this));
+        vault.approveTransform(token3Id, address(hook), true);
+        hook.setPositionConfig(token3Id, _leverageConfig(true));
+        (,,,,,,, int24 baseBefore) = hook.positionStates(token3Id);
+        assertEq(baseBefore, _getTickLower(_currentTick(), spacing), "base starts on the config bucket");
+
+        uint256 replacement = positionManager.nextTokenId();
+        // the loan sits exactly on target after the remint: no catch-up is due, the carried base holds
+        vm.mockCall(
+            address(vault),
+            abi.encodeCall(IVault.loanInfo, (replacement)),
+            abi.encode(uint256(5000), uint256(10000), uint256(10000), uint256(0), uint256(0))
+        );
+
+        int24 firedBucket = _getTickLower(tickLower3 - 1, spacing);
+        vm.recordLogs();
+        _swapToTick(tickLower3 - 1, false); // leaves the range downward: the range node fires
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        assertEq(positionManager.nextTokenId(), replacement + 1, "replacement minted");
+        assertEq(positionManager.getPositionLiquidity(token3Id), 0, "old position emptied");
+        (uint8 flags,,,,,,,,,,,,) = hook.positionConfigs(replacement);
+        assertEq(
+            flags, PositionModeFlags.MODE_AUTO_RANGE | PositionModeFlags.MODE_AUTO_LEVERAGE, "config follows the remint"
+        );
+        (,,,,,,, int24 baseAfter) = hook.positionStates(replacement);
+        assertTrue(baseAfter != firedBucket, "the checkpoint must not be recentred on the fired bucket");
+        assertEq(baseAfter, baseBefore, "the hook's own remint carries the leverage checkpoint");
+        assertFalse(
+            _sawIndexedTokenEvent(logs, RevertHookState.AutoLeverage.selector, replacement),
+            "on target: no leverage action ran"
+        );
+        assertFalse(hook.autoLeverageNeedsAttention(replacement), "nothing is pending");
+        vm.clearMockedCalls();
+    }
+
+    /// @dev Decision 20: a vault-driven remint (migrateVaultPosition inside the vault's transform) still
+    ///      recentres the checkpoint on the live bucket; only the hook's own remint carries it. The
+    ///      vault is stood in for by a registered address with the transform views mocked, as the
+    ///      existing migrateVaultPosition tests do.
+    function testV4LE2047_VaultDrivenRemintRecentersLeverageBaseTick() public {
+        hook.setMaxTicksFromOracle(1000);
+        int24 spacing = poolKey.tickSpacing;
+        address fakeVault = makeAddr("fakeVault");
+        hook.setVault(fakeVault);
+        vm.mockCall(fakeVault, abi.encodeWithSignature("asset()"), abi.encode(Currency.unwrap(currency0)));
+        vm.mockCall(fakeVault, abi.encodeWithSignature("ownerOf(uint256)"), abi.encode(address(this)));
+        // loan on target: the config-time and migration-time leverage checks find nothing due
+        vm.mockCall(
+            fakeVault,
+            abi.encodeWithSignature("loanInfo(uint256)"),
+            abi.encode(uint256(5e17), uint256(1e18), uint256(1e18), uint256(0), uint256(0))
+        );
+
+        uint256 oldId = _mintAt(tickLower3, tickUpper3, 1e18);
+        IERC721(address(positionManager)).transferFrom(address(this), fakeVault, oldId);
+        hook.setPositionConfig(oldId, _leverageConfig(false));
+        (,,,,,,, int24 baseBefore) = hook.positionStates(oldId);
+        assertEq(baseBefore, _getTickLower(_currentTick(), spacing), "base starts on the config bucket");
+
+        // two buckets down: well inside the ten-spacing band, nothing fires
+        _swapToTick(tickLower3 - spacing - 1, true);
+        int24 liveBucket = _getTickLower(_currentTick(), spacing);
+        assertTrue(liveBucket != baseBefore, "the price left the config bucket");
+
+        uint256 newId = _mintAt(tickLower3 - 2 * spacing, tickUpper3 - 2 * spacing, 1e18);
+        IERC721(address(positionManager)).transferFrom(address(this), fakeVault, newId);
+        vm.mockCall(fakeVault, abi.encodeWithSignature("transformedTokenId()"), abi.encode(newId));
+        vm.mockCall(fakeVault, abi.encodeWithSignature("transformOriginTokenId()"), abi.encode(oldId));
+        vm.prank(fakeVault);
+        hook.migrateVaultPosition(oldId, newId);
+
+        (uint8 flags,,,,,,,,,,,,) = hook.positionConfigs(newId);
+        assertEq(flags, PositionModeFlags.MODE_AUTO_LEVERAGE, "config follows the vault remint");
+        (,,,,,,, int24 baseAfter) = hook.positionStates(newId);
+        assertEq(baseAfter, liveBucket, "a vault-driven remint recentres the checkpoint on the live bucket");
+        vm.clearMockedCalls();
+    }
+
 }
