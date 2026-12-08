@@ -222,6 +222,10 @@ contract DeployBaseHookUpgrade is Script {
         vault.setTransformer(address(revertHook), true);
         oracle.setHookFeeQuoter(address(revertHook), address(feeController));
         vault.setHookAllowList(address(revertHook), true);
+        // the vault drips vested auction proceeds to the collateral before its health check (V4LE-1121);
+        // the old hook's controller is retired with it
+        vault.setLiquidationDripper(address(revertHook), address(auctionController));
+        vault.setLiquidationDripper(oldHook, address(0));
         // Loans on the old hook stay in the vault; the oracle must keep pricing them (V4LE-129).
         address legacyQuoter = _registerLegacyHookQuoter(oracle, oldHook, deployer);
 

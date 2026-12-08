@@ -18,7 +18,7 @@ contract V4VaultAuditFixesTest is V4VaultLocalBase {
     function noop() external pure {}
 
     function testV4LE4_RejectsStaticFeeAboveCollateralCeiling() public {
-        poolKey.fee = vault.MAX_COLLATERAL_LP_FEE() + 1;
+        poolKey.fee = 10_001; // MAX_COLLATERAL_LP_FEE + 1
         poolManager.initialize(poolKey, 1 << 96);
         // _createLoan mints the position and then calls vault.create.
         vm.expectPartialRevert(bytes4(keccak256("HookNotAllowed()")));

@@ -431,6 +431,9 @@ contract DeployArbitrum is Script {
         oracle.setHookFeeQuoter(address(revertHook), address(feeController));
         vault.setHookAllowList(address(revertHook), true);
         console.log("  RevertHook added to vault hook allowlist");
+        // The vault drips the pool's vested auction proceeds to the collateral before its health check (V4LE-1121)
+        vault.setLiquidationDripper(address(revertHook), address(auctionController));
+        console.log("  HookAuctionController registered as the RevertHook liquidation dripper");
 
         revertHook.setAutoLendVault(USDC, vault);
         console.log("  Auto-lend vault configured for USDC");

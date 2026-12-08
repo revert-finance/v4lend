@@ -170,9 +170,12 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
     }
     uint256 public globalLendLimit;
 
+    // highest static LP fee a collateral pool may carry (1%); dynamic-fee pools are bounded by their controller
+    uint24 internal constant MAX_COLLATERAL_LP_FEE = 10_000;
+    // lend exchange rate below which deposits are closed (resolution floor of the lender write-down)
+    uint256 internal constant MIN_LEND_EXCHANGE_RATE_X96 = Q96 >> 32;
+
     // minimal size of loan (to protect from non-liquidatable positions because of gas-cost)
-    uint24 public constant MAX_COLLATERAL_LP_FEE = 10_000;
-    uint256 public constant MIN_LEND_EXCHANGE_RATE_X96 = Q96 >> 32;
     uint256 public override minLoanSize;
 
     // daily lend increase limit handling
@@ -980,7 +983,14 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
         if (key.fee == LPFeeLibrary.DYNAMIC_FEE_FLAG) {
             address dripper = liquidationDrippers[address(key.hooks)];
             if (dripper != address(0)) {
-                try ILiquidationDripper(dripper).drip(key) returns (uint256) {} catch {}
+                // Best effort: the drip only credits fees the position has already earned, so a dripper that
+                // reverts, returns nothing or has no code (a retired controller) must not block the
+                // liquidation. A high-level try/catch would still revert in this frame on missing return
+                // data, so the call ignores both its status and its return data (V4LE-1121).
+                bytes memory dripCall = abi.encodeCall(ILiquidationDripper.drip, (key));
+                assembly ("memory-safe") {
+                    pop(call(gas(), dripper, 0, add(dripCall, 32), mload(dripCall), 0, 0))
+                }
             }
         }
         LiquidateState memory state;
@@ -1304,8 +1314,7 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
         // Only the portion above the daily bootstrap allowance was unsettled.
         uint256 unsettled = inflow > dailyLendIncreaseLimitMin ? inflow - dailyLendIncreaseLimitMin : 0;
         if (assets > unsettled) {
-            uint256 quota = _calculateDailyLimit(newLendExchangeRateX96, dailyDebtIncreaseLimitMin, MAX_DAILY_DEBT_INCREASE_X32);
-            dailyDebtIncreaseLimitLeft = Math.min(dailyDebtIncreaseLimitLeft, quota);
+            _capDailyDebtIncreaseLimit(newLendExchangeRateX96);
         }
 
         SafeERC20.safeTransfer(IERC20(asset), receiver, assets);
@@ -1516,13 +1525,23 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
             lastLendExchangeRateX96 = newLendExchangeRateX96;
             emit ExchangeRateUpdate(newDebtExchangeRateX96, newLendExchangeRateX96);
 
-            // the same-day lend allowance was sized on claims that were just written off: never let a
-            // later deposit consume more than a fresh day's allowance on the surviving claims would grant
+            // the same-day allowances were sized on claims that were just written off: never let a later
+            // deposit or borrow consume more than a fresh day's allowance on the surviving claims would grant
             uint256 allowance =
                 _calculateDailyLimit(newLendExchangeRateX96, dailyLendIncreaseLimitMin, MAX_DAILY_LEND_INCREASE_X32);
             if (dailyLendIncreaseLimitLeft > allowance) {
                 dailyLendIncreaseLimitLeft = allowance;
             }
+            _capDailyDebtIncreaseLimit(newLendExchangeRateX96);
+        }
+    }
+
+    // caps the day's remaining debt quota at a fresh day's allowance on the settled supply that survives
+    // a withdrawal or a lender write-down (V4LE-270)
+    function _capDailyDebtIncreaseLimit(uint256 newLendExchangeRateX96) internal {
+        uint256 quota = _calculateDailyLimit(newLendExchangeRateX96, dailyDebtIncreaseLimitMin, MAX_DAILY_DEBT_INCREASE_X32);
+        if (dailyDebtIncreaseLimitLeft > quota) {
+            dailyDebtIncreaseLimitLeft = quota;
         }
     }
 
