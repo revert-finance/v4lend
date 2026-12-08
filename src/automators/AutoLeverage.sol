@@ -49,6 +49,10 @@ contract AutoLeverage is Automator {
         delete positionConfigs[oldTokenId];
     }
 
+    function _deleteConfig(uint256 tokenId) internal override {
+        delete positionConfigs[tokenId];
+    }
+
 
     /// @dev Internal struct to avoid stack-too-deep for fee reuse accounting
     struct ExecuteState {

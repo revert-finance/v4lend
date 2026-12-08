@@ -115,6 +115,7 @@ A per-pool auction that converts arbitrage value (LVR) into LP income on dynamic
 - Per-pool wind-down via `setBiddingEnabled(false)`: new bids stop, the running epoch is honored, vested proceeds finish dripping.
 - Staged launch: `configurePool` with `biddingEnabled: false` mirrors the baseline fee without opening bidding - a dynamic-fee pool otherwise trades at the v4 default of 0% LP fee until configured. Create the pool, configure it staged (ideally in the same script), and flip `setBiddingEnabled(true)` when the bidder ecosystem is ready. (`HookLeaseController` supports the same via `leasingEnabled: false`.)
 - Bidding is permissionless; an owner-managed executor denylist (`setExecutorDenied`) blocks shared routers so a bidder cannot hand the discount to all router traffic.
+- A bid names the epoch it is for: `nextBidQuote(poolId)` returns `(targetEpoch, minBid)` and `bidNext(key, executor, expectedEpoch, amount)` reverts `StaleEpoch(expected, actual)` when the pool has rolled past the quoted epoch (a transaction included after the boundary no longer lands as an opening bid for the epoch after). `minNextBid(poolId)` remains as a wrapper around the quote; `BidPlaced` reports the target epoch.
 
 Auctioned pools must be created with `LPFeeLibrary.DYNAMIC_FEE_FLAG`. The hook calls the controller directly from `beforeSwap` / `beforeAddLiquidity` / `beforeRemoveLiquidity`; the controller's hook entrypoints are non-reverting by construction, and a misbehaving auction currency (blacklist, fee-on-transfer) only pauses dripping - it cannot block swaps, liquidity changes, or liquidations.
 
@@ -129,6 +130,8 @@ An alternative to the epoch auction that sells the same discounted-fee executor 
 - Anyone can take the slot at any time by buying it out at the self-assessed price plus `minBuyoutBumpPpm`; the old lessee's deposit and rent remaining after the minimum charge go to pull-refund escrow. Self-assessing low invites a cheap buyout, self-assessing high costs more rent - the classic Harberger honesty incentive.
 - The discount is active only while the prepaid rent covers the current time; when it runs out the discount stops automatically (no eviction needed for correctness).
 - Per-pool wind-down via `setLeasingEnabled(false)`: no new leases, buyouts, rent top-ups or price raises; the running lease is honored while its prepaid rent lasts, and `evictLease` can clear a rent-insolvent lease whose lessee never exits.
+- Rent parked in the pending bucket (no in-range liquidity, failed donate, early-termination charge) releases at a pace of one `dripHorizonSeconds` of rent at the lease price, and a contribution can raise that pace by at most its own size: entering at the minimum price, raising the refundable price and exiting no longer re-paces the whole bucket.
+- A lease action inside a drip window (`fundRent`, `setPrice`, ...) accrues the rent due into `throttledRent(poolId)` instead of the slow pending stream; it is donated as fresh rent at the next unthrottled touch and folded into the exit bucket on exit, buyout or eviction, so dusting the lease with 1-wei top-ups cannot divert the live rent stream.
 
 Both controllers implement the same hook-facing `IHookAuctionController` interface with the same safety construction (non-reverting entrypoints, isolated donate leg, exact-transfer checks, executor denylist). A deployment chooses the mechanism by wiring ONE of the two as the hook's immutable auction controller; the deploy scripts wire the epoch auction by default.
 
@@ -146,6 +149,13 @@ Operator-driven contracts that execute one automation strategy at a time:
 - [AuctionArbExecutor.sol](src/automators/AuctionArbExecutor.sol) - an owner-operated arbitrage router intended to be registered as an auction winner's executor
 
 These are useful when automation should be triggered by operators or keepers instead of fully inside the hook path.
+
+Behaviour worth knowing when operating them (Cantina remediation):
+
+- Vault remints follow the loan. An automator answers `supportsVaultRemint()` with `true` (AutoLend: `false`, its lending state is keyed by the NFT and must be exited first); the vault tracks such targets per loan when they are approved with `approveTransform` - at most 8 per loan, the ninth approval reverts `InvalidConfig` - and after a remint by another transformer calls `migrateVaultPosition(oldTokenId, newTokenId)` on each. The config moves to the replacement inside the same pool (`ConfigMigrated`); a replacement in another pool (a `V4Utils` CHANGE_RANGE into another fee tier or hook) retires the config (`ConfigRetired`) because its tick thresholds refer to the original pool, and the owner reconfigures the new token if wanted. The vault copies the target approval to the replacement in both cases.
+- `AutoLend.deposit` refuses an NFT with an active standalone `AutoExit` config (`ActiveAutoExit`): a lent position cannot be exited and an armed exit cannot be lent. Deactivate one of the two first.
+- `AutoLend.withdraw` refuses a RevertHook remint-migration claim (36-byte tagged `hookData`) on a partial redeem that mints a new NFT (`PartialRemintClaim`): the hook honours such a claim once, so operators mint non-final tranches untagged and tag only the final tranche, which then carries the hook config.
+- `AutoLeverage` deleverage sizes the removal with conversion costs included (`AutoLeverageLib.removalToTarget`): the owner's `maxSwapSlippageBps` in bounded mode, a fixed 300 bps when oracle slippage is disabled (`maxSwapSlippageBps == 10000`). Bounded mode budgets the full bound for the whole removal even when only part of it needs converting or the realised cost is lower, so a deleverage lands at or below target inside the band rather than above it.
 
 ### Vault transformers
 

@@ -537,6 +537,104 @@ contract AutoRangeTest is AutomatorTestBase {
         assertEq(IERC721(address(positionManager)).ownerOf(newTokenId), WHALE_ACCOUNT);
     }
 
+    /// @dev V4LE-228: a mint that attaches native value appends SWEEP, which returns the
+    ///      PositionManager's WHOLE native balance. The added-amount subtraction used to underflow
+    ///      (`Panic(0x11)`) as soon as the parked balance exceeded the native amount the one-sided
+    ///      ETH range consumed, so 1 ether parked in the manager blocked every native range change.
+    ///      Now the subtraction saturates and the foreign ether ends up with the position owner.
+    function testV4LE228_NativeRangeChangeWithValueSweepsParkedEtherToOwner() public {
+        PoolKey memory poolKey = _createEthPool();
+        _createFullRangePositionEth(poolKey);
+        uint256 tokenId = _createNarrowPositionEth(poolKey);
+
+        AutoRange.PositionConfig memory config = AutoRange.PositionConfig({
+            lowerTickLimit: 1,
+            upperTickLimit: 1,
+            lowerTickDelta: 60,
+            upperTickDelta: 300,
+            token0SlippageBps: 10000,
+            token1SlippageBps: 10000,
+            maxRewardX64: 0,
+            onlyFees: false
+        });
+        vm.prank(WHALE_ACCOUNT);
+        autoRange.configToken(tokenId, address(0), config);
+        vm.prank(WHALE_ACCOUNT);
+        IERC721(address(positionManager)).setApprovalForAll(address(autoRange), true);
+
+        // price below the old range: the replacement range sits above it and holds only ETH
+        _swapExactInputSingleEth(poolKey, true, 10e18, 0);
+
+        // anyone can park native value in the manager (settle + take through the PoolManager)
+        vm.deal(address(positionManager), 1 ether);
+        uint256 ownerEthBefore = WHALE_ACCOUNT.balance;
+
+        _execute(_rangeParams(tokenId));
+
+        uint256 newTokenId = positionManager.nextTokenId() - 1;
+        assertEq(positionManager.getPositionLiquidity(tokenId), 0);
+        assertGt(positionManager.getPositionLiquidity(newTokenId), 0, "range change went through");
+        assertEq(address(positionManager).balance, 0, "the attached-value mint swept the parked ether");
+        assertGe(WHALE_ACCOUNT.balance, ownerEthBefore + 1 ether, "parked ether ends with the owner, not reverted");
+    }
+
+    /// @dev V4LE-228: SWEEP used to be appended for every native pool, value attached or not, so a
+    ///      mint that consumed no ETH (replacement range below the price, USDC only) still swept the
+    ///      manager's parked wei into the automator and `added0 = 0 - swept` underflowed. SWEEP is now
+    ///      conditional on attached value: the parked wei stays where it is and the mint succeeds.
+    function testV4LE228_NativeRangeChangeWithoutValueIgnoresParkedWei() public {
+        PoolKey memory poolKey = _createEthPool();
+        _createFullRangePositionEth(poolKey);
+        uint256 tokenId = _createNarrowPositionEth(poolKey);
+
+        AutoRange.PositionConfig memory config = AutoRange.PositionConfig({
+            lowerTickLimit: 1,
+            upperTickLimit: 1,
+            lowerTickDelta: -300,
+            upperTickDelta: -60,
+            token0SlippageBps: 10000,
+            token1SlippageBps: 10000,
+            maxRewardX64: 0,
+            onlyFees: false
+        });
+        vm.prank(WHALE_ACCOUNT);
+        autoRange.configToken(tokenId, address(0), config);
+        vm.prank(WHALE_ACCOUNT);
+        IERC721(address(positionManager)).setApprovalForAll(address(autoRange), true);
+
+        // price above the old range: the position holds only USDC and so does the replacement range
+        _swapExactInputSingleEth(poolKey, false, 10000e6, 0);
+
+        vm.deal(address(positionManager), 1);
+        uint256 ownerEthBefore = WHALE_ACCOUNT.balance;
+
+        _execute(_rangeParams(tokenId));
+
+        uint256 newTokenId = positionManager.nextTokenId() - 1;
+        assertEq(positionManager.getPositionLiquidity(tokenId), 0);
+        assertGt(positionManager.getPositionLiquidity(newTokenId), 0, "range change went through");
+        assertEq(address(positionManager).balance, 1, "no value attached: nothing is swept");
+        assertEq(WHALE_ACCOUNT.balance, ownerEthBefore, "owner balance untouched");
+    }
+
+    function _rangeParams(uint256 tokenId) internal view returns (AutoRange.ExecuteParams memory) {
+        return AutoRange.ExecuteParams({
+            tokenId: tokenId,
+            swap0To1: false,
+            amountIn: 0,
+            amountOutMin: 0,
+            swapData: bytes(""),
+            amountRemoveMin0: 0,
+            amountRemoveMin1: 0,
+            amountAddMin0: 0,
+            amountAddMin1: 0,
+            deadline: block.timestamp,
+            decreaseLiquidityHookData: bytes(""),
+            mintHookData: bytes(""),
+            rewardX64: 0
+        });
+    }
+
     function test_RewardSentToProtocolFeeRecipientInETH() public {
         PoolKey memory poolKey = _createEthPool();
         _createFullRangePositionEth(poolKey);

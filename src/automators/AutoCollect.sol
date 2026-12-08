@@ -53,6 +53,10 @@ contract AutoCollect is Automator {
         delete positionConfigs[oldTokenId];
     }
 
+    function _deleteConfig(uint256 tokenId) internal override {
+        delete positionConfigs[tokenId];
+    }
+
 
     enum CollectMode {
         AUTO_COLLECT,
