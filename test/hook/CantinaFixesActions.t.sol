@@ -224,6 +224,85 @@ contract CantinaFixesActionsTest is RevertHookTest {
         assertEq(IERC20(lendVault).balanceOf(address(this)) - shareBalanceBefore, shares - shares / 2);
     }
 
+    /// @dev The lend vault honours only half the shares. The first withdraw re-enters what it got,
+    ///      reports DEFERRED (node kept, deferral counted) and the next swap redeems the rest.
+    ///      Fails on f6d0fb4: the residual stayed lent with its node re-armed on the bucket the walk
+    ///      had just passed, unreachable until a full recross.
+    function testV4LE3_PartialAutomaticRedeemRetriesResidual() public {
+        LimitedRedeemERC4626Vault limited =
+            new LimitedRedeemERC4626Vault(IERC20(Currency.unwrap(currency1)), "Limited Vault Token1", "lvT1");
+        hook.setAutoLendVault(Currency.unwrap(currency1), limited);
+        uint256 id = _createActiveAutoLendPositionToken1();
+        (,,,, uint256 shares,, address lendVault,) = hook.positionStates(id);
+        assertEq(lendVault, address(limited));
+        limited.setRedeemLimit(shares / 2);
+        (, uint32 lowerBefore,) = hook.lowerTriggerAfterSwap(poolId);
+
+        vm.recordLogs();
+        _moveTickDownUntil(tickUpper2 + 2 * poolKey.tickSpacing - 1, 2e16, 100); // below the withdraw threshold
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+
+        assertFalse(_sawActionFailed(logs, id), "a partial redeem is not a failure");
+        (,,,, uint256 sharesAfter,,,) = hook.positionStates(id);
+        assertEq(sharesAfter, shares - shares / 2, "the honoured half was redeemed");
+        assertGt(positionManager.getPositionLiquidity(id), 0, "and re-entered");
+        assertEq(_deferrals(id), 1, "retry counted against the deferral budget");
+        (, uint32 lowerAfter,) = hook.lowerTriggerAfterSwap(poolId);
+        assertEq(lowerAfter, lowerBefore, "withdraw node kept for the residual");
+
+        // the next swap retries and redeems the residual
+        _swap(true, 2e16);
+        uint32 lastActivated;
+        (,, lastActivated,, sharesAfter,,,) = hook.positionStates(id);
+        assertEq(sharesAfter, 0, "residual redeemed on retry");
+        assertEq(_deferrals(id), 0, "budget reset after the completed action");
+        assertGt(lastActivated, 0, "position stays automated");
+    }
+
+    /// @dev The vault keeps honouring only an eighth: four deferred retries spend the budget, the
+    ///      position is disarmed (HookActionFailed + AutomationDisarmed) with the residual still
+    ///      recorded, and the depositor's force exit redeems what the vault allows and hands over
+    ///      the rest as shares. AutoLendForceExit reports the shares actually redeemed.
+    function testV4LE3_ResidualDisarmsAfterDeferralBudgetThenForceExitRecovers() public {
+        LimitedRedeemERC4626Vault limited =
+            new LimitedRedeemERC4626Vault(IERC20(Currency.unwrap(currency1)), "Limited Vault Token1", "lvT1");
+        hook.setAutoLendVault(Currency.unwrap(currency1), limited);
+        uint256 id = _createActiveAutoLendPositionToken1();
+        (,,,, uint256 shares,,,) = hook.positionStates(id);
+        uint256 slice = shares / 8;
+        limited.setRedeemLimit(slice);
+
+        _moveTickDownUntil(tickUpper2 + 2 * poolKey.tickSpacing - 1, 2e16, 100);
+        _swap(true, 2e16);
+        _swap(true, 2e16);
+        assertEq(_deferrals(id), 3, "three deferrals so far");
+        vm.recordLogs();
+        _swap(true, 2e16);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+
+        assertTrue(_sawActionFailed(logs, id), "budget spent: the node is consumed");
+        assertTrue(_sawTopic(logs, RevertHookState.AutomationDisarmed.selector, id), "and the position disarmed");
+        (,, uint32 lastActivated,, uint256 residual,,,) = hook.positionStates(id);
+        assertEq(lastActivated, 0, "deactivated");
+        assertEq(residual, shares - 4 * slice, "every retry redeemed a slice; the residual is still recorded");
+        assertEq(_deferrals(id), 0);
+
+        // the depositor recovers: one more slice redeemed, the rest returned as shares
+        uint256 shareBalanceBefore = limited.balanceOf(address(this));
+        uint256 token1Before = currency1.balanceOf(address(this));
+        vm.recordLogs();
+        hook.autoLendForceExit(id);
+        logs = vm.getRecordedLogs();
+        (bool found, uint256 amount, uint256 reportedShares) = _findForceExit(logs, id);
+        assertTrue(found);
+        assertEq(reportedShares, slice, "the event reports the shares actually redeemed");
+        assertEq(amount, limited.previewRedeem(slice), "and the assets they returned");
+        assertEq(limited.balanceOf(address(this)) - shareBalanceBefore, residual - slice, "unhonoured shares handed over");
+        assertGt(currency1.balanceOf(address(this)) - token1Before, 0, "redeemed assets paid out");
+        (,,,, uint256 sharesAfter,,,) = hook.positionStates(id);
+        assertEq(sharesAfter, 0);
+    }
+
     // ==================== V4LE-2999: custody change during the walk ====================
 
     // ==================== V4LE-829: partial repayment vs minLoanSize ====================

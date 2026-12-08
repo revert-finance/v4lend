@@ -488,6 +488,13 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
 
         if (newTokenId > 0) {
             if (state.autoLendShares != 0) {
+                // A partial redeem (vault withdrawal limit, V4LE-3): the residual shares, their
+                // principal and the depositor follow the remint. The replacement's withdraw node
+                // (RevertHookTriggers lend branch) sits strictly past the bucket this withdrawal
+                // fired from: the remint starts one spacing beyond the live bucket on the lent
+                // side, and the node is placed at that new bound at zero tolerance, or a further
+                // `tolerance` plus one spacing beyond it otherwise. The walk therefore finds it
+                // on the continued or the next swap and retries with the residual.
                 PositionState storage target = _positionStates[newTokenId];
                 target.autoLendVault = state.autoLendVault;
                 target.autoLendToken = state.autoLendToken;
@@ -501,7 +508,18 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
                 delete state.autoLendAmount;
             }
             _migrateRemintedPosition(tokenId, newTokenId);
-        } else if (restoredExistingPosition || state.autoLendShares != 0) {
+        } else if (state.autoLendShares != 0) {
+            // A partial redeem into the existing range (V4LE-3). Re-arming here would put the
+            // withdraw node back on the bucket it just fired from; the walk's cursor rests there
+            // and searches strictly past it, so the residual would wait for a full recross.
+            // Report the action deferred instead: the dispatcher requeues the fired node and the
+            // next swap retries with the residual shares. The deferral budget bounds the retries;
+            // once it is spent the node is consumed and the position disarmed (HookActionFailed,
+            // AutomationDisarmed), and the depositor's autoLendForceExit redeems whatever the
+            // vault allows at any time. At configuration time (immediate execution) the deferral
+            // surfaces as AutomationDeferred, like a vault with no redeemable shares.
+            _setDispatchStatus(DispatchStatus.DEFERRED);
+        } else if (restoredExistingPosition) {
             _addPositionTriggers(tokenId, poolKey);
         } else {
             _disablePosition(tokenId);
