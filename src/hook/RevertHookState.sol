@@ -85,7 +85,13 @@ abstract contract RevertHookState is RevertHookAccess {
         uint256 autoLendAmount;
         address autoLendVault;
         int24 autoLeverageBaseTick;
+        // consecutive deferred dispatches (DispatchStatus.DEFERRED) of an attempted action; the
+        // node is consumed on the fourth, reset on any other outcome (plan §5 item 5)
         uint8 deferrals;
+        // block in which the position's triggers were last armed: a node armed in the current
+        // block is requeued by the walk (one remint per block, V4LE-2347). uint48 by design:
+        // slot 3 packs address + int24 + uint8 + uint48 = 20 + 3 + 1 + 6 = 30 bytes, so the
+        // wider type costs nothing and never wraps
         uint48 lastArmedBlock;
     }
 
