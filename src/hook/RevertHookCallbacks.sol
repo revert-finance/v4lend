@@ -11,6 +11,7 @@ import {BeforeSwapDelta, BeforeSwapDeltaLibrary} from "@uniswap/v4-core/src/type
 import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 
+import {TransientStateLibrary} from "@uniswap/v4-core/src/libraries/TransientStateLibrary.sol";
 import {TickLinkedList} from "./lib/TickLinkedList.sol";
 import {PositionModeFlags} from "./lib/PositionModeFlags.sol";
 import {RevertHookAutoLendActions} from "./RevertHookAutoLendActions.sol";
@@ -98,7 +99,7 @@ abstract contract RevertHookCallbacks is RevertHookExecution {
         returns (bytes4, int128)
     {
         PoolId poolId = key.toId();
-        if (caller == address(this)) {
+        if (caller == address(this) || _actionActive) {
             return (this.afterSwap.selector, 0);
         }
 
@@ -158,6 +159,12 @@ abstract contract RevertHookCallbacks is RevertHookExecution {
                 continue;
             }
 
+            // Preserve the pending tick until the PositionManager can settle a fresh action.
+            if (
+                TransientStateLibrary.currencyDelta(poolManager, address(positionManager), key.currency0) != 0
+                    || TransientStateLibrary.currencyDelta(poolManager, address(positionManager), key.currency1) != 0
+            ) break;
+
             (uint256[] memory tokenIdsAtTick, bool tickDrained) =
                 list.popTokenIds(tick, _MAX_EXECUTIONS_PER_SWAP - executedActions);
 
@@ -169,7 +176,7 @@ abstract contract RevertHookCallbacks is RevertHookExecution {
             bool directionReversed;
             for (uint256 i; i < length;) {
                 PositionConfig storage config = _positionConfigs[tokenIdsAtTick[i]];
-                _dispatchAutomationAction(
+                bool deferred = _dispatchAutomationAction(
                     key,
                     tokenIdsAtTick[i],
                     config.modeFlags,
@@ -179,6 +186,13 @@ abstract contract RevertHookCallbacks is RevertHookExecution {
                     config.autoExitTickLower,
                     config.autoExitTickUpper
                 );
+                if (deferred) {
+                    // Keep this range trigger reachable while processing eligible peers at the same tick.
+                    list.insert(tick, tokenIdsAtTick[i]);
+                    tickDrained = false;
+                    unchecked { ++i; }
+                    continue;
+                }
                 unchecked {
                     ++executedActions;
                     ++i;

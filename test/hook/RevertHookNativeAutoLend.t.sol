@@ -9,6 +9,7 @@ import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 
 import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
+import {TransientStateLibrary} from "@uniswap/v4-core/src/libraries/TransientStateLibrary.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {Currency, CurrencyLibrary} from "@uniswap/v4-core/src/types/Currency.sol";
@@ -174,7 +175,7 @@ contract RevertHookNativeAutoLendTest is BaseTest {
         assertEq(address(hook.autoLendVaults(address(0))), address(wethVault), "native auto-lend vault should use WETH");
     }
 
-    function testAutoLend_DepositAndWithdrawNativePosition() public {
+    function testV4LE2808_NativePayoutLeavesManagerSettled() public {
         uint256 wethVaultAssetsBefore = wethVault.totalAssets();
 
         _swapExactInputSingleEth(poolKey, true, 2e18, 0);
@@ -188,6 +189,7 @@ contract RevertHookNativeAutoLendTest is BaseTest {
         assertEq(address(hook).balance, 0, "hook should not retain ETH after wrapping");
         assertEq(weth.balanceOf(address(hook)), 0, "hook should not retain WETH after deposit");
 
+        assertEq(TransientStateLibrary.getNonzeroDeltaCount(poolManager), 0);
         _pushTickToOrAbove(positionTickLower - 120);
 
         uint256 currentTokenId = positionManager.nextTokenId() - 1;
@@ -199,14 +201,16 @@ contract RevertHookNativeAutoLendTest is BaseTest {
         assertEq(weth.balanceOf(address(hook)), 0, "hook should not retain WETH after reentry");
     }
 
-    function testAutoLend_ForceExitUnwrapsNativePosition() public {
+    function testAutoLend_ForceExitPaysNativePositionInWeth() public {
         _swapExactInputSingleEth(poolKey, true, 2e18, 0);
 
         (,,, address autoLendToken, uint256 autoLendShares,,,) = hook.positionStates(tokenId);
         assertEq(autoLendToken, address(0), "position should be parked in native auto-lend");
         assertGt(autoLendShares, 0, "position should hold vault shares before force exit");
 
+        uint256 ownerWethBefore = weth.balanceOf(address(this));
         hook.autoLendForceExit(tokenId);
+        assertGt(weth.balanceOf(address(this)), ownerWethBefore);
 
         (,,, address autoLendTokenAfter, uint256 autoLendSharesAfter,,,) = hook.positionStates(tokenId);
         assertEq(autoLendTokenAfter, address(0), "force exit should clear parked token state");
@@ -215,7 +219,7 @@ contract RevertHookNativeAutoLendTest is BaseTest {
         assertEq(weth.balanceOf(address(hook)), 0, "force exit should not strand WETH in the hook");
     }
 
-    function testAutoLend_ForceExitSendsNativeProtocolFeesInEth() public {
+    function testAutoLend_ForceExitPaysNativeProtocolFeesInWeth() public {
         _swapExactInputSingleEth(poolKey, true, 2e18, 0);
 
         (,,, address autoLendToken, uint256 autoLendShares, uint256 autoLendAmount,,) = hook.positionStates(tokenId);
@@ -232,14 +236,14 @@ contract RevertHookNativeAutoLendTest is BaseTest {
 
         hook.autoLendForceExit(tokenId);
 
-        assertGt(address(feeRecipient).balance, 0, "fee recipient should receive native ETH on force exit");
-        assertEq(feeRecipient.wethBalance(), 0, "fee recipient should not receive WETH on force exit");
+        assertEq(address(feeRecipient).balance, 0);
+        assertGt(feeRecipient.wethBalance(), 0);
         assertEq(
             feeRecipient.observedAutoLendShares(), 0, "auto-lend shares should already be cleared during force-exit fee callback"
         );
     }
 
-    function testAutoLend_WithdrawSendsNativeProtocolFeesInEth() public {
+    function testV4LE250_WithdrawPaysNativeProtocolFeesInWeth() public {
         _swapExactInputSingleEth(poolKey, true, 2e18, 0);
 
         (,,, address autoLendToken, uint256 autoLendShares, uint256 autoLendAmount,,) = hook.positionStates(tokenId);
@@ -256,14 +260,14 @@ contract RevertHookNativeAutoLendTest is BaseTest {
 
         _pushTickToOrAbove(positionTickLower - 120);
 
-        assertGt(address(feeRecipient).balance, 0, "fee recipient should receive native ETH");
-        assertEq(feeRecipient.wethBalance(), 0, "fee recipient should not receive WETH");
+        assertEq(address(feeRecipient).balance, 0);
+        assertGt(feeRecipient.wethBalance(), 0);
         assertEq(
             feeRecipient.observedAutoLendShares(), 0, "auto-lend shares should already be cleared during fee callback"
         );
     }
 
-    function testSwapFees_AutoCollectNativeOutputSendsEth() public {
+    function testSwapFees_AutoCollectNativeOutputSendsWeth() public {
         feeController.setLpFeeBps(0);
         feeController.setDefaultSwapFeeBps(uint8(RevertHookState.Mode.AUTO_COLLECT), 500);
 
@@ -297,8 +301,8 @@ contract RevertHookNativeAutoLendTest is BaseTest {
         tokenIds[0] = tokenId;
         hook.autoCollect(tokenIds);
 
-        assertGt(address(feeRecipient).balance, 0, "native output swap fee should arrive as ETH");
-        assertEq(feeRecipient.wethBalance(), 0, "native output swap fee should not arrive as WETH");
+        assertEq(address(feeRecipient).balance, 0);
+        assertGt(feeRecipient.wethBalance(), 0);
     }
 
     // ==================== V4LE-49: WETH-asset vault positions in a native pool ====================

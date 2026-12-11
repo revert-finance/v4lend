@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity ^0.8.30;
 
+import {NativeAssetLib} from "../shared/NativeAssetLib.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
@@ -233,6 +234,7 @@ contract RevertHookPositionActions is RevertHookActionBase {
 
         // Send leftover tokens and copy config to new position
         _sendLeftoverTokens(tokenId, currency0, currency1, beneficiary);
+        _positionStates[newTokenId].rangeRemintBlock = uint48(block.number);
         _migrateRemintedPosition(tokenId, newTokenId);
 
         emit AutoRange(tokenId, newTokenId, currency0, currency1, amount0, amount1);
@@ -282,6 +284,7 @@ contract RevertHookPositionActions is RevertHookActionBase {
         }
 
         (PoolKey memory poolKey, PositionInfo positionInfo) = positionManager.getPoolAndPositionInfo(tokenId);
+        if (positionInfo.hasSubscriber()) return;
 
         // Collect fees only (no liquidity removal)
         (,, uint256 fees0, uint256 fees1) = _decreaseLiquidity(poolKey, tokenId, true);
@@ -329,8 +332,8 @@ contract RevertHookPositionActions is RevertHookActionBase {
         uint256 reward0 = amount0 * _AUTO_COLLECT_REWARD_BPS / 10000;
         uint256 reward1 = amount1 * _AUTO_COLLECT_REWARD_BPS / 10000;
 
-        if (reward0 > 0) currency0.transfer(recipient, reward0);
-        if (reward1 > 0) currency1.transfer(recipient, reward1);
+        NativeAssetLib.payWrapped(weth, currency0, recipient, reward0);
+        NativeAssetLib.payWrapped(weth, currency1, recipient, reward1);
 
         emit SendRewards(tokenId, currency0, currency1, reward0, reward1, recipient);
         return (amount0 - reward0, amount1 - reward1);

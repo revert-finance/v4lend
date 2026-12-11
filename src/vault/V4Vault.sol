@@ -3,6 +3,7 @@ pragma solidity ^0.8.0;
 
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
+import {LPFeeLibrary} from "@uniswap/v4-core/src/libraries/LPFeeLibrary.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {IPositionManager} from "@uniswap/v4-periphery/src/interfaces/IPositionManager.sol";
 import {Actions} from "@uniswap/v4-periphery/src/libraries/Actions.sol";
@@ -44,6 +45,7 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
     using Math for uint256;
 
     // forge-lint: disable-next-line(unsafe-typecast)
+    uint24 private constant MAX_COLLATERAL_LP_FEE = 10_000;
     uint32 public constant MAX_COLLATERAL_FACTOR_X32 = uint32(Q32 * 90 / 100); // 90%
 
     // forge-lint: disable-next-line(unsafe-typecast)
@@ -910,7 +912,7 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
         if (transformedTokenId != 0) {
             revert TransformNotAllowed();
         }
-        if (liquidatingTokenId != 0 && liquidatingTokenId == params.tokenId) {
+        if (liquidatingTokenId != 0) {
             revert Reentrancy();
         }
 
@@ -924,6 +926,7 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
             revert Unauthorized();
         }
 
+        liquidatingTokenId = params.tokenId;
         LiquidateState memory state;
 
         (state.newDebtExchangeRateX96, state.newLendExchangeRateX96) = _updateGlobalInterest();
@@ -952,8 +955,6 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
                 state.reserveCost, state.newDebtExchangeRateX96, state.newLendExchangeRateX96
             );
         }
-
-        liquidatingTokenId = params.tokenId;
 
         if (state.liquidatorCost > 0) {
             // take value from liquidator
@@ -1370,8 +1371,9 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
 
         (Currency currency0, Currency currency1) = _getPositionTokens(params.tokenId);
         address owner = tokenOwner[params.tokenId];
-        _payLiquidationProceeds(currency0, amount0, received0 - amount0, params.recipient, owner);
+        // Native currency sorts first. Complete both owner remainders before paying its recipient.
         _payLiquidationProceeds(currency1, amount1, received1 - amount1, params.recipient, owner);
+        _payLiquidationProceeds(currency0, amount0, received0 - amount0, params.recipient, owner);
     }
 
     // pays the liquidator's share and hands the remainder to the loan owner. Native ETH is wrapped so a
@@ -1383,9 +1385,6 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
         address recipient,
         address owner
     ) internal {
-        if (share > 0) {
-            currency.transfer(recipient, share);
-        }
         if (remainder > 0) {
             address token = Currency.unwrap(currency);
             if (currency.isAddressZero()) {
@@ -1396,6 +1395,9 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
                 SafeERC20.safeTransfer(IERC20(token), address(liquidationEscrow), remainder);
                 liquidationEscrow.credit(token, owner, remainder);
             }
+        }
+        if (share > 0) {
+            currency.transfer(recipient, share);
         }
     }
 
@@ -1738,7 +1740,10 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
 
     function _checkHookAllowed(uint256 tokenId) internal view {
         (PoolKey memory poolKey,) = positionManager.getPoolAndPositionInfo(tokenId);
-        if (!hookAllowList[address(poolKey.hooks)]) {
+        if (
+            !hookAllowList[address(poolKey.hooks)]
+                || (poolKey.fee != LPFeeLibrary.DYNAMIC_FEE_FLAG && poolKey.fee > MAX_COLLATERAL_LP_FEE)
+        ) {
             revert HookNotAllowed();
         }
     }

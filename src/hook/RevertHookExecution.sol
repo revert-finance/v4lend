@@ -27,14 +27,19 @@ abstract contract RevertHookExecution is RevertHookConfig {
         bool autoExitIsRelative,
         int24 autoExitTickLower,
         int24 autoExitTickUpper
-    ) internal override {
+    ) internal override duringAutomation returns (bool deferred) {
+        // A subscription added after arming makes the fired action ineligible.
+        if (positionManager.positionInfo(tokenId).hasSubscriber()) {
+            emit SubscribedTriggerSkipped(tokenId);
+            return false;
+        }
         if (PositionModeFlags.hasAutoExit(modeFlags)) {
             int24 exitTick = _calculateExitTick(
                 tokenId, isUpperTrigger, autoExitIsRelative, autoExitTickLower, autoExitTickUpper
             );
             if (tick == exitTick) {
                 _handleAutoExit(poolKey, tokenId, isUpperTrigger);
-                return;
+                return false;
             }
         }
 
@@ -42,18 +47,16 @@ abstract contract RevertHookExecution is RevertHookConfig {
         bool hasAutoLeverage = PositionModeFlags.hasAutoLeverage(modeFlags);
 
         if (hasAutoRange && hasAutoLeverage) {
-            _handleAutoRangeOrLeverage(poolKey, tokenId, isUpperTrigger);
-            return;
+            return _handleAutoRangeOrLeverage(poolKey, tokenId, isUpperTrigger);
         }
 
         if (hasAutoRange) {
-            _handleAutoRange(poolKey, tokenId);
-            return;
+            return _handleAutoRange(poolKey, tokenId);
         }
 
         if (hasAutoLeverage) {
             _handleAutoLeverage(poolKey, tokenId, isUpperTrigger);
-            return;
+            return false;
         }
 
         if (PositionModeFlags.hasAutoLend(modeFlags)) {
@@ -126,12 +129,13 @@ abstract contract RevertHookExecution is RevertHookConfig {
         }
     }
 
-    function _handleAutoRange(PoolKey memory poolKey, uint256 tokenId) internal {
+    function _handleAutoRange(PoolKey memory poolKey, uint256 tokenId) internal returns (bool deferred) {
+        if (_positionStates[tokenId].rangeRemintBlock == block.number) return true;
         // Skip a position whose NFT no longer exists so a dead trigger cannot revert the swap (H-2);
         // the fired node was already popped, so it will not be revisited.
         (address owner, bool exists) = _tryGetOwner(tokenId, false);
         if (!exists) {
-            return;
+            return false;
         }
         // @custom:accepted-risk AUDIT-ACCEPTED-HOOK-TRIGGER-CONSUME
         // Triggers are consumed before action execution. Failed actions emit recovery
@@ -162,7 +166,7 @@ abstract contract RevertHookExecution is RevertHookConfig {
         }
     }
 
-    function _handleAutoRangeOrLeverage(PoolKey memory poolKey, uint256 tokenId, bool isUpperTrigger) internal {
+    function _handleAutoRangeOrLeverage(PoolKey memory poolKey, uint256 tokenId, bool isUpperTrigger) internal returns (bool deferred) {
         PositionConfig storage config = _positionConfigs[tokenId];
         (, PositionInfo posInfo) = positionManager.getPoolAndPositionInfo(tokenId);
 
@@ -174,13 +178,13 @@ abstract contract RevertHookExecution is RevertHookConfig {
 
         if (isUpperTrigger) {
             if (rangeUpper <= leverageUpper) {
-                _handleAutoRange(poolKey, tokenId);
+                return _handleAutoRange(poolKey, tokenId);
             } else {
                 _handleAutoLeverage(poolKey, tokenId, isUpperTrigger);
             }
         } else {
             if (rangeLower >= leverageLower) {
-                _handleAutoRange(poolKey, tokenId);
+                return _handleAutoRange(poolKey, tokenId);
             } else {
                 _handleAutoLeverage(poolKey, tokenId, isUpperTrigger);
             }
@@ -201,11 +205,12 @@ abstract contract RevertHookExecution is RevertHookConfig {
         );
     }
 
-    function autoLendForceExit(uint256 tokenId) external payable {
+    function autoLendForceExit(uint256 tokenId) external payable duringAutomation {
         _delegatecallPassthrough(address(autoLendActions), abi.encodeCall(autoLendActions.autoLendForceExit, (tokenId)));
     }
 
     function autoCollect(uint256[] calldata tokenIds) external payable {
+        if (_actionActive) revert AutomationActionActive();
         _delegatecallPositionActionsPassthrough(abi.encodeCall(positionActions.autoCollect, (tokenIds)));
     }
 
@@ -241,7 +246,7 @@ abstract contract RevertHookExecution is RevertHookConfig {
         return bytes("");
     }
 
-    function _executeAutoCollect(uint256 tokenId, address caller) internal {
+    function _executeAutoCollect(uint256 tokenId, address caller) internal duringAutomation {
         if (!_tryDelegatecallPositionActions(abi.encodeCall(positionActions.executeAutoCollect, (tokenId, caller)))) {
             _emitActionFailed(tokenId, Mode.AUTO_COLLECT);
         }

@@ -28,7 +28,7 @@ abstract contract RevertHookImmediate is RevertHookViews {
         bool autoExitIsRelative,
         int24 autoExitTickLower,
         int24 autoExitTickUpper
-    ) internal virtual;
+    ) internal virtual returns (bool deferred);
 
     function _handleAutoLeverage(PoolKey memory poolKey, uint256 tokenId, bool isUpperTrigger) internal virtual;
 
@@ -119,7 +119,7 @@ abstract contract RevertHookImmediate is RevertHookViews {
         PositionConfig storage config = _positionConfigs[tokenId];
         PoolId poolId = poolKey.toId();
         _consumeImmediateTrigger(tokenId, poolId, isUpperTrigger, tick);
-        _dispatchAutomationAction(
+        bool deferred = _dispatchAutomationAction(
             poolKey,
             tokenId,
             config.modeFlags,
@@ -129,9 +129,10 @@ abstract contract RevertHookImmediate is RevertHookViews {
             config.autoExitTickLower,
             config.autoExitTickUpper
         );
+        if (deferred) revert InvalidConfig();
     }
 
-    function _executeImmediateAutoLeverageUnlocked(uint256 tokenId, bool isUpperTrigger) internal {
+    function _executeImmediateAutoLeverageUnlocked(uint256 tokenId, bool isUpperTrigger) internal duringAutomation {
         (PoolKey memory poolKey,) = positionManager.getPoolAndPositionInfo(tokenId);
         _handleAutoLeverage(poolKey, tokenId, isUpperTrigger);
     }

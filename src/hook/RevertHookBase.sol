@@ -89,10 +89,6 @@ abstract contract RevertHookBase is RevertHookLookupBase, BaseHook, IUnlockCallb
         return poolManager;
     }
 
-    function _getPositionValueNative(uint256 tokenId) internal view returns (uint256 value) {
-        (value,,,) = v4Oracle.getValue(tokenId, address(0));
-    }
-
     /// @dev Delegatecalls a sidecar, bubbling its revert data; returns the raw return data so
     ///      callers that need a result can decode it without duplicating this routine.
     function _delegatecallPassthrough(address target, bytes memory data) internal returns (bytes memory returndata) {

@@ -56,7 +56,19 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
     ///         to keep the hook's own bytecode under the EIP-170 limit. Pure validation: no state
     ///         is written, so a direct call is harmless.
     function validatePositionConfig(uint256 tokenId, PositionConfig calldata config) external view {
+        if (_getOwner(tokenId, true) != msg.sender) {
+            revert Unauthorized();
+        }
+
+        if (!PositionModeFlags.isNone(config.modeFlags)) {
+            (uint256 value,,,) = v4Oracle.getValue(tokenId, address(0));
+            if (value < _minPositionValueNative) {
+                revert PositionValueTooLow();
+            }
+        }
+
         (PoolKey memory poolKey, PositionInfo positionInfo) = positionManager.getPoolAndPositionInfo(tokenId);
+        if (!PositionModeFlags.isNone(config.modeFlags) && positionInfo.hasSubscriber()) revert SubscribedPosition();
         _validateTickAlignedConfig(config, poolKey.tickSpacing);
         _validateModeFlags(config.modeFlags, tokenId, poolKey);
         _validateRangeConfig(poolKey.tickSpacing, positionInfo.tickLower(), positionInfo.tickUpper(), config);
@@ -198,10 +210,10 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
 
         address feeRecipient = hookFeeController.protocolFeeRecipient();
         if (take0 > 0) {
-            poolManager.take(key.currency0, feeRecipient, take0);
+            NativeAssetLib.takeWrapped(poolManager, weth, key.currency0, feeRecipient, take0);
         }
         if (take1 > 0) {
-            poolManager.take(key.currency1, feeRecipient, take1);
+            NativeAssetLib.takeWrapped(poolManager, weth, key.currency1, feeRecipient, take1);
         }
         emit SendProtocolFee(tokenId, key.currency0, key.currency1, take0, take1, feeRecipient);
 
@@ -283,11 +295,11 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
             Currency lendCurrency = Currency.wrap(autoLendToken);
             uint256 redeemedAmount = IERC4626(state.autoLendVault).redeem(shares, address(this), address(this));
             (, uint256 protocolFee) = _processLendingGain(redeemedAmount, autoLendAmount);
-            NativeAssetLib.unwrapIfNative(weth, lendCurrency, redeemedAmount);
             _resetAutoLendState(tokenId);
             _disablePosition(tokenId);
-            _sendLendingProtocolFee(tokenId, poolKey, lendCurrency, protocolFee);
-            _sendLeftoverTokens(tokenId, poolKey.currency0, poolKey.currency1, owner);
+            Currency payout = lendCurrency.isAddressZero() ? Currency.wrap(address(weth)) : lendCurrency;
+            _sendLendingProtocolFee(tokenId, poolKey, lendCurrency, payout, protocolFee);
+            if (redeemedAmount > protocolFee) payout.transfer(owner, redeemedAmount - protocolFee);
 
             emit AutoLendForceExit(tokenId, lendCurrency, redeemedAmount, shares);
             return;
@@ -454,7 +466,7 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
             _disablePosition(tokenId);
             emit HookActionFailed(tokenId, Mode.AUTO_LEND);
         }
-        _sendLendingProtocolFee(tokenId, poolKey, lendCurrency, protocolFee);
+        _sendLendingProtocolFee(tokenId, poolKey, lendCurrency, lendCurrency, protocolFee);
         _sendLeftoverTokens(tokenId, poolKey.currency0, poolKey.currency1, beneficiary);
 
         emit AutoLendWithdraw(tokenId, lendCurrency, redeemedAmount, shares);
@@ -480,12 +492,13 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
         uint256 tokenId,
         PoolKey memory poolKey,
         Currency lendCurrency,
+        Currency payout,
         uint256 protocolFee
     ) internal {
         if (protocolFee == 0) return;
 
         address protocolFeeRecipient = hookFeeController.protocolFeeRecipient();
-        lendCurrency.transfer(protocolFeeRecipient, protocolFee);
+        NativeAssetLib.payWrapped(weth, payout, protocolFeeRecipient, protocolFee);
 
         bool isToken0 = poolKey.currency0 == lendCurrency;
         emit SendProtocolFee(

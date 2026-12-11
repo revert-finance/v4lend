@@ -2,12 +2,28 @@
 pragma solidity ^0.8.0;
 
 import {Currency, CurrencyLibrary} from "@uniswap/v4-core/src/types/Currency.sol";
+import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {IWETH9} from "@uniswap/v4-periphery/src/interfaces/external/IWETH9.sol";
 
 /// @title NativeAssetLib
 /// @notice Shared ETH/WETH helpers for contracts that need to bridge native and wrapped-native flows
 library NativeAssetLib {
     using CurrencyLibrary for Currency;
+
+    function payWrapped(IWETH9 weth, Currency currency, address recipient, uint256 amount) internal {
+        if (amount != 0) Currency.wrap(wrapIfNative(weth, currency, amount)).transfer(recipient, amount);
+    }
+
+    function takeWrapped(IPoolManager manager, IWETH9 weth, Currency currency, address recipient, uint256 amount)
+        internal
+    {
+        if (currency.isAddressZero()) {
+            manager.take(currency, address(this), amount);
+            payWrapped(weth, currency, recipient, amount);
+        } else {
+            manager.take(currency, recipient, amount);
+        }
+    }
 
     function nativeValue(Currency token0, Currency token1, uint256 amount0, uint256 amount1)
         internal
