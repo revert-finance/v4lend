@@ -105,19 +105,21 @@ contract RevertHookSwapActions is RevertHookState {
                 (amountIn,, zeroForOne,) =
                     calculator.calculateSamePool(pool, tickLower, tickUpper, amount0, amount1, outputFeePips);
             }
-            return (amountIn, zeroForOne);
+        } else {
+            (amountIn,, zeroForOne) = calculator.calculateSimple(
+                positionSqrtPriceX96,
+                ILiquidityCalculator.V4PoolInfo({
+                    poolMgr: poolManager, poolIdentifier: swapPoolId, tickSpacing: swapPool.tickSpacing
+                }),
+                tickLower,
+                tickUpper,
+                amount0,
+                amount1,
+                uint24(hookFeeController.swapFeeBps(swapPoolId, uint8(mode))) * 100
+            );
         }
-        (amountIn,, zeroForOne) = calculator.calculateSimple(
-            positionSqrtPriceX96,
-            ILiquidityCalculator.V4PoolInfo({
-                poolMgr: poolManager, poolIdentifier: swapPoolId, tickSpacing: swapPool.tickSpacing
-            }),
-            tickLower,
-            tickUpper,
-            amount0,
-            amount1,
-            uint24(hookFeeController.swapFeeBps(swapPoolId, uint8(mode))) * 100
-        );
+        uint256 heldInput = zeroForOne ? amount0 : amount1;
+        if (amountIn > heldInput) amountIn = heldInput;
     }
 
     /// @dev Hook-managed swaps may execute in the position pool or through a configured external route.

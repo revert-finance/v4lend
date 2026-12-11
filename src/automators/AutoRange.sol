@@ -65,7 +65,6 @@ contract AutoRange is Automator {
     }
 
     struct ExecuteState {
-        uint160 sqrtPriceX96;
         uint256 amount0;
         uint256 amount1;
         uint256 protocolFee0;
@@ -139,10 +138,9 @@ contract AutoRange is Automator {
         Currency token0 = poolKey.currency0;
         Currency token1 = poolKey.currency1;
 
-        // Reuse the current slot0 for both planning and liquidity math.
         ExecuteState memory state;
         int24 currentTick;
-        (state.sqrtPriceX96, currentTick,,) = StateLibrary.getSlot0(poolManager, PoolIdLibrary.toId(poolKey));
+        (, currentTick,,) = StateLibrary.getSlot0(poolManager, PoolIdLibrary.toId(poolKey));
         int24 tickLower = positionInfo.tickLower();
         int24 tickUpper = positionInfo.tickUpper();
 
@@ -208,8 +206,7 @@ contract AutoRange is Automator {
             state.amount0,
             state.amount1,
             state.protocolFee0,
-            state.protocolFee1,
-            state.sqrtPriceX96
+            state.protocolFee1
         );
 
         _finalizeRangeChange(
@@ -293,10 +290,9 @@ contract AutoRange is Automator {
         uint256 amount0,
         uint256 amount1,
         uint256 protocolFee0,
-        uint256 protocolFee1,
-        uint160 sqrtPriceX96
+        uint256 protocolFee1
     ) internal returns (uint256 newTokenId) {
-        uint128 liquidity = _calculateLiquidity(sqrtPriceX96, tickLower, tickUpper, amount0, amount1);
+        uint128 liquidity = _calculateLiquidity(tickLower, tickUpper, poolKey, amount0, amount1);
         if (liquidity == 0) {
             revert NoLiquidity();
         }
