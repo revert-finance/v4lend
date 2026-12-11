@@ -7,6 +7,20 @@ import {V4VaultLocalBase} from "test/vault/support/V4VaultLocalBase.sol";
 /// @notice Regression tests for the external-audit V4Vault findings that need no oracle price model
 ///         (the mock oracle's position value is set directly).
 contract V4VaultAuditFixesTest is V4VaultLocalBase {
+    function testStaticCollateralFeeCeiling() public {
+        poolKey.fee = 10_000;
+        poolManager.initialize(poolKey, 1 << 96);
+        _createLoan(10e18);
+        poolKey.fee++;
+        poolManager.initialize(poolKey, 1 << 96);
+        vm.expectPartialRevert(bytes4(keccak256("HookNotAllowed()")));
+        this.createLoanAtConfiguredFee();
+    }
+
+    function createLoanAtConfiguredFee() external returns (uint256) {
+        return _createLoan(10e18);
+    }
+
     // ==================== V4LE-18: no self-liquidation ====================
 
     /// @dev Reserve-backed band: debt <= fullValue < debt * 1.10, so the liquidator pays fullValue - 10% of

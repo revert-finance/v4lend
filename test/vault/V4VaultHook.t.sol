@@ -2449,6 +2449,7 @@ contract V4VaultHookTest is V4ForkTestBase {
 
         uint256 steps;
         while (currentTick > targetTick && steps < maxSteps) {
+            vm.roll(vm.getBlockNumber() + 1);
             _swapExactInputSingle(hookedPoolKey, true, amountInPerSwap, 0);
             (, currentTick,,) = StateLibrary.getSlot0(poolManager, PoolIdLibrary.toId(hookedPoolKey));
             unchecked {

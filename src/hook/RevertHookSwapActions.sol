@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity ^0.8.30;
 
+import {IWETH9} from "@uniswap/v4-periphery/src/interfaces/external/IWETH9.sol";
+import {NativeAssetLib} from "../shared/NativeAssetLib.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
+import {TransientStateLibrary} from "@uniswap/v4-core/src/libraries/TransientStateLibrary.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {IPoolManager, SwapParams} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
@@ -46,6 +49,9 @@ contract RevertHookSwapActions is RevertHookState {
         if (address(this) == _selfAddress) {
             revert Unauthorized();
         }
+        if (TransientStateLibrary.currencyDelta(poolManager, address(positionManager), currency0) != 0
+            || TransientStateLibrary.currencyDelta(poolManager, address(positionManager), currency1) != 0) return false;
+
         bool removing = uint8(actions[0]) == uint8(Actions.DECREASE_LIQUIDITY);
         uint256 offset = removing ? 1 : 0;
         bytes memory actionsWithSweep = removing ? abi.encodePacked(uint8(Actions.INCREASE_LIQUIDITY), actions) : actions;
@@ -120,7 +126,7 @@ contract RevertHookSwapActions is RevertHookState {
     /// Within those bounds there is no amountOutMin floor by default (unlike the standalone automators'
     /// _routerSwapWithSlippageCheck), though owners can configure a tighter per-swap price bound.
     /// The assumptions and worst case behind that decision are stated at the accepted-risk marker below.
-    function executeSwap(PoolKey memory poolKey, bool zeroForOne, uint256 amountIn, uint256 tokenId, Mode mode)
+    function executeSwap(PoolKey memory poolKey, bool zeroForOne, uint256 amountIn, uint256 tokenId, Mode mode, IWETH9 weth)
         external
         returns (BalanceDelta delta)
     {
@@ -190,7 +196,7 @@ contract RevertHookSwapActions is RevertHookState {
         });
 
         try poolManager.swap(poolKey, params, "") returns (BalanceDelta result) {
-            delta = _settleSwapDeltas(poolKey, result, tokenId, mode);
+            delta = _settleSwapDeltas(poolKey, result, tokenId, mode, weth);
             uint256 actualSwapped = uint256(int256(-(zeroForOne ? result.amount0() : result.amount1())));
             if (actualSwapped < amountIn) {
                 emit HookSwapPartial(tokenId, zeroForOne, amountIn, actualSwapped);
@@ -203,7 +209,7 @@ contract RevertHookSwapActions is RevertHookState {
         }
     }
 
-    function _settleSwapDeltas(PoolKey memory poolKey, BalanceDelta delta, uint256 tokenId, Mode mode)
+    function _settleSwapDeltas(PoolKey memory poolKey, BalanceDelta delta, uint256 tokenId, Mode mode, IWETH9 weth)
         internal
         returns (BalanceDelta adjustedDelta)
     {
@@ -225,7 +231,7 @@ contract RevertHookSwapActions is RevertHookState {
                 poolManager.take(poolKey.currency0, address(this), netAmount0);
             }
             if (protocolFee0 > 0) {
-                poolManager.take(poolKey.currency0, protocolFeeRecipient, protocolFee0);
+                NativeAssetLib.takeWrapped(poolManager, weth, poolKey.currency0, protocolFeeRecipient, protocolFee0);
                 // forge-lint: disable-next-line(unsafe-typecast)
                 delta0 = int128(int256(netAmount0));
             }
@@ -241,7 +247,7 @@ contract RevertHookSwapActions is RevertHookState {
                 poolManager.take(poolKey.currency1, address(this), netAmount1);
             }
             if (protocolFee1 > 0) {
-                poolManager.take(poolKey.currency1, protocolFeeRecipient, protocolFee1);
+                NativeAssetLib.takeWrapped(poolManager, weth, poolKey.currency1, protocolFeeRecipient, protocolFee1);
                 // forge-lint: disable-next-line(unsafe-typecast)
                 delta1 = int128(int256(netAmount1));
             }

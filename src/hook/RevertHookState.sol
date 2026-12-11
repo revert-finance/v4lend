@@ -13,6 +13,20 @@ import {RevertHookAccess} from "./RevertHookAccess.sol";
 /// @notice Abstract contract containing all state variables, enums, structs, and events for RevertHook
 /// @dev This contract separates state from logic to improve code organization
 abstract contract RevertHookState is RevertHookAccess {
+    event SubscribedTriggerSkipped(uint256 indexed tokenId);
+
+    error SubscribedPosition();
+    error AutomationActionActive();
+
+    bool internal transient _actionActive;
+
+    modifier duringAutomation() {
+        if (_actionActive) revert AutomationActionActive();
+        _actionActive = true;
+        _;
+        _actionActive = false;
+    }
+
     // ==================== Enums ====================
 
     enum Mode {
@@ -48,6 +62,7 @@ abstract contract RevertHookState is RevertHookAccess {
         uint256 autoLendAmount;
         address autoLendVault;
         int24 autoLeverageBaseTick; // Base tick for auto-leverage triggers (triggers at baseTick ± 10 * tickSpacing)
+        uint48 rangeRemintBlock;
     }
 
     /// @notice Carried fee accounting retained for valuation, migration and defensive recovery.

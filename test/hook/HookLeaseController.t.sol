@@ -374,6 +374,16 @@ contract HookLeaseControllerTest is BaseTest {
 
     // ==================== Configuration ====================
 
+    function testV4LE4_NormalFeeBound() public {
+        HookLeaseController.PoolLeaseConfig memory config = _defaultConfig();
+        config.normalLpFee = 10_001;
+        vm.expectRevert(HookLeaseController.InvalidConfig.selector);
+        leaseController.configurePool(leasePoolKey, config);
+        vm.expectRevert(HookLeaseController.InvalidConfig.selector);
+        leaseController.setNormalLpFee(leasePoolKey, 10_001);
+        leaseController.setNormalLpFee(leasePoolKey, 10_000);
+    }
+
     function testConfigureRejectsControllerAsProtocolFeeRecipient() public {
         HookLeaseController.PoolLeaseConfig memory config = _defaultConfig();
         config.protocolFeeRecipient = address(leaseController);

@@ -513,18 +513,17 @@ contract RevertHookTest is BaseTest {
         assertLe(currentTick, exitConfig.autoExitTickLower, "Single swap should cross all configured lower triggers");
 
         uint256 remintedTokenId = nextTokenIdBefore;
+        assertEq(positionManager.nextTokenId(), remintedTokenId + 1, "Only one range remint in this block");
+        vm.roll(vm.getBlockNumber() + 1);
+        swapRouter.swapExactTokensForTokens(1e14, 0, true, poolKey, Constants.ZERO_BYTES, address(this), block.timestamp);
         uint256 remintedTokenId2 = nextTokenIdBefore + 1;
-        assertEq(
-            positionManager.nextTokenId(),
-            nextTokenIdBefore + 2,
-            "Single swap should chain into a second auto-range remint"
-        );
+        assertEq(positionManager.nextTokenId(), remintedTokenId2 + 1, "Deferred range remint should resume");
 
         assertEq(positionManager.getPositionLiquidity(token2Id), 0, "Original AUTO_RANGE token should be emptied");
         assertEq(
             positionManager.getPositionLiquidity(remintedTokenId),
             0,
-            "First AUTO_RANGE remint should be consumed again in the same swap"
+            "First AUTO_RANGE remint should be consumed in the following block"
         );
         assertGt(
             positionManager.getPositionLiquidity(remintedTokenId2),
@@ -583,7 +582,7 @@ contract RevertHookTest is BaseTest {
             }
         }
 
-        assertEq(matchedEvents, 4, "Single swap should execute the full chained action sequence");
+        assertEq(matchedEvents, 4, "Crossed actions should complete after the deferred remint");
         assertEq(hookActionFailedCount, 0, "Chained action execution should not emit HookActionFailed");
         _verifyNoLeftoverBalances("single-swap action cascade");
 
@@ -2370,6 +2369,10 @@ contract RevertHookTest is BaseTest {
 
         _moveTickDownUntil(tickLower3 - poolKey.tickSpacing, 2e16, 160);
 
+        // Let the walk finish any range trigger deferred on the replacement.
+        vm.roll(vm.getBlockNumber() + 1);
+        swapRouter.swapExactTokensForTokens(1e14, 0, true, poolKey, Constants.ZERO_BYTES, address(this), block.timestamp);
+
         (uint160 forwardPoolSqrtAfter, int24 forwardPoolTickAfter,,) =
             StateLibrary.getSlot0(poolManager, nonHookedPoolKey.toId());
 
@@ -2922,6 +2925,7 @@ contract RevertHookTest is BaseTest {
 
         // Swap up to hit the absolute exit tick on the upper side
         // We need to swap enough to reach the exit tick
+        vm.roll(vm.getBlockNumber() + 1);
         uint256 exitAmountIn = 10e17;
         BalanceDelta swapDelta2 = swapRouter.swapExactTokensForTokens({
             amountIn: exitAmountIn,
@@ -4232,6 +4236,46 @@ contract RevertHookTest is BaseTest {
         );
 
         _verifyNoLeftoverBalances("C|R|L coverage");
+    }
+
+    function testRangeReplacementWaitsUntilNextBlockForAnotherRemint() public {
+        IERC721(address(positionManager)).setApprovalForAll(address(hook), true);
+        hook.setMaxTicksFromOracle(1000);
+        uint256 replacement = positionManager.nextTokenId();
+        testBasicAutoRange();
+
+        (, PositionInfo info) = positionManager.getPoolAndPositionInfo(replacement);
+        _moveTickUpUntil(info.tickUpper() + poolKey.tickSpacing, 2e16, 120);
+        assertEq(positionManager.nextTokenId(), replacement + 1);
+        assertGt(positionManager.getPositionLiquidity(replacement), 0);
+
+        vm.roll(vm.getBlockNumber() + 1);
+        swapRouter.swapExactTokensForTokens(1e14, 0, false, poolKey, Constants.ZERO_BYTES, address(this), block.timestamp);
+        assertEq(positionManager.nextTokenId(), replacement + 2);
+    }
+
+    function testCollectionWaitsForFlatPositionManagerDelta() public {
+        uint128 liquidity = _setupAutoCollectTest(RevertHookState.AutoCollectMode.AUTO_COLLECT);
+        bytes32 deltaSlot = keccak256(abi.encode(address(positionManager), currency1));
+        vm.mockCall(address(poolManager), abi.encodeWithSignature("exttload(bytes32)", deltaSlot), abi.encode(int256(1)));
+        uint256[] memory ids = new uint256[](1);
+        ids[0] = token2Id;
+        hook.autoCollect(ids);
+        assertEq(positionManager.getPositionLiquidity(token2Id), liquidity);
+        vm.clearMockedCalls();
+        hook.autoCollect(ids);
+        assertGt(positionManager.getPositionLiquidity(token2Id), liquidity);
+    }
+
+    function testV4LE3810_SubscribedPositionCannotArm() public {
+        (, PositionInfo info) = positionManager.getPoolAndPositionInfo(token2Id);
+        PositionInfo subscribed = PositionInfo.wrap(PositionInfo.unwrap(info) | 1);
+        vm.mockCall(address(positionManager), abi.encodeCall(IPositionManager.getPoolAndPositionInfo, (token2Id)),
+            abi.encode(poolKey, subscribed));
+        RevertHookState.PositionConfig memory config = _buildNonVaultModeConfig(PositionModeFlags.MODE_AUTO_EXIT, false, true,
+            tickLower2 - poolKey.tickSpacing, type(int24).max);
+        vm.expectRevert(RevertHookState.SubscribedPosition.selector);
+        hook.setPositionConfig(token2Id, config);
     }
 
     function _buildNonVaultModeConfig(
