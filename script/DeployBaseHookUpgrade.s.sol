@@ -25,21 +25,6 @@ import {IPositionManager} from "@uniswap/v4-periphery/src/interfaces/IPositionMa
 import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
 import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 
-/// @dev A vault with liquidation escrow may still predate the dripper registry.
-function requireLiquidationDripperRegistry(V4Vault vault, address oldHook) view {
-    (bool ok, bytes memory data) =
-        address(vault).staticcall(abi.encodeCall(vault.liquidationDrippers, (oldHook)));
-    require(ok && data.length == 32, "DeployBaseHookUpgrade: redeploy dripper-capable vault first");
-}
-
-/// @dev Retire permissions for new collateral while preserving checkpoints for outstanding legacy loans.
-function rotateVaultHooks(V4Vault vault, address oldHook, address newHook, address newController) {
-    vault.setHookAllowList(newHook, true);
-    vault.setLiquidationDripper(newHook, newController);
-    vault.setHookAllowList(oldHook, false);
-    vault.setTransformer(oldHook, false);
-}
-
 /// @notice Deploys the corrected RevertHook stack against the existing funded
 /// Base vault. Positions on the old hook remain untouched; the old hook and V4Utils are
 /// de-allowlisted from the vault.
@@ -130,7 +115,6 @@ contract DeployBaseHookUpgrade is Script {
         }
         require(oldHook != address(0), "DeployBaseHookUpgrade: OLD_HOOK not set");
         require(oldV4Utils != address(0), "DeployBaseHookUpgrade: OLD_V4UTILS not set");
-        requireLiquidationDripperRegistry(vault, oldHook);
         // The old hook must be the one the vault currently trusts; anything else is a typo.
         require(vault.hookAllowList(oldHook), "DeployBaseHookUpgrade: OLD_HOOK not allowlisted on vault");
         require(oldV4Utils.code.length > 0, "DeployBaseHookUpgrade: OLD_V4UTILS has no code");
@@ -250,7 +234,9 @@ contract DeployBaseHookUpgrade is Script {
         // the vault (audit L-09).
         require(oldHook != address(revertHook), "DeployBaseHookUpgrade: OLD_HOOK is the new hook");
         require(oldV4Utils != address(v4Utils), "DeployBaseHookUpgrade: OLD_V4UTILS is the new V4Utils");
-        rotateVaultHooks(vault, oldHook, address(revertHook), address(auctionController));
+        vault.setHookAllowList(address(revertHook), true);
+        vault.setHookAllowList(oldHook, false);
+        vault.setTransformer(oldHook, false);
         vault.setTransformer(oldV4Utils, false);
 
         vm.stopBroadcast();

@@ -27,10 +27,6 @@ import {IV4Oracle} from "../oracle/interfaces/IV4Oracle.sol";
 import {IInterestRateModel} from "./interfaces/IInterestRateModel.sol";
 import {Constants} from "../shared/Constants.sol";
 
-interface ILiquidationDripper {
-    function checkpointLiquidation(PoolKey calldata key) external;
-}
-
 /// @title Revert Lend Vault for token lending / borrowing using Uniswap V4 LP positions as collateral
 /// @notice The vault manages ONE ERC20 (eg. USDC) asset for lending / borrowing, but collateral positions can be composed of any 2 tokens configured each with a collateralFactor > 0
 /// @dev Vault implements IERC4626 Vault Standard and is itself an ERC20 which represents shares of the total lending pool
@@ -135,7 +131,6 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
     event SetTokenConfig(address token, uint32 collateralFactorX32, uint32 collateralValueLimitFactorX32);
 
     event SetEmergencyAdmin(address emergencyAdmin);
-    event SetLiquidationDripper(address indexed hook, address indexed dripper);
     event SetHookAllowList(address hook, bool isAllowed);
 
     // configured tokens
@@ -234,7 +229,6 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
 
     // address which can call special emergency actions without timelock
     address public emergencyAdmin;
-    mapping(address hook => address dripper) public override liquidationDrippers;
 
     // At most eight independently approved standalone automators follow a remint.
     mapping(address => mapping(uint256 => address[])) private remintTargets;
@@ -977,15 +971,6 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
         }
 
         liquidatingTokenId = params.tokenId;
-        (PoolKey memory key,) = positionManager.getPoolAndPositionInfo(params.tokenId);
-        if (key.fee == LPFeeLibrary.DYNAMIC_FEE_FLAG) {
-            address dripper = liquidationDrippers[address(key.hooks)];
-            if (dripper != address(0)) {
-                // Price this collateral only after the registered controller has had its distribution
-                // checkpoint. A caller cannot skip it by starving the nested call of gas.
-                ILiquidationDripper(dripper).checkpointLiquidation(key);
-            }
-        }
         LiquidateState memory state;
 
         (state.newDebtExchangeRateX96, state.newLendExchangeRateX96) = _updateGlobalInterest();
@@ -1212,12 +1197,6 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
     function setHookAllowList(address hook, bool isAllowed) external onlyOwner {
         hookAllowList[hook] = isAllowed;
         emit SetHookAllowList(hook, isAllowed);
-    }
-
-    function setLiquidationDripper(address hook, address dripper) external override onlyOwner {
-        if (dripper != address(0) && dripper.code.length == 0) revert InvalidConfig();
-        liquidationDrippers[hook] = dripper;
-        emit SetLiquidationDripper(hook, dripper);
     }
 
     /// @notice Updates emergency admin address (onlyOwner)

@@ -1,10 +1,10 @@
 # Final Cantina Medium launch scope
 
-**46 in scope and 24 left open** across 70 confirmed Medium findings. The 46 include six addressed in the draft stack, two reported paths covered by the High fixes, and 38 additional outcomes included for review in the consolidated launch PR.
+**45 in scope and 25 left open** across 70 confirmed Medium findings. The 45 include six addressed in the draft stack, two reported paths covered by the High fixes, and 37 additional outcomes included for review in the consolidated launch PR.
 
 Baseline: audited commit `f6d0fb4` with the changes from PRs #95, #96 and #97 consolidated in [launch PR #98](https://github.com/revert-finance/v4lend/pull/98). Launch uses one-shot execution, explicit rearming, preservation of unfired stops, and fee shutdown after the last trigger is consumed. A crossing with insufficient gas for its first action reverts. If an earlier action ran, the walk preserves the remaining triggers for the next funded crossing.
 
-## Left open (24)
+## Left open (25)
 
 The launch owner must verify each stated exclusion or precision bound. If it cannot be enforced, the finding becomes a release blocker for the affected feature.
 
@@ -24,6 +24,7 @@ The launch owner must verify each stated exclusion or precision bound. If it can
 | [V4LE-794](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/794) | A mid-swap removal can fail on temporarily unsettled reserves. Accept a missed one-shot action and owner rearming. |
 | [V4LE-829](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/829) | Keep the minimum loan size. A borrower may have to repay manually when partial deleverage would leave a smaller residual debt. |
 | [V4LE-961](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/961) | Accept lower triggers firing up to one tick spacing early. Disclose bucket-level timing. |
+| [V4LE-1121](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/1121) | Liquidation eligibility excludes undistributed auction and lease proceeds to avoid making the health check depend on a controller call. A borrower near the threshold can be liquidated before distribution would have restored health. |
 | [V4LE-1146](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/1146) | Verify that each approved feed and token-decimal combination retains enough square-root precision under stress. |
 | [V4LE-1181](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/1181) | Accept an occasional missed boundary remint and explicit rearming. The selected rollback and protection fixes limit the effect without adding planner work. |
 | [V4LE-1424](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/1424) | Defer the same boundary planner change as 1181. Atomic rollback (6543) and preservation of unfired stops (307) remain required and must be verified together. |
@@ -53,7 +54,7 @@ The launch owner must verify each stated exclusion or precision bound. If it can
 | [V4LE-2147](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/2147) | #95 pays native hook proceeds in WETH, removing the reported payout callback into the trigger walk. Broader callback safety still depends on supported tokens, routes and hooks. |
 | [V4LE-3410](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/3410) | #95 pays collection rewards in WETH in native pools. The reported native reward callback therefore cannot reprice the reinvestment through that payout. |
 
-## Additional outcomes required for launch (38)
+## Additional outcomes required for launch (37)
 
 | Finding | Launch scope |
 |---|---|
@@ -75,7 +76,6 @@ The launch owner must verify each stated exclusion or precision bound. If it can
 | [V4LE-787](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/787) | Require the AUTO_COLLECT flag before permissionless collection and keeper payment. Test removing just that flag while another mode stays enabled. |
 | [V4LE-842](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/842) | Preserve the separately armed AutoExit when standalone AutoRange replaces vault collateral, with owner authorization. |
 | [V4LE-875](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/875) | The bisection quote can traverse enough empty bitmap words to block a crossing swap. Bound total reads and measure worst-case batches before permissionless launch. |
-| [V4LE-1121](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/1121) | Account for vested proceeds when deciding whether a position is liquidatable. Verify that unhealthy loans can still be liquidated. |
 | [V4LE-1137](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/1137) | Bind each bid to its intended epoch and reject stale bids at inclusion. |
 | [V4LE-1214](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/1214) | Reject fresh deposits when prior losses have reduced the lender exchange rate below reliable precision. Test the threshold and continued redemption. The guard limits recapitalization and does not restore impaired claims. |
 | [V4LE-1376](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/1376) | Check the position pool's oracle window before reinvesting fees even when no swap is planned. This closes the unchecked price path. Verify oracle outages leave balances intact. |
@@ -96,4 +96,4 @@ The launch owner must verify each stated exclusion or precision bound. If it can
 | [V4LE-6521](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/6521) | Bound total initialized-tick traversal on the zero-fee planning path and verify worst-case batch gas. |
 | [V4LE-6543](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/6543) | Roll back the failed range action atomically. Verify unfired stop preservation separately with 307. |
 
-Recorded choices: 1A, 2A, 3B, 4A, 5B, 6B, 7A, 8A; one-shot execution for 9–10; 11ABC, 12A, 13A, 14D, 15D, 16C, 17A, 18ABC and 19B.
+Recorded choices: 1A, 2A, 3B, 4A, 5B, 6B, 7A, 8A; one-shot execution for 9–10; 11ABC, 12A, 13A, 14D, 15D, 16C, 17A, 18BC and 19B.

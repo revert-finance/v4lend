@@ -459,11 +459,6 @@ contract HookLeaseController is HookExecutorRegistry, IHookAuctionController, IU
         amountDonated = abi.decode(result, (uint256));
     }
 
-    /// @notice Distribute earned proceeds before a registered vault values collateral.
-    function checkpointLiquidation(PoolKey calldata key) external nonReentrant duringLiquidationCheckpoint {
-        poolManager.unlock(abi.encode(key));
-    }
-
     /// @dev Unlock callback for drip().
     function unlockCallback(bytes calldata data) external returns (bytes memory) {
         if (msg.sender != address(poolManager)) {
@@ -1085,8 +1080,7 @@ contract HookLeaseController is HookExecutorRegistry, IHookAuctionController, IU
         PoolLeaseState storage state
     ) internal returns (uint256 amountToDonate) {
         uint40 last = state.lastDripTime;
-        bool throttled = last != 0 && block.timestamp < uint256(last) + config.minDripSeconds;
-        if (throttled && !liquidationCheckpoint) {
+        if (last != 0 && block.timestamp < uint256(last) + config.minDripSeconds) {
             return 0;
         }
 
@@ -1101,7 +1095,7 @@ contract HookLeaseController is HookExecutorRegistry, IHookAuctionController, IU
         // 1) old bucket first (so the fresh rent cannot inflate this release), measured from
         //    the pre-touch clock; hasPending implies last != 0 and, since this touch passed the
         //    throttle, elapsed >= minDripSeconds
-        if (!throttled && state.hasPending && !zeroLiquidity) {
+        if (state.hasPending && !zeroLiquidity) {
             uint256 pending = state.pendingDonation;
             uint256 elapsed = block.timestamp - uint256(last);
             if (elapsed > config.dripHorizonSeconds) {
@@ -1155,7 +1149,7 @@ contract HookLeaseController is HookExecutorRegistry, IHookAuctionController, IU
 
         // one shared clock update: throttles the next touch, backs off after failed donates,
         // and advances over zero-liquidity stretches (so they never become catch-up slices)
-        if (!throttled && (fresh != 0 || state.hasPending)) {
+        if (fresh != 0 || state.hasPending) {
             state.lastDripTime = uint40(block.timestamp);
         }
     }
@@ -1172,7 +1166,6 @@ contract HookLeaseController is HookExecutorRegistry, IHookAuctionController, IU
         try this.donateExternal(key, config.auctionCurrency, amount) {
             amountToDonate = amount;
         } catch {
-            if (liquidationCheckpoint) revert LiquidationDistributionFailed();
             emit DonateFailed(poolId, amount);
             return 0;
         }

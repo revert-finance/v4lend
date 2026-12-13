@@ -2,10 +2,6 @@
 pragma solidity ^0.8.30;
 import {HookOwnedControllerBase} from "./HookOwnedControllerBase.sol";
 
-interface IRegisteredHookVaults {
-    function vaults(address vault) external view returns (bool);
-}
-
 /// @notice Governance admits reviewed executors with restricted caller policies.
 /// @dev Do not admit public routers or upgradeable executors. A code hash cannot attest to
 /// mutable proxy implementations or to the executor's authorization semantics: an EIP-1967 proxy
@@ -18,16 +14,6 @@ abstract contract HookExecutorRegistry is HookOwnedControllerBase {
     mapping(address executor => bytes32 codeHash) public admittedExecutorCodeHash;
     event ExecutorAdmissionSet(address indexed executor, bytes32 codeHash);
     error ExecutorHasNoCode();
-
-    bool transient internal liquidationCheckpoint;
-    error LiquidationDistributionFailed();
-
-    modifier duringLiquidationCheckpoint() {
-        if (!IRegisteredHookVaults(hook).vaults(msg.sender)) revert Unauthorized();
-        liquidationCheckpoint = true;
-        _;
-        liquidationCheckpoint = false;
-    }
 
     constructor(address hook_) HookOwnedControllerBase(hook_) {}
 

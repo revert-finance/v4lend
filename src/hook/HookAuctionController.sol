@@ -333,11 +333,6 @@ contract HookAuctionController is HookExecutorRegistry, IHookAuctionController, 
         amountDonated = abi.decode(result, (uint256));
     }
 
-    /// @notice Distribute earned proceeds before a registered vault values collateral.
-    function checkpointLiquidation(PoolKey calldata key) external nonReentrant duringLiquidationCheckpoint {
-        poolManager.unlock(abi.encode(key));
-    }
-
     /// @dev Unlock callback for drip().
     function unlockCallback(bytes calldata data) external returns (bytes memory) {
         if (msg.sender != address(poolManager)) {
@@ -980,7 +975,7 @@ contract HookAuctionController is HookExecutorRegistry, IHookAuctionController, 
         // epochStart and `donated`, so returning early loses nothing; the zero-liquidity parking
         // below is deferred by at most one throttle window, i.e. one bounded slice - exactly the
         // granularity the anti-JIT throttle already accepts.
-        if (!liquidationCheckpoint && auction.lastDripTime != 0 && block.timestamp < uint256(auction.lastDripTime) + config.minDripSeconds) {
+        if (auction.lastDripTime != 0 && block.timestamp < uint256(auction.lastDripTime) + config.minDripSeconds) {
             return 0;
         }
 
@@ -1053,7 +1048,6 @@ contract HookAuctionController is HookExecutorRegistry, IHookAuctionController, 
         try this.donateExternal(key, config.auctionCurrency, amount) {
             amountToDonate = amount;
         } catch {
-            if (liquidationCheckpoint) revert LiquidationDistributionFailed();
             emit DonateFailed(poolId, amount);
             return 0;
         }
