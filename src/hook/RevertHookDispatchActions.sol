@@ -98,6 +98,12 @@ contract RevertHookDispatchActions is RevertHookLookupBase {
         if (!exists || (mode == Mode.AUTO_LEVERAGE && !_vaults[owner]) || (mode == Mode.AUTO_LEND && _vaults[owner])) {
             return DispatchStatus.CONSUMED;
         }
+        // Per-token approval can outlive revocation of operator approval on the old NFT.
+        // Check before moving liquidity, while still allowing outstanding shares to be redeemed.
+        if ((mode == Mode.AUTO_RANGE || (mode == Mode.AUTO_LEND && _positionStates[id].autoLendShares == 0))
+            && !_hasRemintApproval(id)) {
+            return DispatchStatus.CONSUMED;
+        }
         address target;
         bytes memory data;
         if (mode == Mode.AUTO_EXIT) {

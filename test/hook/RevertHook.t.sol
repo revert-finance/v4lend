@@ -3432,22 +3432,58 @@ contract RevertHookTest is BaseTest {
         assertEq(positionManager.getPositionLiquidity(token2Id), 0);
     }
 
-    function testV4LE551_RevokedOperatorApprovalLeavesReplacementDisarmed() public {
+    function testV4LE551_RevokedOperatorPreservesLiquidityAndUnfiredExit() public {
+        hook.setMaxTicksFromOracle(1000);
+        int24 exitTick = tickUpper3 + poolKey.tickSpacing;
+        RevertHookState.PositionConfig memory config = _buildNonVaultModeConfig(
+            PositionModeFlags.MODE_AUTO_RANGE | PositionModeFlags.MODE_AUTO_EXIT,
+            true, true, type(int24).min, exitTick
+        );
+        config.autoRangeUpperLimit = type(int24).max;
+        hook.setPositionConfig(token3Id, config);
+        IERC721(address(positionManager)).setApprovalForAll(address(hook), false);
+        IERC721(address(positionManager)).approve(address(hook), token3Id);
+        uint256 nextId = positionManager.nextTokenId();
+        uint128 liquidity = positionManager.getPositionLiquidity(token3Id);
+        vm.recordLogs();
+        _moveTickDownUntil(tickLower3 - poolKey.tickSpacing, 2e16, 160);
+        assertTrue(_sawHookActionFailed(vm.getRecordedLogs(), token3Id, RevertHookState.Mode.AUTO_RANGE));
+        assertEq(positionManager.nextTokenId(), nextId);
+        assertEq(positionManager.getPositionLiquidity(token3Id), liquidity);
+        _moveTickUpUntil(exitTick, 2e16, 200);
+        assertEq(positionManager.getPositionLiquidity(token3Id), 0, "the original exit still executes");
+    }
+
+    function testV4LE551_RevokedOperatorPreventsNewLendingCycle() public {
         hook.setMaxTicksFromOracle(1000);
         hook.setPositionConfig(token3Id, _buildNonVaultModeConfig(
-            PositionModeFlags.MODE_AUTO_RANGE, true, false, type(int24).min, type(int24).max
+            PositionModeFlags.MODE_AUTO_LEND, false, false, type(int24).min, type(int24).max
         ));
         IERC721(address(positionManager)).setApprovalForAll(address(hook), false);
         IERC721(address(positionManager)).approve(address(hook), token3Id);
-        uint256 replacementId = positionManager.nextTokenId();
+        uint128 liquidity = positionManager.getPositionLiquidity(token3Id);
         vm.recordLogs();
         _moveTickDownUntil(tickLower3 - poolKey.tickSpacing, 2e16, 160);
-        assertGt(positionManager.getPositionLiquidity(replacementId), 0);
-        assertTrue(_sawIndexedTokenEvent(vm.getRecordedLogs(), keccak256("AutomationDisarmed(uint256)"), replacementId));
-        (uint8 flags,,,,,,,,,,,,) = hook.positionConfigs(replacementId);
+        assertTrue(_sawHookActionFailed(vm.getRecordedLogs(), token3Id, RevertHookState.Mode.AUTO_LEND));
+        assertEq(positionManager.getPositionLiquidity(token3Id), liquidity);
+        (,,,, uint256 shares,,,) = hook.positionStates(token3Id);
+        assertEq(shares, 0);
+    }
+
+    function testV4LE551_RevokedOperatorReturnsLentFundsInsteadOfReminting() public {
+        uint256 id = _createActiveAutoLendPosition();
+        IERC721(address(positionManager)).setApprovalForAll(address(hook), false);
+        uint256 nextId = positionManager.nextTokenId();
+        uint256 balance = currency0.balanceOf(address(this));
+        vm.roll(vm.getBlockNumber() + 1);
+        swapRouter.swapExactTokensForTokens(20e17, 0, false, poolKey, Constants.ZERO_BYTES, address(1), block.timestamp);
+        assertEq(positionManager.nextTokenId(), nextId);
+        assertGt(currency0.balanceOf(address(this)), balance, "owner receives redeemed token0");
+        (,, uint32 active,, uint256 shares,,,) = hook.positionStates(id);
+        assertEq(shares, 0);
+        assertEq(active, 0);
+        (uint8 flags,,,,,,,,,,,,) = hook.positionConfigs(id);
         assertEq(flags, PositionModeFlags.MODE_NONE);
-        (,, uint32 activated,,,,,) = hook.positionStates(replacementId);
-        assertEq(activated, 0);
     }
 
     function testV4LE551_DirectLendingRequiresDurableOperatorApproval() public {

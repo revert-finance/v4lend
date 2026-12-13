@@ -449,7 +449,8 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
                 isToken0Lent ? 0 : uint128(reentryAmount)
             );
             restoredExistingPosition = restored0 > 0 || restored1 > 0;
-        } else {
+        } else if (_hasRemintApproval(tokenId)) {
+            // Without continuing approval, use the existing failed-reentry payout below.
             (newTokenId,,) = _mintPosition(
                 poolKey,
                 newTickLower,
