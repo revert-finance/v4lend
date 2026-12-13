@@ -410,6 +410,8 @@ abstract contract RevertHookActionBase is RevertHookLookupBase {
         currency0 = poolKey.currency0;
         currency1 = poolKey.currency1;
 
+        uint256 before0 = currency0.balanceOfSelf();
+        uint256 before1 = currency1.balanceOfSelf();
         bytes memory actions = abi.encodePacked(
             feesOnly ? uint8(Actions.INCREASE_LIQUIDITY) : uint8(Actions.DECREASE_LIQUIDITY), uint8(Actions.TAKE_PAIR)
         );
@@ -422,8 +424,8 @@ abstract contract RevertHookActionBase is RevertHookLookupBase {
                 currency1,
                 0
             )) {
-            amount0 = _sweepableBalance(currency0);
-            amount1 = _sweepableBalance(currency1);
+            amount0 = currency0.balanceOfSelf() - before0;
+            amount1 = currency1.balanceOfSelf() - before1;
             if (liquidity != 0 && amount0 == 0 && amount1 == 0) {
                 revert RemovalConsumedByFees();
             }
@@ -438,12 +440,14 @@ abstract contract RevertHookActionBase is RevertHookLookupBase {
         currency0 = poolKey.currency0;
         currency1 = poolKey.currency1;
 
+        uint256 before0 = currency0.balanceOfSelf();
+        uint256 before1 = currency1.balanceOfSelf();
         bytes memory actions = abi.encodePacked(uint8(Actions.DECREASE_LIQUIDITY), uint8(Actions.TAKE_PAIR));
         if (_modifyLiquiditiesWithPair(
                 actions, abi.encode(tokenId, liquidityToRemove, 0, 0, bytes("")), currency0, currency1, 0
             )) {
-            amount0 = _sweepableBalance(currency0);
-            amount1 = _sweepableBalance(currency1);
+            amount0 = currency0.balanceOfSelf() - before0;
+            amount1 = currency1.balanceOfSelf() - before1;
         }
     }
 
@@ -491,30 +495,19 @@ abstract contract RevertHookActionBase is RevertHookLookupBase {
     }
 
     /// @notice Swaps tokens to the lend token
-    /// @dev Returns the full lend-token balance after the swap. This is intentional so later
-    ///      repayment/leftover handling operates on the hook's complete transient balance for
-    ///      the position rather than tracking per-step deltas inside the action flow.
+    /// @dev Returns this action's remaining amounts in both currencies after settlement.
     function _swapToLendToken(
         uint256 tokenId,
         PoolKey memory poolKey,
         Currency lendToken,
-        Currency currency0,
-        Currency currency1,
         uint256 amount0,
         uint256 amount1,
         Mode mode
-    ) internal returns (uint256) {
-        if (lendToken == currency0) {
-            if (amount1 > 0) {
-                _executeSwap(poolKey, false, amount1, tokenId, mode);
-            }
-            return _sweepableBalance(currency0);
-        } else {
-            if (amount0 > 0) {
-                _executeSwap(poolKey, true, amount0, tokenId, mode);
-            }
-            return _sweepableBalance(currency1);
-        }
+    ) internal returns (uint256, uint256) {
+        bool zeroForOne = lendToken == poolKey.currency1;
+        uint256 input = zeroForOne ? amount0 : amount1;
+        if (input == 0) return (amount0, amount1);
+        return _applyBalanceDelta(_executeSwap(poolKey, zeroForOne, input, tokenId, mode), amount0, amount1);
     }
 
     /// @notice Resolves the pool currency a vault's asset is held as inside this pool

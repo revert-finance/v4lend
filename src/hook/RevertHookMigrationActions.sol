@@ -6,6 +6,7 @@ import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PositionInfo} from "@uniswap/v4-periphery/src/libraries/PositionInfoLibrary.sol";
 import {IPermit2} from "@uniswap/v4-periphery/lib/permit2/src/interfaces/IPermit2.sol";
+import {TransientStateLibrary} from "@uniswap/v4-core/src/libraries/TransientStateLibrary.sol";
 import {IMsgSender} from "@uniswap/v4-periphery/src/interfaces/IMsgSender.sol";
 import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
@@ -30,6 +31,13 @@ contract RevertHookMigrationActions is RevertHookActionBase {
     /// @dev Address of this sidecar; equal to address(this) only when called directly, which the
     ///      externals below reject so that a direct call cannot touch this contract's own storage.
     address private immutable _selfAddress;
+
+    /// @notice Whether the PositionManager can start a fresh liquidity action for this pair.
+    function canDispatch(Currency currency0, Currency currency1) external view returns (bool) {
+        return IMsgSender(address(positionManager)).msgSender() == address(0)
+            && TransientStateLibrary.currencyDelta(poolManager, address(positionManager), currency0) == 0
+            && TransientStateLibrary.currencyDelta(poolManager, address(positionManager), currency1) == 0;
+    }
 
     constructor(
         IPermit2 _permit2,

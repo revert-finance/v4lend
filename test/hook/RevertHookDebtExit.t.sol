@@ -16,20 +16,26 @@ contract RevertHookDebtExitTest is RevertHookTest {
     function testDebtExitAllDirectionsAndLendAssets() public {
         for (uint256 i; i < 8; ++i) {
             uint256 snapshot = vm.snapshotState();
-            _assertDebtExit(i & 1 != 0, i & 2 != 0, i & 4 != 0, true);
+            _assertDebtExit(i & 1 != 0, i & 2 != 0, i & 4 != 0, true, 0);
             vm.revertToState(snapshot);
         }
     }
 
     function testFuzzDebtExitReturnsConfiguredToken(bool upper, bool lendIsToken0, bool needsRepaymentSwap) public {
-        _assertDebtExit(upper, lendIsToken0, needsRepaymentSwap, true);
+        _assertDebtExit(upper, lendIsToken0, needsRepaymentSwap, true, 0);
     }
 
     function testFuzzDebtExitWithoutSwapPreservesResidualTokens(bool upper, bool lendIsToken0) public {
-        _assertDebtExit(upper, lendIsToken0, false, false);
+        _assertDebtExit(upper, lendIsToken0, false, false, 0);
     }
 
-    function _assertDebtExit(bool upper, bool lendIsToken0, bool needsRepaymentSwap, bool swapOnExit) internal {
+    function testV4LE2224_VaultExitRepaysAndConsolidatesOnlyItsOwnProceeds() public {
+        _assertDebtExit(false, true, true, true, 1 ether);
+    }
+
+    function _assertDebtExit(bool upper, bool lendIsToken0, bool needsRepaymentSwap, bool swapOnExit, uint256 donation)
+        internal
+    {
         Currency lendCurrency = lendIsToken0 ? currency0 : currency1;
         IERC20 asset = IERC20(Currency.unwrap(lendCurrency));
         InterestRateModel rates = new InterestRateModel(0, 0, 0, 1 << 63);
@@ -54,6 +60,10 @@ contract RevertHookDebtExitTest is RevertHookTest {
         uint256 debt = needsRepaymentSwap ? 0.04 ether : 0.005 ether;
         vault.borrow(token3Id, debt);
         hook.setSwapProtectionConfig(token3Id, 10000, 10000);
+        if (donation != 0) {
+            IERC20(Currency.unwrap(currency0)).transfer(address(hook), donation);
+            IERC20(Currency.unwrap(currency1)).transfer(address(hook), donation);
+        }
         uint256 before0 = currency0.balanceOf(address(this));
         uint256 before1 = currency1.balanceOf(address(this));
         uint256 vaultBalance = asset.balanceOf(address(vault));
@@ -69,8 +79,8 @@ contract RevertHookDebtExitTest is RevertHookTest {
         assertEq(vault.loans(token3Id), 0, "all debt repaid");
         assertEq(asset.balanceOf(address(vault)) - vaultBalance, debt, "vault received repayment");
         assertEq(positionManager.getPositionLiquidity(token3Id), 0, "position exited");
-        uint256 received0 = currency0.balanceOf(address(this)) - before0;
-        uint256 received1 = currency1.balanceOf(address(this)) - before1;
+        uint256 received0 = currency0.balanceOf(address(this)) - before0 - donation;
+        uint256 received1 = currency1.balanceOf(address(this)) - before1 - donation;
         if (!swapOnExit) {
             assertGt(received0, 0, "preserve existing token0 residual");
             assertGt(received1, 0, "preserve existing token1 residual");

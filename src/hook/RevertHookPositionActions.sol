@@ -24,6 +24,8 @@ contract RevertHookPositionActions is RevertHookActionBase {
     using PoolIdLibrary for PoolKey;
     using CurrencyLibrary for Currency;
 
+    error RemintFailed();
+
     constructor(
         IPermit2 _permit2,
         IV4Oracle _v4Oracle,
@@ -78,14 +80,8 @@ contract RevertHookPositionActions is RevertHookActionBase {
         }
 
         if (debtShares > 0) {
-            _autoExitWithDebtRepayment(
-                tokenId, poolKey, IVault(owner), beneficiary, isUpperTrigger, currency0, currency1, amount0, amount1
-            );
-            return;
-        }
-
-        // No debt case: swap based on trigger direction and send to owner
-        if (_shouldSwapOnAutoExit(tokenId, isUpperTrigger)) {
+            _autoExitWithDebtRepayment(tokenId, poolKey, IVault(owner), isUpperTrigger, amount0, amount1);
+        } else if (_shouldSwapOnAutoExit(tokenId, isUpperTrigger)) {
             bool swapZeroForOne = !isUpperTrigger;
             uint256 swapAmount = swapZeroForOne ? amount0 : amount1;
             BalanceDelta swapDelta = _executeSwap(poolKey, swapZeroForOne, swapAmount, tokenId, Mode.AUTO_EXIT);
@@ -115,10 +111,7 @@ contract RevertHookPositionActions is RevertHookActionBase {
         uint256 tokenId,
         PoolKey memory poolKey,
         IVault vault,
-        address beneficiary,
         bool isUpperTrigger,
-        Currency currency0,
-        Currency currency1,
         uint256 amount0,
         uint256 amount1
     ) internal {
@@ -128,24 +121,25 @@ contract RevertHookPositionActions is RevertHookActionBase {
 
         (uint256 currentDebt,,,,) = vault.loanInfo(tokenId);
 
-        uint256 lendAmount = _sweepableBalance(lendToken);
+        bool lendIs0 = lendToken == poolKey.currency0;
+        uint256 lendAmount = lendIs0 ? amount0 : amount1;
         if (lendAmount < currentDebt) {
-            lendAmount =
-                _swapToLendToken(tokenId, poolKey, lendToken, currency0, currency1, amount0, amount1, Mode.AUTO_EXIT);
+            (amount0, amount1) = _swapToLendToken(tokenId, poolKey, lendToken, amount0, amount1, Mode.AUTO_EXIT);
+            lendAmount = lendIs0 ? amount0 : amount1;
         }
-        _repayDebtToVault(tokenId, vault, lendToken, lendAsset, lendAmount, currentDebt);
+        uint256 repaid = _repayDebtToVault(tokenId, vault, lendToken, lendAsset, lendAmount, currentDebt);
+        if (lendIs0) amount0 -= repaid;
+        else amount1 -= repaid;
 
         if (swapOnExit) {
             // Match debt-free exits: upper -> token0, lower -> token1. Consolidate the
             // non-target balance even when repayment did not require an initial swap.
             bool swapZeroForOne = !isUpperTrigger;
-            uint256 remainingInput = _sweepableBalance(swapZeroForOne ? currency0 : currency1);
+            uint256 remainingInput = swapZeroForOne ? amount0 : amount1;
             if (remainingInput > 0) {
                 _executeSwap(poolKey, swapZeroForOne, remainingInput, tokenId, Mode.AUTO_EXIT);
             }
         }
-
-        _finishAutoExit(tokenId, currency0, currency1, amount0, amount1, beneficiary);
     }
 
     function _shouldSwapOnAutoExit(uint256 tokenId, bool isUpperTrigger) internal view returns (bool) {
@@ -204,33 +198,7 @@ contract RevertHookPositionActions is RevertHookActionBase {
             // forge-lint: disable-next-line(unsafe-typecast)
         ) = _mintPosition(poolKey, newTickLower, newTickUpper, uint128(amount0), uint128(amount1), owner);
 
-        if (newTokenId == 0) {
-            // If remint fails, restore liquidity on the original position without re-arming the consumed trigger.
-            (amount0, amount1) = _calculateAndSwap(
-                tokenId,
-                poolKey,
-                oldPositionInfo.tickLower(),
-                oldPositionInfo.tickUpper(),
-                amount0,
-                amount1,
-                Mode.AUTO_RANGE
-            );
-            _approvePair(currency0, currency1, amount0, amount1);
-            (
-                uint256 restored0,
-                uint256 restored1
-                // forge-lint: disable-next-line(unsafe-typecast)
-            ) = _increaseLiquidity(tokenId, poolKey, oldPositionInfo, uint128(amount0), uint128(amount1));
-            _sendLeftoverTokens(tokenId, currency0, currency1, beneficiary);
-            if (restored0 > 0 || restored1 > 0) {
-                _removePositionTriggers(tokenId, poolKey);
-                _deactivatePosition(tokenId);
-            } else {
-                _disablePosition(tokenId);
-            }
-            emit HookActionFailed(tokenId, Mode.AUTO_RANGE);
-            return;
-        }
+        if (newTokenId == 0) revert RemintFailed();
 
         // Send leftover tokens and copy config to new position
         _sendLeftoverTokens(tokenId, currency0, currency1, beneficiary);

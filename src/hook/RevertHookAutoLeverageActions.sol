@@ -142,7 +142,7 @@ contract RevertHookAutoLeverageActions is RevertHookActionBase {
             return true;
         }
 
-        if (_rollbackFailedIncrease(tokenId, poolKey, vault, lendToken) > currentDebt) {
+        if (_rollbackFailedIncrease(tokenId, poolKey, vault, lendToken, amount0, amount1) > currentDebt) {
             revert RestoreFailed();
         }
 
@@ -200,19 +200,19 @@ contract RevertHookAutoLeverageActions is RevertHookActionBase {
             return false;
         }
 
-        uint256 lendAmount =
-            _swapToLendToken(tokenId, poolKey, lendToken, currency0, currency1, amount0, amount1, Mode.AUTO_LEVERAGE);
+        (amount0, amount1) = _swapToLendToken(tokenId, poolKey, lendToken, amount0, amount1, Mode.AUTO_LEVERAGE);
+        uint256 lendAmount = lendToken == currency0 ? amount0 : amount1;
 
         // Repay debt
-        _repayDebtToVault(tokenId, vault, lendToken, lendAsset, lendAmount, currentDebt);
+        uint256 repaid = _repayDebtToVault(tokenId, vault, lendToken, lendAsset, lendAmount, currentDebt);
         (uint256 newDebt,,,,) = vault.loanInfo(tokenId);
         if (newDebt < currentDebt) {
             _sendLeftoverTokens(tokenId, currency0, currency1, vault.ownerOf(tokenId));
             return true;
         }
 
-        uint256 balance0 = _sweepableBalance(currency0);
-        uint256 balance1 = _sweepableBalance(currency1);
+        uint256 balance0 = lendToken == currency0 ? amount0 - repaid : amount0;
+        uint256 balance1 = lendToken == currency1 ? amount1 - repaid : amount1;
         _approveToken(currency0, balance0);
         _approveToken(currency1, balance1);
         _increaseLiquidity(
@@ -232,24 +232,11 @@ contract RevertHookAutoLeverageActions is RevertHookActionBase {
         return false;
     }
 
-    function _rollbackFailedIncrease(uint256 tokenId, PoolKey memory poolKey, IVault vault, Currency lendToken)
-        internal
-        returns (uint256 debtAfterRollback)
-    {
-        Currency currency0 = poolKey.currency0;
-        Currency currency1 = poolKey.currency1;
-
-        uint256 lendAmount = _swapToLendToken(
-            tokenId,
-            poolKey,
-            lendToken,
-            currency0,
-            currency1,
-            _sweepableBalance(currency0),
-            _sweepableBalance(currency1),
-            Mode.AUTO_LEVERAGE
-        );
-
+    function _rollbackFailedIncrease(
+        uint256 tokenId, PoolKey memory poolKey, IVault vault, Currency lendToken, uint256 amount0, uint256 amount1
+    ) internal returns (uint256 debtAfterRollback) {
+        (amount0, amount1) = _swapToLendToken(tokenId, poolKey, lendToken, amount0, amount1, Mode.AUTO_LEVERAGE);
+        uint256 lendAmount = lendToken == poolKey.currency0 ? amount0 : amount1;
         (uint256 currentDebt,,,,) = vault.loanInfo(tokenId);
         _repayDebtToVault(tokenId, vault, lendToken, vault.asset(), lendAmount, currentDebt);
         (debtAfterRollback,,,,) = vault.loanInfo(tokenId);

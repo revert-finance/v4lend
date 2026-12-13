@@ -11,7 +11,6 @@ import {BeforeSwapDelta, BeforeSwapDeltaLibrary} from "@uniswap/v4-core/src/type
 import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 
-import {TransientStateLibrary} from "@uniswap/v4-core/src/libraries/TransientStateLibrary.sol";
 import {TickLinkedList} from "./lib/TickLinkedList.sol";
 import {PositionModeFlags} from "./lib/PositionModeFlags.sol";
 import {RevertHookAutoLendActions} from "./RevertHookAutoLendActions.sol";
@@ -160,10 +159,7 @@ abstract contract RevertHookCallbacks is RevertHookExecution {
             }
 
             // Preserve the pending tick until the PositionManager can settle a fresh action.
-            if (
-                TransientStateLibrary.currencyDelta(poolManager, address(positionManager), key.currency0) != 0
-                    || TransientStateLibrary.currencyDelta(poolManager, address(positionManager), key.currency1) != 0
-            ) break;
+            if (!migrationActions.canDispatch(key.currency0, key.currency1)) break;
 
             (uint256[] memory tokenIdsAtTick, bool tickDrained) =
                 list.popTokenIds(tick, _MAX_EXECUTIONS_PER_SWAP - executedActions);
