@@ -43,15 +43,12 @@ contract RevertHookDispatchActions is RevertHookLookupBase {
     {
         if (address(this) == self) revert Unauthorized();
         (, PositionInfo live) = positionManager.getPoolAndPositionInfo(id);
-        if (live.hasSubscriber()) {
-            _removePositionTriggers(id, key);
-            _disablePosition(id);
-            emit AutomationDisarmed(id);
-            return DispatchStatus.CONSUMED;
-        }
         PositionConfig storage config = _positionConfigs[id];
         Mode mode = immediateLeverage ? Mode.AUTO_LEVERAGE : _selectMode(key, id, upper, tick, config);
-        if (!immediateLeverage && !_isLiveTriggerTick(key, id, config, live, upper, tick)) {
+        if (live.hasSubscriber()) {
+            emit SubscribedTriggerSkipped(id);
+            status = DispatchStatus.CONSUMED;
+        } else if (!immediateLeverage && !_isLiveTriggerTick(key, id, config, live, upper, tick)) {
             // The popped node no longer matches one of the position's live trigger ticks
             // (V4LE-4099): consume it without an action, through the same activation tail as
             // every other consumption, so the activated <=> armed invariant has a single exit.

@@ -9,31 +9,15 @@ import {IUnlockCallback} from "@uniswap/v4-core/src/interfaces/callback/IUnlockC
 import {TransientStateLibrary} from "@uniswap/v4-core/src/libraries/TransientStateLibrary.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
-import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {Constants} from "@uniswap/v4-core/test/utils/Constants.sol";
-import {Actions} from "@uniswap/v4-periphery/src/libraries/Actions.sol";
-import {ISubscriber} from "@uniswap/v4-periphery/src/interfaces/ISubscriber.sol";
-import {INotifier} from "@uniswap/v4-periphery/src/interfaces/INotifier.sol";
 import {IPositionManager} from "@uniswap/v4-periphery/src/interfaces/IPositionManager.sol";
-import {PositionInfo} from "@uniswap/v4-periphery/src/libraries/PositionInfoLibrary.sol";
 
 import {RevertHookState} from "src/hook/RevertHookState.sol";
 import {PositionModeFlags} from "src/hook/lib/PositionModeFlags.sol";
 import {RevertHookTest, StaleTickFixture} from "test/hook/RevertHook.t.sol";
 import {EasyPosm} from "test/utils/libraries/EasyPosm.sol";
-
-/// @dev Reads the struct slot of a PositionState through the hook's own storage layout, so a
-///      packed field the public getter does not expose can be read without a hard-coded slot.
-contract PositionStateSlotProbe is RevertHookState {
-    function stateSlot(uint256 id) external view returns (bytes32 slot) {
-        PositionState storage state = _positionStates[id];
-        assembly ("memory-safe") {
-            slot := state.slot
-        }
-    }
-}
 
 /// @dev Vault stand-in for the hook's vault-held paths. Mirrors what V4Vault.transform does
 ///      around the transformer call: the mutex, the ERC721 approval, wrapping the transformer's
@@ -105,80 +89,24 @@ contract MockRemintVault {
     }
 }
 
-/// @dev The auditors' V4LE-3810 subscriber: accepts the subscription, then burns every gas unit
-///      it is handed on any liquidity notification.
-contract BurningSubscriber is ISubscriber {
-    function notifySubscribe(uint256, bytes memory) external {}
-
-    function notifyUnsubscribe(uint256) external {}
-
-    function notifyModifyLiquidity(uint256, int256, BalanceDelta) external pure {
-        assembly {
-            invalid()
-        }
-    }
-
-    function notifyBurn(uint256, address, PositionInfo, uint256, BalanceDelta) external pure {
-        assembly {
-            invalid()
-        }
-    }
-}
-
-/// @dev Direct PoolManager locker: one or two swaps inside its own unlock, optionally with a gas
-///      limit on the swap call (V4LE-392) or a 1-wei PositionManager debit left open across the
-///      crossing swap (V4LE-236). Settles whatever net delta the unlock leaves it with.
+/// @dev Runs a swap with a specified gas budget and settles the resulting deltas.
 contract UnlockSwapper is IUnlockCallback {
-    enum Kind {
-        PLAIN,
-        FOREIGN_DELTA,
-        ROUND_TRIP
-    }
-
     IPoolManager internal immutable poolManager;
-    IPositionManager internal immutable positionManager;
 
-    constructor(IPoolManager _poolManager, IPositionManager _positionManager) {
-        poolManager = _poolManager;
-        positionManager = _positionManager;
+    constructor(IPoolManager manager) {
+        poolManager = manager;
     }
 
     /// @return ok Whether the swap call itself succeeded (a failed swap leaves nothing to settle).
     function swap(PoolKey memory key, bool zeroForOne, uint256 amountIn, uint256 gas) external returns (bool ok) {
-        return abi.decode(poolManager.unlock(abi.encode(Kind.PLAIN, key, zeroForOne, amountIn, gas)), (bool));
-    }
-
-    function swapWithForeignDelta(PoolKey memory key, bool zeroForOne, uint256 amountIn) external {
-        poolManager.unlock(abi.encode(Kind.FOREIGN_DELTA, key, zeroForOne, amountIn, uint256(0)));
-    }
-
-    function roundTrip(PoolKey memory key, uint256 amountDown, uint256 amountUp) external {
-        poolManager.unlock(abi.encode(Kind.ROUND_TRIP, key, true, amountDown, amountUp));
+        return abi.decode(poolManager.unlock(abi.encode(key, zeroForOne, amountIn, gas)), (bool));
     }
 
     function unlockCallback(bytes calldata data) external returns (bytes memory) {
         require(msg.sender == address(poolManager), "not pm");
-        (Kind kind, PoolKey memory key, bool zeroForOne, uint256 amountIn, uint256 extra) =
-            abi.decode(data, (Kind, PoolKey, bool, uint256, uint256));
-        bool ok = true;
-        if (kind == Kind.ROUND_TRIP) {
-            _swap(key, true, amountIn, gasleft());
-            _swap(key, false, extra, gasleft());
-        } else {
-            if (kind == Kind.FOREIGN_DELTA) {
-                // The auditors' shape: a bare TAKE through the shared PositionManager leaves it
-                // one wei in debt while the crossing swap runs.
-                bytes[] memory params = new bytes[](1);
-                params[0] = abi.encode(key.currency0, address(this), uint256(1));
-                positionManager.modifyLiquiditiesWithoutUnlock(abi.encodePacked(uint8(Actions.TAKE)), params);
-            }
-            ok = _swap(key, zeroForOne, amountIn, extra == 0 ? gasleft() : extra);
-            if (kind == Kind.FOREIGN_DELTA) {
-                poolManager.sync(key.currency0);
-                IERC20(Currency.unwrap(key.currency0)).transfer(address(poolManager), 1);
-                poolManager.settleFor(address(positionManager));
-            }
-        }
+        (PoolKey memory key, bool zeroForOne, uint256 amountIn, uint256 budget) =
+            abi.decode(data, (PoolKey, bool, uint256, uint256));
+        bool ok = _swap(key, zeroForOne, amountIn, budget);
         _settle(key.currency0);
         _settle(key.currency1);
         return abi.encode(ok);
@@ -220,8 +148,6 @@ contract CantinaFixesDispatchTest is RevertHookTest {
     uint256 internal constant GAS_BUDGET = 3_000_000;
     uint256 internal constant GAS_FLOOR = GAS_BUDGET * 64 * 64 / (63 * 63) + 350_000;
 
-    // ==================== helpers ====================
-
     function _exitConfig(int24 lower, int24 upper) internal view returns (RevertHookState.PositionConfig memory) {
         return _buildNonVaultModeConfig(PositionModeFlags.MODE_AUTO_EXIT, false, true, lower, upper);
     }
@@ -234,29 +160,6 @@ contract CantinaFixesDispatchTest is RevertHookTest {
         config = _rangeConfig();
         config.modeFlags = PositionModeFlags.MODE_AUTO_RANGE | PositionModeFlags.MODE_AUTO_LEVERAGE;
         config.autoLeverageTargetBps = targetBps;
-    }
-
-    function _leverageConfig(uint16 targetBps) internal pure returns (RevertHookState.PositionConfig memory config) {
-        config = RevertHookState.PositionConfig({
-            modeFlags: PositionModeFlags.MODE_AUTO_LEVERAGE,
-            autoCollectMode: RevertHookState.AutoCollectMode.NONE,
-            autoExitIsRelative: false,
-            autoExitTickLower: type(int24).min,
-            autoExitTickUpper: type(int24).max,
-            autoExitSwapOnLowerTrigger: true,
-            autoExitSwapOnUpperTrigger: true,
-            autoRangeLowerLimit: 0,
-            autoRangeUpperLimit: 0,
-            autoRangeLowerDelta: 0,
-            autoRangeUpperDelta: 0,
-            autoLendToleranceTick: 0,
-            autoLeverageTargetBps: targetBps
-        });
-    }
-
-    function _noneConfig() internal pure returns (RevertHookState.PositionConfig memory config) {
-        config = _leverageConfig(0);
-        config.modeFlags = PositionModeFlags.MODE_NONE;
     }
 
     /// @dev The lower exit tick every position in these tests shares: one bucket below the
@@ -294,26 +197,8 @@ contract CantinaFixesDispatchTest is RevertHookTest {
         (,, activated,,,,,) = hook.positionStates(id);
     }
 
-    function _baseTick(uint256 id) internal view returns (int24 base) {
-        (,,,,,,, base) = hook.positionStates(id);
-    }
-
     function _modeFlags(uint256 id) internal view returns (uint8 flags) {
         (flags,,,,,,,,,,,,) = hook.positionConfigs(id);
-    }
-
-    function _bucket() internal view returns (int24) {
-        (, int24 tick,,) = StateLibrary.getSlot0(poolManager, poolId);
-        return _getTickLower(tick, poolKey.tickSpacing);
-    }
-
-    function _deferrals(uint256 id) internal returns (uint8) {
-        bytes memory code = address(hook).code;
-        vm.etch(address(hook), type(PositionStateSlotProbe).runtimeCode);
-        bytes32 base = PositionStateSlotProbe(address(hook)).stateSlot(id);
-        vm.etch(address(hook), code);
-        // slot 3 packs autoLendVault (20 B) | autoLeverageBaseTick (3 B) | deferrals (1 B) | lastArmedBlock (6 B)
-        return uint8(uint256(vm.load(address(hook), bytes32(uint256(base) + 3))) >> 184);
     }
 
     function _count(Vm.Log[] memory logs, bytes32 topic, uint256 id) internal view returns (uint256 n) {
@@ -321,13 +206,6 @@ contract CantinaFixesDispatchTest is RevertHookTest {
             if (logs[i].emitter == address(hook) && logs[i].topics.length > 1 && logs[i].topics[0] == topic
                 && uint256(logs[i].topics[1]) == id) ++n;
         }
-    }
-
-    function _mintTwoTick(uint128 liquidity, address recipient) internal returns (uint256 id) {
-        (id,) = positionManager.mint(
-            poolKey, tickLower2, tickUpper2, liquidity, type(uint256).max, type(uint256).max, recipient, block.timestamp,
-            Constants.ZERO_BYTES
-        );
     }
 
     /// @dev A hook-registered vault that holds `id` for address(this) with its loan exactly on a
@@ -338,22 +216,6 @@ contract CantinaFixesDispatchTest is RevertHookTest {
         IERC721(address(positionManager)).transferFrom(address(this), address(vault), id);
         vault.setLoan(5000, 10000);
     }
-
-    /// @dev A hook-registered vault address whose `transform` is mocked to revert with `reason`
-    ///      (the V4LE-6531 fixture shape); token2Id is reported as held by it.
-    function _mockedVaultExit(bytes memory reason) internal returns (address vault) {
-        hook.setMaxTicksFromOracle(1000);
-        hook.setPositionConfig(token2Id, _exitConfig(_lowerExit(), type(int24).max));
-        vault = makeAddr("mocked vault");
-        hook.setVault(vault);
-        vm.mockCall(address(positionManager), abi.encodeCall(IERC721.ownerOf, (token2Id)), abi.encode(vault));
-        vm.mockCall(vault, abi.encodeWithSignature("transformedTokenId()"), abi.encode(uint256(0)));
-        if (reason.length != 0) {
-            vm.mockCallRevert(vault, abi.encodePacked(bytes4(keccak256("transform(uint256,address,bytes)"))), reason);
-        }
-    }
-
-    // ==================== item 1: the leverage catch-up never reverts a completed range action ====================
 
     // one action budget plus the floor: enough for the range action, not for a second dispatch
     uint256 internal constant ONE_BUDGET_GAS = 4_000_000;
@@ -394,34 +256,6 @@ contract CantinaFixesDispatchTest is RevertHookTest {
         assertTrue(hook.autoLeverageNeedsAttention(replacement));
     }
 
-    // ==================== item 3: the vault's health check after a deferred action ====================
-
-    /// @dev V4Vault.transform runs _requireLoanIsHealthy after the transformer returns. When the
-    ///      action deferred (environmental, loan unchanged) on a loan that is already unhealthy,
-    ///      that check reverts CollateralFail and, before the fix, turned the deferral into a
-    ///      consumption (walk.md new bug 1). The node must survive and fire once the vault lets
-    ///      the exit through.
-
-
-    // ==================== item 5 / 16: the deferral budget ====================
-
-    /// @dev V4LE-14: the vault-mutex pre-check attempts nothing and costs the attacker nothing,
-    ///      so it must not spend the budget: ten busy-vault crossings leave the node armed with
-    ///      a zero counter, and the exit fires once the vault is free.
-
-
-    /// @dev V4LE-6531 budget: a deferral from an attempted action counts; the fourth consecutive
-    ///      one consumes the node with the detailed failure event and disarms the position.
-
-
-
-
-    // ==================== item 6: one failure event per consumption ====================
-
-
-
-    // ==================== item 7: the stale-node gate runs the activation tail ====================
-
     /// @dev A popped node that no longer matches the position's live triggers (V4LE-4099) is
     ///      consumed; when no live node is armed the position must be deactivated like every
     ///      other consumption, otherwise the fee clock keeps running on a dead position.
@@ -444,54 +278,10 @@ contract CantinaFixesDispatchTest is RevertHookTest {
     }
 
     function _swapper() internal returns (UnlockSwapper swapper) {
-        swapper = new UnlockSwapper(poolManager, positionManager);
+        swapper = new UnlockSwapper(poolManager);
         IERC20(Currency.unwrap(currency0)).transfer(address(swapper), 20e18);
         IERC20(Currency.unwrap(currency1)).transfer(address(swapper), 20e18);
     }
-
-    // ==================== item 2 (V4LE-236): a foreign PositionManager delta skips the walk ====================
-
-    /// @dev The auditors' PoC shape: a locker leaves the PositionManager 1 wei in debt, then
-    ///      swaps across the victim's trigger. The V4LE-236 refusal in modifyLiquiditiesWithPair
-    ///      made the action fail and the node be consumed; the walk must instead pop nothing and
-    ///      resume on the next clean swap.
-
-
-    // ==================== item 8: a newly armed id is requeued alone ====================
-
-    /// @dev Two exits at one tick; one armed in the crossing block. Only that id waits for the
-    ///      next block, the other still runs in this swap.
-
-
-    // ==================== item 4: the cursor guard ====================
-
-    /// @dev A DEFERRED stop leaves the cursors on both sides of the live bucket, a state the walk
-    ///      fully covers. Arming in the pool must stay available (walk.md new bug 2), and the new
-    ///      node must be reachable.
-
-
-    /// @dev The state the guard exists for: a walk that stopped before popping anything (pool
-    ///      outside the oracle window) leaves both cursors strictly above the live bucket, where an
-    ///      upper node placed between them would be crossed by the move back and never visited.
-
-
-    // ==================== item 11 (V4LE-2347): remint-then-recross whipsaw ====================
-
-    /// @dev The auditors' cycle: swap down across the range trigger (remint), swap back up across
-    ///      the replacement's trigger in the same unlock. The replacement was armed in this block,
-    ///      so it must not fire until the next block. On f6d0fb4 both legs reminted.
-
-
-    // ==================== item 13 (V4LE-3810): subscriber attached after configuration ====================
-
-    /// @dev Three dust exits whose NFTs carry a gas-burning subscriber (subscribed after
-    ///      configuration, so the config-time refusal cannot see it) and one honest exit at the
-    ///      same tick. The crossing swap must land: the subscribed nodes are consumed and disabled
-    ///      before any PositionManager call, the honest exit runs. On f6d0fb4 the three burners
-    ///      ran out the swap's gas.
-
-
-    // ==================== item 14 (V4LE-392): requeue at the gas floor ====================
 
     // enough for exactly one exit: above the floor at the first dispatch, below it after
     uint256 internal constant ONE_EXIT_GAS = 3_850_000;

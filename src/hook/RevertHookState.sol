@@ -22,6 +22,9 @@ abstract contract RevertHookState is RevertHookAccess {
     error InsufficientGasForAutomation();
     error SubscribedPosition();
 
+    bytes32 internal transient _walkPool;
+
+    event SubscribedTriggerSkipped(uint256 indexed tokenId);
     event AutomationDisarmed(uint256 indexed tokenId);
     event HookActionFailed(uint256 indexed tokenId, Mode mode, bool upper, int24 tick);
 

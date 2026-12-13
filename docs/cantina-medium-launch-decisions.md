@@ -1,8 +1,8 @@
 # Final Cantina Medium launch scope
 
-**46 in scope and 24 left open** across 70 confirmed Medium findings. The 46 include six addressed in the draft stack, two reported paths covered by the High fixes, and 38 further outcomes to implement or verify. Scope records a release decision; it does not certify implementation.
+**46 in scope and 24 left open** across 70 confirmed Medium findings. The 46 include six addressed in the draft stack, two reported paths covered by the High fixes, and 38 additional outcomes included for review in the consolidated launch PR.
 
-Baseline: audited commit `f6d0fb4` and the proposed launch stack through [PR #97](https://github.com/revert-finance/v4lend/pull/97). Launch uses one-shot execution, explicit rearming, preservation of unfired stops, and fee shutdown after the last trigger is consumed. An underfunded crossing must revert with the trigger still armed.
+Baseline: audited commit `f6d0fb4` with the changes from PRs #95, #96 and #97 consolidated in [launch PR #98](https://github.com/revert-finance/v4lend/pull/98). Launch uses one-shot execution, explicit rearming, preservation of unfired stops, and fee shutdown after the last trigger is consumed. A crossing with insufficient gas for its first action reverts. If an earlier action ran, the walk preserves the remaining triggers for the next funded crossing.
 
 ## Left open (24)
 

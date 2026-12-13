@@ -3,7 +3,6 @@ pragma solidity ^0.8.26;
 
 import {Vm} from "forge-std/Vm.sol";
 
-import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {IPoolManager, SwapParams} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {IUnlockCallback} from "@uniswap/v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
@@ -23,7 +22,6 @@ import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {EasyPosm} from "test/utils/libraries/EasyPosm.sol";
 import {RevertHookTest} from "test/hook/RevertHook.t.sol";
 import {HookLeaseControllerTest} from "test/hook/HookLeaseController.t.sol";
-import {LimitedRedeemERC4626Vault} from "test/automators/utils/LimitedRedeemERC4626Vault.sol";
 import {RevertHookState} from "src/hook/RevertHookState.sol";
 import {RevertHookSwapActions} from "src/hook/RevertHookSwapActions.sol";
 import {HookLeaseController} from "src/hook/HookLeaseController.sol";
@@ -98,8 +96,6 @@ contract CantinaFixesActionsTest is RevertHookTest {
     using StateLibrary for IPoolManager;
 
     uint256 internal constant POSITION_STATES_SLOT = 4;
-
-    // ==================== setPositionConfig(MODE_NONE) never reverts ====================
 
     /// @dev The owner revoked the hook's approval, so the fee-only collect on disable cannot run.
     ///      MODE_NONE must still succeed: the fee clock stops and the accrued share is crystallised
@@ -195,8 +191,6 @@ contract CantinaFixesActionsTest is RevertHookTest {
         assertEq(currency1.balanceOf(protocolFeeRecipient), recipient1Before);
     }
 
-    // ==================== V4LE-259: hook-owned swaps vs armed peer buckets ====================
-
     /// @dev The pool price rests exactly on the edge of an armed peer bucket, so the harvest swap
     ///      cannot move at all without crossing it. The harvest must say so (HookSwapFailed with
     ///      SwapBlockedByArmedTrigger) instead of silently paying out both tokens.
@@ -283,8 +277,6 @@ contract CantinaFixesActionsTest is RevertHookTest {
         assertGt(currency1.balanceOf(address(this)) - owner1Before, 0, "harvested token1 paid out");
     }
 
-    // ==================== V4LE-740: collect on an inactive position ====================
-
     /// @dev The auditors' scenario: AUTO_COLLECT|AUTO_EXIT position deactivated by a partial removal
     ///      below the value minimum (config kept, no node), fees accrue, the price crosses the exit.
     ///      autoCollect must not compound and re-arm the exit behind the cursor; the owner's own add
@@ -361,51 +353,6 @@ contract CantinaFixesActionsTest is RevertHookTest {
         assertEq(upperAfter, upperBefore, "the opposite deposit trigger stays armed");
     }
 
-    // ==================== V4LE-3: force exit and automatic partial redeem ====================
-
-    /// @dev AutoLendForceExit reports the shares actually redeemed, not the recorded total: the
-    ///      unhonoured remainder is handed to the depositor as shares. Fails on f6d0fb4: the event
-    ///      carried the full recorded amount for a half-honoured redeem.
-
-
-    /// @dev The lend vault honours only half the shares. The first withdraw re-enters what it got,
-    ///      reports DEFERRED (node kept, deferral counted) and the next swap redeems the rest.
-    ///      Fails on f6d0fb4: the residual stayed lent with its node re-armed on the bucket the walk
-    ///      had just passed, unreachable until a full recross.
-
-
-    /// @dev The vault keeps honouring only an eighth: four deferred retries spend the budget, the
-    ///      position is disarmed (HookActionFailed + AutomationDisarmed) with the residual still
-    ///      recorded, and the depositor's force exit redeems what the vault allows and hands over
-    ///      the rest as shares. AutoLendForceExit reports the shares actually redeemed.
-
-
-    // ==================== V4LE-2999: custody change during the walk ====================
-
-    /// @dev The NFT changed hands after the deposit (an intermediary's custody window). At zero
-    ///      tolerance the withdraw re-enters by remint, which needs no approval on the old NFT: it
-    ///      must not run and mint the principal to the current holder. The action is deferred
-    ///      (node kept, nothing redeemed, no replacement NFT) and the recorded depositor withdraws
-    ///      afterwards. Fails on f6d0fb4: the withdraw ran and the replacement NFT holding the
-    ///      principal was minted to the custodian.
-
-
-    // ==================== V4LE-829: partial repayment vs minLoanSize ====================
-
-    /// @dev A deleverage whose planned repayment would leave 0 < debt < minLoanSize is clamped to
-    ///      land exactly on the minimum. Fails on f6d0fb4: the vault refused the repayment and the
-    ///      action failed with the debt untouched.
-
-
-    // ==================== V4LE-1479: price-limited debt exit ====================
-
-    /// @dev With a real price limit the first repayment swap fills only partially; the consolidation
-    ///      swap is partial too and its proceeds must repay the rest before the exit reports success.
-    ///      Fails on f6d0fb4: no second repayment, the exit succeeded with debt left in the vault.
-
-
-    // ==================== helpers ====================
-
     function _modeNoneConfig() internal pure returns (RevertHookState.PositionConfig memory config) {}
 
     function _exitConfig(int24 lower, int24 upper) internal pure returns (RevertHookState.PositionConfig memory) {
@@ -426,24 +373,6 @@ contract CantinaFixesActionsTest is RevertHookTest {
         });
     }
 
-    function _autoLeverageConfig(uint16 targetBps) internal pure returns (RevertHookState.PositionConfig memory) {
-        return RevertHookState.PositionConfig({
-            modeFlags: PositionModeFlags.MODE_AUTO_LEVERAGE,
-            autoCollectMode: RevertHookState.AutoCollectMode.NONE,
-            autoExitIsRelative: false,
-            autoExitTickLower: type(int24).min,
-            autoExitTickUpper: type(int24).max,
-            autoExitSwapOnLowerTrigger: true,
-            autoExitSwapOnUpperTrigger: true,
-            autoRangeLowerLimit: 0,
-            autoRangeUpperLimit: 0,
-            autoRangeLowerDelta: 0,
-            autoRangeUpperDelta: 0,
-            autoLendToleranceTick: 0,
-            autoLeverageTargetBps: targetBps
-        });
-    }
-
     /// @dev A configured, not yet lent AUTO_LEND position on [tickLower2, tickUpper2].
     function _mintAutoLendPosition(int24 tolerance) internal returns (uint256 id) {
         hook.setMaxTicksFromOracle(1000);
@@ -458,26 +387,6 @@ contract CantinaFixesActionsTest is RevertHookTest {
         config.autoLendToleranceTick = tolerance;
         hook.setPositionConfig(id, config);
         IERC721(address(positionManager)).setApprovalForAll(address(hook), true);
-    }
-
-    function _deployLendVault(Currency lendCurrency, uint256 minLoanSize) internal returns (V4Vault lendVault) {
-        InterestRateModel interestRateModel = new InterestRateModel(0, 0, 0, 0);
-        lendVault = new V4Vault(
-            "Local lending vault",
-            "lLOCAL",
-            Currency.unwrap(lendCurrency),
-            positionManager,
-            interestRateModel,
-            v4Oracle,
-            NativeWrapper(payable(address(positionManager))).WETH9()
-        );
-        uint32 collateralFactor = uint32(uint256(2 ** 32) * 9 / 10);
-        lendVault.setTokenConfig(Currency.unwrap(currency0), collateralFactor, type(uint32).max);
-        lendVault.setTokenConfig(Currency.unwrap(currency1), collateralFactor, type(uint32).max);
-        lendVault.setHookAllowList(address(hook), true);
-        lendVault.setTransformer(address(hook), true);
-        lendVault.setLimits(minLoanSize, 10e18, 10e18, 10e18, 10e18);
-        hook.setVault(address(lendVault));
     }
 
     function _swap(bool zeroForOne, uint256 amountIn) internal {
@@ -503,14 +412,6 @@ contract CantinaFixesActionsTest is RevertHookTest {
         params[0] = abi.encode(id, liquidity, type(uint128).max, type(uint128).max, bytes(""));
         params[1] = abi.encode(poolKey.currency0, poolKey.currency1);
         positionManager.modifyLiquidities(abi.encode(actions, params), block.timestamp);
-    }
-
-    /// @dev PositionState.deferrals: slot 3 of the struct, byte 23 (after autoLendVault and
-    ///      autoLeverageBaseTick). Not exposed by a view.
-    function _deferrals(uint256 id) internal view returns (uint8) {
-        bytes32 base = keccak256(abi.encode(id, POSITION_STATES_SLOT));
-        uint256 word = uint256(vm.load(address(hook), bytes32(uint256(base) + 3)));
-        return uint8(word >> (23 * 8));
     }
 
     function _sawTopic(Vm.Log[] memory logs, bytes32 topic, uint256 forTokenId) internal pure returns (bool) {
@@ -547,18 +448,6 @@ contract CantinaFixesActionsTest is RevertHookTest {
         }
     }
 
-    function _findForceExit(Vm.Log[] memory logs, uint256 forTokenId)
-        internal
-        pure
-        returns (bool found, uint256 amount, uint256 shares)
-    {
-        for (uint256 i = 0; i < logs.length; i++) {
-            if (logs[i].topics[0] != RevertHookState.AutoLendForceExit.selector) continue;
-            if (uint256(logs[i].topics[1]) != forTokenId) continue;
-            (, amount, shares) = abi.decode(logs[i].data, (address, uint256, uint256));
-            return (true, amount, shares);
-        }
-    }
 }
 
 /// @notice V4LE-783, lease-controller twin: the rent accrued while an LP was in range is dripped to

@@ -47,9 +47,6 @@ contract RevertHookSwapActions is RevertHookState {
         _selfAddress = address(this);
     }
 
-    /// @notice Upper bound on combined route fees in basis points, rounded up.
-
-
     /// @dev Shared delegatecall encoder, including fee-first removals and native sweeps.
     ///      Delegatecall-only: a direct call is rejected.
     function modifyLiquiditiesWithPair(
@@ -207,7 +204,8 @@ contract RevertHookSwapActions is RevertHookState {
             sqrtPriceLimitX96 = _limitFromMultiplier(currentSqrtPriceX96, priceMultiplier);
         }
 
-        if (mode == Mode.AUTO_COLLECT && address(poolKey.hooks) == address(this)) {
+        // Only the active walk can service crossings made by this action.
+        if (address(poolKey.hooks) == address(this) && (mode == Mode.AUTO_COLLECT || _walkPool != PoolId.unwrap(poolKey.toId()))) {
             sqrtPriceLimitX96 = _collectLimit(poolKey, zeroForOne, sqrtPriceLimitX96);
         }
 

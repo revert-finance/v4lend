@@ -15,7 +15,6 @@ import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
 import {Constants} from "@uniswap/v4-core/test/utils/Constants.sol";
 import {IPositionManager} from "@uniswap/v4-periphery/src/interfaces/IPositionManager.sol";
-import {PositionInfo} from "@uniswap/v4-periphery/src/libraries/PositionInfoLibrary.sol";
 import {NativeWrapper} from "@uniswap/v4-periphery/src/base/NativeWrapper.sol";
 import {Vm} from "forge-std/Vm.sol";
 
@@ -125,188 +124,7 @@ contract CantinaFixesTriggersTest is RevertHookTest {
         });
     }
 
-    // ==================== V4LE-961: lower nodes fire strictly below the threshold ====================
-
-    /// @dev `tickLower - limit` is the threshold: the lower AUTO_RANGE node (or the relative exit with
-    ///      offset `limit`) must stay silent for every price at or above it, including the whole
-    ///      lowest in-range bucket `[threshold, threshold + spacing)`, and fire once `tick < threshold`.
-    ///      The audited code armed the node on the threshold bucket, which the walk evaluates on the
-    ///      floored live bucket, so it already fired at `threshold + spacing - 1`.
-    function _assertLowerThresholdSemantics(bool relativeExit, int24 posLower, int24 posUpper, int24 limit)
-        internal
-    {
-        hook.setMaxTicksFromOracle(1000);
-        int24 spacing = poolKey.tickSpacing;
-        int24 threshold = posLower - limit;
-
-        _swapToTick((posLower + posUpper) / 2, true);
-        uint256 id = _mintAt(posLower, posUpper, 1e18);
-        uint128 liquidity = positionManager.getPositionLiquidity(id);
-        (uint32 lowerBefore,) = _getTriggerListSizes();
-
-        RevertHookState.PositionConfig memory config = _emptyConfig();
-        if (relativeExit) {
-            config.modeFlags = PositionModeFlags.MODE_AUTO_EXIT;
-            config.autoExitIsRelative = true;
-            config.autoExitTickLower = limit;
-        } else {
-            config.modeFlags = PositionModeFlags.MODE_AUTO_RANGE;
-            config.autoRangeLowerLimit = limit;
-            config.autoRangeLowerDelta = -spacing;
-            config.autoRangeUpperDelta = spacing;
-        }
-        IERC721(address(positionManager)).setApprovalForAll(address(hook), true);
-        hook.setPositionConfig(id, config);
-        uint256 nextTokenId = positionManager.nextTokenId();
-        {
-            (uint32 lowerArmed,) = _lowerList();
-            assertEq(lowerArmed, lowerBefore + 1, "one lower node armed");
-        }
-        int24 armedAt;
-        (, armedAt) = _lowerList();
-
-        // Top of the lowest in-range bucket: nothing may fire.
-        _swapToTick(threshold + spacing - 1, false);
-        _assertUntouched(id, liquidity, nextTokenId, config.modeFlags, threshold + spacing - 1, "top of the lowest bucket at/above the limit");
-        // On the threshold tick itself (one sqrt-price unit above its boundary, which an initialised
-        // tick would otherwise report as `threshold - 1`): still at-or-above, nothing may fire.
-        _swapToPrice(TickMath.getSqrtPriceAtTick(threshold) + 1);
-        _assertUntouched(id, liquidity, nextTokenId, config.modeFlags, threshold, "on the threshold tick");
-
-        // One tick further: strictly below the threshold, the action fires.
-        _swapToTick(threshold - 1, false);
-        assertLt(_currentTick(), threshold, "price strictly below the threshold");
-        assertEq(positionManager.getPositionLiquidity(id), 0, "action fires once tick < tickLower - limit");
-        if (relativeExit) {
-            assertEq(positionManager.nextTokenId(), nextTokenId, "exit mints nothing");
-            (uint8 flags,,,,,,,,,,,,) = hook.positionConfigs(id);
-            assertEq(flags, PositionModeFlags.MODE_NONE, "exit disables the position");
-        } else {
-            assertEq(positionManager.nextTokenId(), nextTokenId + 1, "range action mints one replacement");
-            assertGt(positionManager.getPositionLiquidity(nextTokenId), 0, "replacement holds liquidity");
-        }
-        _verifyNoLeftoverBalances("lower threshold crossing");
-        // Placement, checked last so a regression shows up as the premature action above first: the
-        // node the walk evaluates on the floored live bucket sits strictly below the threshold bucket.
-        assertLt(armedAt, threshold, "the lower node sits strictly below the threshold bucket");
-    }
-
-    function _assertUntouched(
-        uint256 id,
-        uint128 liquidity,
-        uint256 nextTokenId,
-        uint8 flags,
-        int24 tick,
-        string memory where
-    ) internal view {
-        assertEq(
-            positionManager.getPositionLiquidity(id),
-            liquidity,
-            string.concat("lower node must not fire ", where)
-        );
-        assertEq(positionManager.nextTokenId(), nextTokenId, string.concat("no remint ", where));
-        (uint8 liveFlags,,,,,,,,,,,,) = hook.positionConfigs(id);
-        assertEq(liveFlags, flags, string.concat("config untouched ", where));
-        // an action's own swap would have carried the pool past the limit
-        assertEq(_currentTick(), tick, string.concat("no action moved the price ", where));
-    }
-
-    function _lowerList() internal view returns (uint32 size, int24 head) {
-        (, size, head) = hook.lowerTriggerAfterSwap(poolId);
-    }
-
-
-
-
-
-
-
-
-
-
-
-
-
-    /// @notice The config-time immediate check uses the same threshold: a position whose price sits in
-    ///         its lowest in-range bucket is armed, not reminted; one bucket lower it remints at once.
-
-
-    // ==================== V4LE-1424: a boundary-pinned crossing keeps the co-armed exit ====================
-
     uint256 internal constant ONE_TICK = type(uint256).max;
-
-    /// @dev The crossing swap ends `offset` sqrt-price units above the replacement's lower bound
-    ///      (`autoRangeLowerDelta == 0`, so the replacement starts on the fired bucket). The withdrawn
-    ///      holdings are 100% token0 while the price is strictly inside the new range, so the plan has
-    ///      to buy a sliver of token1 through the fee-bearing same-pool bisection. The audited solve
-    ///      returned 0 input there, the mint produced no liquidity and the restore branch stripped every
-    ///      node of the position, the stop-loss included. The remint must go through (V4LE-1181 minimal
-    ///      input that buys output) and the exit must follow the replacement. A failure is only
-    ///      acceptable as an atomic revert that leaves the exit armed on the old token (V4LE-6543):
-    ///      that is what happens one sqrt-price unit inside the bound, where any 1-wei input would
-    ///      already carry the same-pool swap past the range bound the plan stops at (V4LE-6441), so
-    ///      no balancing swap exists and the one-sided mint yields no liquidity.
-    function _assertPinnedCrossingKeepsExit(uint256 offset, bool expectRemint) internal {
-        hook.setMaxTicksFromOracle(1000);
-        // the attacked path is the fee-bearing same-pool bisection, not the analytic planner
-        feeController.setDefaultSwapFeeBps(uint8(RevertHookState.Mode.AUTO_RANGE), 100);
-        IERC721(address(positionManager)).setApprovalForAll(address(hook), true);
-        int24 spacing = poolKey.tickSpacing;
-        (uint32 lowerInitial, uint32 upperInitial) = _getTriggerListSizes();
-        assertEq(lowerInitial, 0, "fixture starts without lower nodes");
-
-        RevertHookState.PositionConfig memory config = _emptyConfig();
-        config.modeFlags = PositionModeFlags.MODE_AUTO_RANGE | PositionModeFlags.MODE_AUTO_EXIT;
-        config.autoExitTickUpper = tickUpper3 + spacing; // co-armed stop on the upper list
-        config.autoRangeLowerLimit = spacing;
-        config.autoRangeLowerDelta = 0; // replacement starts on the fired bucket's boundary
-        config.autoRangeUpperDelta = 2 * spacing;
-        hook.setPositionConfig(token3Id, config);
-        (uint32 lowerArmed, uint32 upperArmed) = _getTriggerListSizes();
-        assertEq(lowerArmed, 1, "range node armed");
-        assertEq(upperArmed, upperInitial + 1, "exit node armed");
-        (, int24 firedBucket) = _lowerList(); // the first bucket the range node fires in
-        uint160 bound = TickMath.getSqrtPriceAtTick(firedBucket); // the replacement's lower bound
-        uint160 pin = offset == ONE_TICK ? TickMath.getSqrtPriceAtTick(firedBucket + 1) : uint160(bound + offset);
-        uint256 nextTokenId = positionManager.nextTokenId();
-        uint128 liquidityBefore = positionManager.getPositionLiquidity(token3Id);
-
-        vm.recordLogs();
-        _swapToPrice(pin);
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        (, uint32 upperAfter) = _getTriggerListSizes();
-        assertEq(upperAfter, upperInitial + 1, "the co-armed exit survives the crossing");
-        bool failed = _sawHookActionFailed(logs, token3Id, RevertHookState.Mode.AUTO_RANGE);
-        if (!expectRemint) {
-            // atomic failure: nothing minted, nothing withdrawn, exit still armed on the old token
-            assertTrue(failed, "the pinned remint is expected to fail atomically here");
-            assertEq(positionManager.nextTokenId(), nextTokenId, "failed remint mints nothing");
-            assertEq(positionManager.getPositionLiquidity(token3Id), liquidityBefore, "failed remint rolls back");
-            (uint8 oldFlags,,,,,,,,,,,,) = hook.positionConfigs(token3Id);
-            assertEq(oldFlags, config.modeFlags, "failed remint keeps the config");
-            _verifyNoLeftoverBalances("pinned crossing rollback");
-            return;
-        }
-        assertFalse(failed, "the pinned remint must succeed");
-        assertEq(positionManager.getPositionLiquidity(token3Id), 0, "old position emptied");
-        assertEq(positionManager.nextTokenId(), nextTokenId + 1, "replacement minted");
-        assertGt(positionManager.getPositionLiquidity(nextTokenId), 0, "replacement holds liquidity");
-        (, PositionInfo info) = positionManager.getPoolAndPositionInfo(nextTokenId);
-        assertEq(info.tickLower(), firedBucket, "replacement starts on the fired bucket");
-        (uint8 flags,,,,,,,,,,,,) = hook.positionConfigs(nextTokenId);
-        assertEq(flags, config.modeFlags, "replacement carries range and exit");
-        _verifyNoLeftoverBalances("pinned crossing");
-    }
-
-
-
-
-
-
-
-
-
-    // ==================== V4LE-6441: the plan observes the owner's price limit ====================
 
     /// @dev The auditors' route: 70 thin ranges, so a quote for the full balancing swap runs past the
     ///      planner's step cap, while the owner's one-bp swap protection stops the real swap inside the
@@ -356,8 +174,6 @@ contract CantinaFixesTriggersTest is RevertHookTest {
         assertLe(routePriceAfter, limit, "the route stops at the owner's price limit");
         _verifyNoLeftoverBalances("routed auto range");
     }
-
-    // ==================== V4LE-2047: the hook's own remint keeps the leverage checkpoint ====================
 
     function _deployLocalVault() internal returns (V4Vault vault) {
         vault = new V4Vault(
@@ -469,8 +285,6 @@ contract CantinaFixesTriggersTest is RevertHookTest {
         assertEq(baseAfter, liveBucket, "a vault-driven remint recentres the checkpoint on the live bucket");
         vm.clearMockedCalls();
     }
-
-    // ==================== V4LE-551: reminting modes need durable operator approval ====================
 
     /// @dev AUTO_RANGE on a directly owned position mints the replacement to the owner, and a per-token
     ///      approval does not follow it. The audited config accepted the per-token approval and the

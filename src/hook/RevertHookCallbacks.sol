@@ -127,6 +127,7 @@ abstract contract RevertHookCallbacks is RevertHookExecution {
         if (!oracleOk) {
             return (this.afterSwap.selector, 0);
         }
+        _walkPool = PoolId.unwrap(poolId);
         _setActionActive(true);
         uint256 executedActions;
         while (executedActions < _MAX_EXECUTIONS_PER_SWAP) {
@@ -250,6 +251,7 @@ abstract contract RevertHookCallbacks is RevertHookExecution {
             }
         }
 
+        _walkPool = bytes32(0);
         _setActionActive(false);
         triggerCursor.tickLowerLast = cursor;
         triggerCursor.tickLowerOpposite = oppositeCursor;
