@@ -346,29 +346,14 @@ abstract contract RevertHookTriggers is RevertHookState {
         _insertTriggerTicks(poolId, tokenId, ticks, limitNewTicks);
     }
 
-    /// @dev Registration guard for the external arming paths (setPositionConfig, an external
-    ///      activation on add, a vault remint). The walk sweeps the upper list from the lower of
-    ///      its two cursors up to the live bucket and the lower list from the higher one down to
-    ///      it, so an unsatisfied new node can only be missed when both cursors sit strictly on
-    ///      the same side of the live bucket: an upper node between the live bucket and the
-    ///      cursors (a lower node between the cursors and the live bucket) is crossed by the move
-    ///      back toward the cursors, which the resumed walk reads as the pending sweep in the
-    ///      other list, and it would then lie behind both cursors until a full recross. That
-    ///      state only arises when a walk stopped before popping anything (pool outside the
-    ///      oracle window, gas floor, locked PositionManager, foreign PositionManager delta). A
-    ///      deferred, capped or direction-reversed stop drags the opposite cursor to the live
-    ///      bucket first, so arming stays available in a pool while a vault action is pending
-    ///      (V4LE-14, V4LE-6531). A placement that is already satisfied is the callers' concern
-    ///      (_checkTriggerConditions: immediate execution, TriggerAlreadySatisfied, InvalidConfig),
-    ///      not this guard's. Not used on the hook's own arming inside a walk, which accounts for
-    ///      the new ticks itself.
+    /// @dev External arming requires a fully caught-up traversal.
     function _requireTriggerCursorFresh(PoolId poolId, int24 tickSpacing) internal view {
         TriggerCursor storage triggerCursor = _triggerCursors[poolId];
-        if (!triggerCursor.hasTriggers) return;
-        int24 live = _getTickLower(_getCurrentTick(poolId), tickSpacing);
-        int24 last = triggerCursor.tickLowerLast;
-        int24 opposite = triggerCursor.tickLowerOpposite;
-        if ((last > live && opposite > live) || (last < live && opposite < live)) {
+        if (
+            triggerCursor.hasTriggers
+                && (triggerCursor.tickLowerLast != triggerCursor.tickLowerOpposite
+                    || triggerCursor.tickLowerLast != _getTickLower(_getCurrentTick(poolId), tickSpacing))
+        ) {
             revert TriggerCursorStale();
         }
     }

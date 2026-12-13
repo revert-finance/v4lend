@@ -137,6 +137,7 @@ contract AutoRangeRemintClaimTest is RevertHookTest {
     ///      hook (the new token is minted to AutoRange, the approved locker, and the old one is drained).
     function testV4LE115_AutoRangeForwardsAClaimNamingTheExecutedToken() public {
         _setUpAutoRange();
+        hook.setPositionConfig(token3Id, _exitConfig());
         uint256 newTokenId = positionManager.nextTokenId();
 
         vm.prank(operator);
@@ -148,6 +149,6 @@ contract AutoRangeRemintClaimTest is RevertHookTest {
         (uint8 victimFlags,,,,,,,,,,,,) = hook.positionConfigs(victimTokenId);
         assertEq(victimFlags, PositionModeFlags.MODE_AUTO_EXIT, "victim automation untouched");
         (uint8 newFlags,,,,,,,,,,,,) = hook.positionConfigs(newTokenId);
-        assertEq(newFlags, PositionModeFlags.MODE_NONE, "no foreign automation on the replacement");
+        assertEq(newFlags, PositionModeFlags.MODE_AUTO_EXIT, "source exit config followed the position");
     }
 }

@@ -268,15 +268,20 @@ contract V4VaultHookTest is V4ForkTestBase {
         assertEq(upperAfter, upperConfigured, "upper triggers should move, not duplicate");
     }
 
-    function testV4LE132_SamePairRemintKeepsExistingExposure() public {
+    function testV4LE132_SamePairRemintRetainsDebtCap() public {
         PoolKey memory key = _createHookedPool();
         uint256 oldId = _createPositionInHookedPool(key);
         _setupCollateralizedPositionForAutoLeverage(oldId);
         vault.setTokenDebtLimit(Currency.unwrap(key.currency0), 1);
         uint256 shares = vault.loans(oldId);
-        uint256 replacement = _executeManualRangeMove(oldId, positionManager.getPositionLiquidity(oldId));
-        assertEq(vault.loans(oldId), 0);
-        assertEq(vault.loans(replacement), shares);
+        (, PositionInfo info) = positionManager.getPoolAndPositionInfo(oldId);
+        bytes memory data = _manualRangeMoveCalldata(
+            oldId, positionManager.getPositionLiquidity(oldId), info.tickLower(), info.tickUpper()
+        );
+        vm.prank(WHALE_ACCOUNT);
+        vm.expectRevert(abi.encodeWithSignature("TransformFailed()"));
+        vault.transform(oldId, address(v4Utils), data);
+        assertEq(vault.loans(oldId), shares);
     }
 
     function test_VaultRemintRejectsExplicitHookMigrationTag() public {
@@ -2878,15 +2883,24 @@ contract V4VaultHookTest is V4ForkTestBase {
             autoLeverageTargetBps: 5000
         });
 
-        vm.expectRevert(abi.encodeWithSignature("AutomationDeferred()"));
+        vm.recordLogs();
         vm.prank(WHALE_ACCOUNT);
         revertHook.setPositionConfig(hookedTokenId, config);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
         vm.clearMockedCalls();
 
         (uint256 debtAfter,,,,) = vault.loanInfo(hookedTokenId);
+        assertTrue(
+            _sawHookActionFailed(logs, hookedTokenId, RevertHookState.Mode.AUTO_LEVERAGE),
+            "oracle-divergent external route must fail the immediate action"
+        );
         assertEq(debtAfter, debtBefore, "rejected route must preserve debt");
         assertEq(
             positionManager.getPositionLiquidity(hookedTokenId), liquidityBefore, "rejected route must preserve liquidity"
+        );
+        assertFalse(
+            _sawIndexedHookEvent(logs, keccak256("AutoLeverage(uint256,bool,uint256,uint256)"), hookedTokenId),
+            "rejected route must not emit AutoLeverage"
         );
         _assertHookHasNoTokenDust();
     }

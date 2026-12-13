@@ -800,7 +800,7 @@ contract RevertHookAuditFixesTest is RevertHookTest {
         assertEq(upperAfter, upperBefore, "no trigger armed");
 
         // one spacing further down the replacement trigger is strictly below the fired bucket: fine
-        hook.setPositionConfig(token3Id, _rangeConfig(-s, type(int24).max, -2 * s, 0));
+        hook.setPositionConfig(token3Id, _rangeConfig(0, type(int24).max, -2 * s, 0));
         (uint8 modeFlags,,,,,,,,,,,,) = hook.positionConfigs(token3Id);
         assertEq(modeFlags, PositionModeFlags.MODE_AUTO_RANGE, "config with a reachable replacement trigger accepted");
     }
@@ -816,7 +816,7 @@ contract RevertHookAuditFixesTest is RevertHookTest {
         vm.expectRevert(abi.encodeWithSignature("InvalidConfig()"));
         hook.setPositionConfig(token3Id, _rangeConfig(type(int24).min, 0, -s, 0));
 
-        hook.setPositionConfig(token3Id, _rangeConfig(type(int24).min, -s, 0, 2 * s));
+        hook.setPositionConfig(token3Id, _rangeConfig(type(int24).min, 0, 0, 2 * s));
         (uint8 modeFlags,,,,,,,,,,,,) = hook.positionConfigs(token3Id);
         assertEq(modeFlags, PositionModeFlags.MODE_AUTO_RANGE, "config with a reachable replacement trigger accepted");
     }

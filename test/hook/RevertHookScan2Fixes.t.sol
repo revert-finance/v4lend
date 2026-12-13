@@ -193,7 +193,8 @@ contract RevertHookScan2FixesTest is RevertHookTest {
         Vm.Log[] memory logs = vm.getRecordedLogs();
         assertTrue(
             _sawIndexed(logs, RevertHookState.AutoLeverage.selector, token2Id)
-                || _sawIndexed(logs, keccak256("HookActionFailed(uint256,uint8)"), token2Id),
+                || _sawIndexed(logs, keccak256("HookActionFailed(uint256,uint8)"), token2Id)
+                || _sawIndexed(logs, keccak256("HookActionFailed(uint256,uint8,bool,int24)"), token2Id),
             "immediate leverage dispatched inside the window"
         );
     }
