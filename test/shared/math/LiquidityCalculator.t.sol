@@ -1999,15 +1999,14 @@ contract LiquidityCalculatorTest is Test {
         );
     }
 
-    /// @notice V4LE-95: the in-range external-route plan through the same route. The balancing swap
-    ///         needs token0 from beyond the quote's step bound, so no exact plan exists: the planner
-    ///         reverts Quote_Truncated instead of returning an approximation as if it balanced.
-    ///         A smaller holding whose root lies within the bound still plans normally.
-    function testV4LE95_TruncatedInRangeQuoteRevertsExplicitly() public {
+    /// @notice A partial in-range route plan is limited to fully quoted input.
+    function testV4LE3270_RouteTruncationReturnsAnExecutablePrefix() public {
         _setUpDenselyTickedPool(70);
-
-        vm.expectRevert(ILiquidityCalculator.Quote_Truncated.selector);
-        helper.getSimpleSwapThroughPool(SQRT_PRICE_1_0, poolCallee, -600, 600, 0, 10 ether, 0);
+        (uint256 capped, uint256 output,) =
+            helper.getSimpleSwapThroughPool(SQRT_PRICE_1_0, poolCallee, -600, 600, 0, 10 ether, 0);
+        assertGt(capped, 0);
+        assertLt(capped, 10 ether);
+        assertGt(output, 0);
 
         uint256 amount1 = 0.05 ether;
         (uint256 inputAmount, uint256 outputAmount, bool dir0to1) =
@@ -2027,16 +2026,16 @@ contract LiquidityCalculatorTest is Test {
         assertLe(liquidityDifference * 10_000 / liquidityFromToken1, 10, "post-swap amounts within 0.1%");
     }
 
-    /// @notice V4LE-114: the same-pool bisection (output-fee overload) in a wide range of the densely
-    ///         ticked pool. With 10 ether of token1 the balance root lies beyond the quote's step
-    ///         bound; the bisection used to converge on that bound and return the truncated input as
-    ///         the plan. It now reverts Quote_Truncated. A holding whose root lies within the bound
-    ///         plans a swap that crosses many ticks and matches execution exactly.
-    function testV4LE114_SamePoolBisectionRevertsInsteadOfTruncating() public {
+    /// @notice Both bounded same-pool planners return a usable prefix on dense pools.
+    function testV4LE3270_SamePoolTruncationReturnsAnExecutablePrefix() public {
         _setUpDenselyTickedPool(70);
-
-        vm.expectRevert(ILiquidityCalculator.Quote_Truncated.selector);
-        liquidityCalculator.calculateSamePool(poolCallee, -6000, 6000, 0, 10 ether, 1);
+        uint256 beforeGas = gasleft();
+        (uint256 capped,,,) = liquidityCalculator.calculateSamePool(poolCallee, -6000, 6000, 0, 10 ether, 1);
+        assertLt(beforeGas - gasleft(), 2500000);
+        assertGt(capped, 0);
+        assertLt(capped, 10 ether);
+        (uint256 analytic,,,) = liquidityCalculator.calculateSamePool(poolCallee, -6000, 6000, 0, 10 ether);
+        assertEq(analytic, capped);
 
         uint256 amount1 = 0.1 ether;
         (uint256 amountIn, uint256 predictedOut, bool dir0to1, uint160 predictedSqrtPrice) =

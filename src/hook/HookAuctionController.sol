@@ -170,6 +170,7 @@ contract HookAuctionController is HookExecutorRegistry, IHookAuctionController, 
     error AuctionNotStarted();
     error BiddingDisabled();
     error InvalidBid();
+    error StaleEpoch(uint64 expected, uint64 actual);
     error InvalidExecutor();
     error ExactTransferFailed();
     error NothingToClaim();
@@ -273,7 +274,7 @@ contract HookAuctionController is HookExecutorRegistry, IHookAuctionController, 
     /// @param executor The contract that will call PoolManager.swap and receive the fee
     ///        discount if this bid wins. Must be governance-admitted and not denied.
     /// @param amount The bid amount in the pool's auction currency
-    function bidNext(PoolKey calldata key, address executor, uint256 amount) external nonReentrant {
+    function bidNext(PoolKey calldata key, address executor, uint64 expectedEpoch, uint256 amount) external nonReentrant {
         if (
             executor == address(0) || executor == address(poolManager) || executor == address(this) || executor == hook
                 || executorDenied[executor] || !_executorAdmitted(executor)
@@ -294,6 +295,8 @@ contract HookAuctionController is HookExecutorRegistry, IHookAuctionController, 
         }
 
         PoolAuctionState storage state = _syncPool(poolId, config);
+        uint64 targetEpoch = state.activeEpoch + 1;
+        if (expectedEpoch != targetEpoch) revert StaleEpoch(expectedEpoch, targetEpoch);
         EpochAuction storage auction = state.next;
 
         uint256 minBid = _minNextBid(config, auction.bid);
@@ -320,7 +323,7 @@ contract HookAuctionController is HookExecutorRegistry, IHookAuctionController, 
             revert ExactTransferFailed();
         }
 
-        emit BidPlaced(poolId, state.activeEpoch + 1, msg.sender, executor, amount, previousBidder, previousAmount);
+        emit BidPlaced(poolId, targetEpoch, msg.sender, executor, amount, previousBidder, previousAmount);
     }
 
     /// @notice Drips any vested auction proceeds of a pool to its in-range LPs.
@@ -328,6 +331,11 @@ contract HookAuctionController is HookExecutorRegistry, IHookAuctionController, 
     function drip(PoolKey calldata key) external nonReentrant returns (uint256 amountDonated) {
         bytes memory result = poolManager.unlock(abi.encode(key));
         amountDonated = abi.decode(result, (uint256));
+    }
+
+    /// @notice Distribute earned proceeds before a registered vault values collateral.
+    function checkpointLiquidation(PoolKey calldata key) external nonReentrant duringLiquidationCheckpoint {
+        poolManager.unlock(abi.encode(key));
     }
 
     /// @dev Unlock callback for drip().
@@ -693,13 +701,20 @@ contract HookAuctionController is HookExecutorRegistry, IHookAuctionController, 
     ///      to beat is 0 (the opening reserve). Reading the raw stored next.bid here would quote
     ///      the previous epoch's winning bid and make a keeper overpay.
     function minNextBid(PoolId poolId) external view returns (uint256) {
+        (, uint256 amount) = nextBidQuote(poolId);
+        return amount;
+    }
+
+    /// @notice Epoch and minimum bid to submit together. Before launch the first target is epoch one.
+    function nextBidQuote(PoolId poolId) public view returns (uint64 targetEpoch, uint256 minBid) {
         PoolAuctionConfig storage config = _poolConfigs[poolId];
         if (!_isConfigured(config)) {
             revert PoolNotConfigured();
         }
         PoolAuctionState storage state = _poolStates[poolId];
         uint128 effectiveNextBid = _rolloverPending(config, state) ? 0 : state.next.bid;
-        return _minNextBid(config, effectiveNextBid);
+        targetEpoch = block.timestamp < config.epochStartTime ? 1 : _currentEpoch(config) + 1;
+        minBid = _minNextBid(config, effectiveNextBid);
     }
 
     /// @dev True when a bidNext call would sync the pool to a later epoch, resetting the next slot.
@@ -965,7 +980,7 @@ contract HookAuctionController is HookExecutorRegistry, IHookAuctionController, 
         // epochStart and `donated`, so returning early loses nothing; the zero-liquidity parking
         // below is deferred by at most one throttle window, i.e. one bounded slice - exactly the
         // granularity the anti-JIT throttle already accepts.
-        if (auction.lastDripTime != 0 && block.timestamp < uint256(auction.lastDripTime) + config.minDripSeconds) {
+        if (!liquidationCheckpoint && auction.lastDripTime != 0 && block.timestamp < uint256(auction.lastDripTime) + config.minDripSeconds) {
             return 0;
         }
 
@@ -1038,6 +1053,7 @@ contract HookAuctionController is HookExecutorRegistry, IHookAuctionController, 
         try this.donateExternal(key, config.auctionCurrency, amount) {
             amountToDonate = amount;
         } catch {
+            if (liquidationCheckpoint) revert LiquidationDistributionFailed();
             emit DonateFailed(poolId, amount);
             return 0;
         }

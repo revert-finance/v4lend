@@ -126,7 +126,9 @@ contract HookAuctionControllerHandler is BaseTest {
         address bidder = bidders[bound(bidderSeed, 0, 2)];
         address executor = executors[bound(executorSeed, 0, 2)];
         uint256 minBid;
-        try auctionController.minNextBid(poolId) returns (uint256 m) {
+        uint64 targetEpoch;
+        try auctionController.nextBidQuote(poolId) returns (uint64 epoch, uint256 m) {
+            targetEpoch = epoch;
             minBid = m;
         } catch {
             return;
@@ -134,7 +136,7 @@ contract HookAuctionControllerHandler is BaseTest {
         uint256 amount = bound(amountSeed, minBid, minBid * 3 + 1e18);
         if (auctionToken.balanceOf(bidder) < amount) return;
         vm.prank(bidder);
-        try auctionController.bidNext(poolKey, executor, amount) {} catch {}
+        try auctionController.bidNext(poolKey, executor, targetEpoch, amount) {} catch {}
     }
 
     function warp(uint256 secondsSeed) external {

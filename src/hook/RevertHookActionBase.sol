@@ -132,15 +132,19 @@ abstract contract RevertHookActionBase is RevertHookLookupBase {
     // ==================== Position Config Helpers ====================
 
     /// @notice Copies configuration from one position to a new position
-    function _copyPositionConfig(uint256 newTokenId, PositionConfig storage oldConfig) internal {
+    function _copyPositionConfig(uint256 tokenId, uint256 newTokenId) internal {
+        PositionConfig storage oldConfig = _positionConfigs[tokenId];
+        if (!_hasRemintApproval(newTokenId)) {
+            emit AutomationDisarmed(newTokenId);
+            return;
+        }
         _positionConfigs[newTokenId] = oldConfig;
         if (_positionStates[newTokenId].lastActivated == 0) {
             _positionStates[newTokenId].lastActivated = uint32(block.timestamp);
         }
         (PoolKey memory poolKey,) = positionManager.getPoolAndPositionInfo(newTokenId);
         if (PositionModeFlags.hasAutoLeverage(oldConfig.modeFlags)) {
-            int24 currentTick = _getTickLower(_getCurrentTick(poolKey.toId()), poolKey.tickSpacing);
-            _positionStates[newTokenId].autoLeverageBaseTick = currentTick;
+            _positionStates[newTokenId].autoLeverageBaseTick = _positionStates[tokenId].autoLeverageBaseTick;
         }
         _addPositionTriggers(newTokenId, poolKey);
         emit SetPositionConfig(newTokenId, _positionConfigs[newTokenId]);
@@ -151,8 +155,10 @@ abstract contract RevertHookActionBase is RevertHookLookupBase {
     ///      replacement whose trigger would already be satisfied in the bucket it fired from is
     ///      refused at configuration time (_validateRangeConfig, V4LE-16), and a trigger the
     ///      action's own swap carried the price past sits strictly beyond the fired bucket, where the
-    ///      continued walk consumes it in the same swap. The AUTO_LEND re-entry mint places its
-    ///      deposit trigger by construction one spacing away from the price and is left as is.
+    ///      continued walk finds it; because the replacement was armed in this block
+    ///      (lastArmedBlock, V4LE-2347) the walk requeues it and it fires in the next block's first
+    ///      swap. The AUTO_LEND re-entry mint places its deposit trigger by construction one
+    ///      spacing away from the price and is left as is.
     function _migrateRemintedPosition(uint256 tokenId, uint256 newTokenId) internal {
         // auto-lend accounting never follows a remint (see migrateVaultPosition); callers reset or
         // never hold shares here, so this only guards against a future path stranding them
@@ -162,7 +168,9 @@ abstract contract RevertHookActionBase is RevertHookLookupBase {
         _swapProtectionConfigs[newTokenId] = _swapProtectionConfigs[tokenId];
         (PoolKey memory poolKey,) = positionManager.getPoolAndPositionInfo(newTokenId);
         _migratePendingProtocolFee(poolKey, tokenId, newTokenId);
-        _copyPositionConfig(newTokenId, _positionConfigs[tokenId]);
+        _copyPositionConfig(tokenId, newTokenId);
+        // Shared ticks stay linked while ownership moves to the replacement.
+        _removePositionTriggers(tokenId, poolKey);
         _disablePosition(tokenId);
     }
 
@@ -178,7 +186,7 @@ abstract contract RevertHookActionBase is RevertHookLookupBase {
         uint256 amount1,
         Mode mode
     ) internal returns (uint256, uint256) {
-        SwapPlan memory swapPlan = _buildSwapPlan(poolKey, tickLower, tickUpper, amount0, amount1, mode);
+        SwapPlan memory swapPlan = _buildSwapPlan(tokenId, poolKey, tickLower, tickUpper, amount0, amount1, mode);
         if (swapPlan.amountIn > 0) {
             return _applyBalanceDelta(
                 _executeSwapResolved(
@@ -192,6 +200,7 @@ abstract contract RevertHookActionBase is RevertHookLookupBase {
     }
 
     function _buildSwapPlan(
+        uint256 tokenId,
         PoolKey memory poolKey,
         int24 tickLower,
         int24 tickUpper,
@@ -208,8 +217,10 @@ abstract contract RevertHookActionBase is RevertHookLookupBase {
 
         // Sized against the route's depth and net of the hook's output fee; see
         // RevertHookSwapActions.planExternalRoute.
+        SwapProtectionConfig storage protection = _swapProtectionConfigs[tokenId];
         (plan.amountIn, plan.zeroForOne) = swapActions.planExternalRoute(
-            liquidityCalculator, sqrtPriceX96, plan.poolKey, tickLower, tickUpper, amount0, amount1, mode, isSamePool
+            liquidityCalculator, sqrtPriceX96, plan.poolKey, tickLower, tickUpper, amount0, amount1, mode, isSamePool,
+            plan.zeroForOne ? protection.sqrtPriceMultiplier0 : protection.sqrtPriceMultiplier1
         );
     }
 
@@ -334,6 +345,7 @@ abstract contract RevertHookActionBase is RevertHookLookupBase {
         uint256 balance1Before = _sweepableBalance(poolKey.currency1);
         uint256 nativeValue = NativeAssetLib.nativeValue(poolKey.currency0, poolKey.currency1, amount0Max, amount1Max);
 
+        if (nativeValue != 0) balance0Before += address(positionManager).balance;
         bytes memory actions = abi.encodePacked(uint8(Actions.INCREASE_LIQUIDITY), uint8(Actions.SETTLE_PAIR));
         if (_modifyLiquiditiesWithPair(
                 actions,
@@ -369,6 +381,7 @@ abstract contract RevertHookActionBase is RevertHookLookupBase {
         }
 
         uint256 nativeValue = NativeAssetLib.nativeValue(poolKey.currency0, poolKey.currency1, amount0Max, amount1Max);
+        if (nativeValue != 0) amount0Used += address(positionManager).balance;
         bytes memory actions = abi.encodePacked(uint8(Actions.MINT_POSITION), uint8(Actions.SETTLE_PAIR));
         if (_modifyLiquiditiesWithPair(
                 actions,

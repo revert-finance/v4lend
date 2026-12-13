@@ -118,7 +118,7 @@ contract AuctionArbExecutorTest is BaseTest {
         auctionController.configurePool(auctionPoolKey, config);
         IERC20(Currency.unwrap(currency1)).approve(address(auctionController), type(uint256).max);
         auctionController.setExecutorAdmission(address(executor), true);
-        auctionController.bidNext(auctionPoolKey, address(executor), 1e15);
+        auctionController.bidNext(auctionPoolKey, address(executor), 1, 1e15);
         vm.warp(uint256(startTime) + EPOCH_LENGTH + 1);
 
         // create a price gap: push currency1 price up in the plain pool so the cycle

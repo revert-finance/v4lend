@@ -48,6 +48,16 @@ contract AutoCollect is Automator {
 
     mapping(uint256 => PositionConfig) public positionConfigs;
 
+    function _migrateConfig(uint256 oldTokenId, uint256 newTokenId) internal override {
+        positionConfigs[newTokenId] = positionConfigs[oldTokenId];
+        delete positionConfigs[oldTokenId];
+    }
+
+    function _deleteConfig(uint256 tokenId) internal override {
+        delete positionConfigs[tokenId];
+    }
+
+
     enum CollectMode {
         AUTO_COLLECT,
         HARVEST_TOKENS,
@@ -228,18 +238,19 @@ contract AutoCollect is Automator {
                 positionInfo.tickLower(), positionInfo.tickUpper(), poolKey, amount0, amount1
             );
 
+            uint256 nativeValue = _getNativeAmount(token0, token1, amount0, amount1);
             (bytes memory actions, bytes[] memory paramsArray) =
-                _buildActionsForIncreasingLiquidity(uint8(Actions.INCREASE_LIQUIDITY), token0, token1);
+                _buildActionsForIncreasingLiquidity(uint8(Actions.INCREASE_LIQUIDITY), token0, token1, nativeValue);
             paramsArray[0] = abi.encode(params.tokenId, liquidity, amount0, amount1, params.hookData);
 
-            positionManager.modifyLiquidities{value: _getNativeAmount(token0, token1, amount0, amount1)}(
+            positionManager.modifyLiquidities{value: nativeValue}(
                 abi.encode(actions, paramsArray), params.deadline
             );
 
             uint256 leftover0 = _netBalanceAfterReserved(token0, state.protocolFee0);
             uint256 leftover1 = _netBalanceAfterReserved(token1, state.protocolFee1);
-            compounded0 = amount0 - leftover0;
-            compounded1 = amount1 - leftover1;
+            compounded0 = _amountSpent(amount0, leftover0);
+            compounded1 = _amountSpent(amount1, leftover1);
 
             if (compounded0 < config.minCollectAmount0 || compounded1 < config.minCollectAmount1) {
                 revert AmountError();

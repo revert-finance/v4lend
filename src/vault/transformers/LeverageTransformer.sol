@@ -113,13 +113,14 @@ contract LeverageTransformer is Transformer, Swapper, IERC721Receiver {
         uint128 liquidity =
             _calculateLiquidity(positionInfo.tickLower(), positionInfo.tickUpper(), poolKey, amount0, amount1);
 
+        uint256 nativeValue = NativeAssetLib.balanceIfNative(token0, token1);
         (bytes memory actions, bytes[] memory paramsArray) =
-            _buildActionsForIncreasingLiquidity(uint8(Actions.INCREASE_LIQUIDITY), token0, token1);
+            _buildActionsForIncreasingLiquidity(uint8(Actions.INCREASE_LIQUIDITY), token0, token1, nativeValue);
         paramsArray[0] = abi.encode(
             params.tokenId, liquidity, type(uint128).max, type(uint128).max, params.increaseLiquidityHookData
         );
 
-        positionManager.modifyLiquidities{value: NativeAssetLib.balanceIfNative(token0, token1)}(
+        positionManager.modifyLiquidities{value: nativeValue}(
             abi.encode(actions, paramsArray), params.deadline
         );
 
@@ -484,8 +485,9 @@ contract LeverageTransformer is Transformer, Swapper, IERC721Receiver {
         uint128 liquidity,
         LeverageInParams calldata params
     ) internal {
+        uint256 nativeValue = NativeAssetLib.balanceIfNative(poolKey.currency0, poolKey.currency1);
         (bytes memory actions, bytes[] memory mintParams) = _buildActionsForIncreasingLiquidity(
-            uint8(Actions.MINT_POSITION), poolKey.currency0, poolKey.currency1
+            uint8(Actions.MINT_POSITION), poolKey.currency0, poolKey.currency1, nativeValue
         );
 
         mintParams[0] = abi.encode(
@@ -499,7 +501,7 @@ contract LeverageTransformer is Transformer, Swapper, IERC721Receiver {
             params.mintHookData
         );
 
-        positionManager.modifyLiquidities{value: NativeAssetLib.balanceIfNative(poolKey.currency0, poolKey.currency1)}(
+        positionManager.modifyLiquidities{value: nativeValue}(
             abi.encode(actions, mintParams), params.deadline
         );
     }
@@ -663,8 +665,9 @@ contract LeverageTransformer is Transformer, Swapper, IERC721Receiver {
         uint128 newLiquidity = _calculateLiquidity(params.tickLower, params.tickUpper, poolKey, amount0, amount1);
 
         // Mint the new position with desired ticks
+        uint256 nativeValue = NativeAssetLib.balanceIfNative(params.token0, params.token1);
         (bytes memory actions, bytes[] memory mintParams) =
-            _buildActionsForIncreasingLiquidity(uint8(Actions.MINT_POSITION), params.token0, params.token1);
+            _buildActionsForIncreasingLiquidity(uint8(Actions.MINT_POSITION), params.token0, params.token1, nativeValue);
 
         mintParams[0] = abi.encode(
             poolKey,
@@ -677,7 +680,7 @@ contract LeverageTransformer is Transformer, Swapper, IERC721Receiver {
             params.mintHookData
         );
 
-        positionManager.modifyLiquidities{value: NativeAssetLib.balanceIfNative(params.token0, params.token1)}(
+        positionManager.modifyLiquidities{value: nativeValue}(
             abi.encode(actions, mintParams), params.deadline
         );
 

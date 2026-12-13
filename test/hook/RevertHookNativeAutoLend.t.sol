@@ -150,6 +150,7 @@ contract RevertHookNativeAutoLendTest is BaseTest {
         positionTickUpper = _getTickLower(currentTick, poolKey.tickSpacing) + poolKey.tickSpacing;
         tokenId = _mintPositionEth(poolKey, positionTickLower, positionTickUpper, 100e18);
 
+        IERC721(address(positionManager)).setApprovalForAll(address(hook), true);
         hook.setPositionConfig(
             tokenId,
             RevertHookState.PositionConfig({
@@ -169,6 +170,11 @@ contract RevertHookNativeAutoLendTest is BaseTest {
             })
         );
         IERC721(address(positionManager)).setApprovalForAll(address(hook), true);
+    }
+
+    function testV4LE194_NativeReinvestmentAccountsForPositionManagerRefund() public {
+        vm.deal(address(positionManager), address(positionManager).balance + 1 ether);
+        testV4LE2808_NativePayoutLeavesManagerSettled();
     }
 
     function testSetAutoLendVault_AllowsNativeTokenConfigWithWethVault() public view {
@@ -271,6 +277,7 @@ contract RevertHookNativeAutoLendTest is BaseTest {
         feeController.setLpFeeBps(0);
         feeController.setDefaultSwapFeeBps(uint8(RevertHookState.Mode.AUTO_COLLECT), 500);
 
+        IERC721(address(positionManager)).setApprovalForAll(address(hook), true);
         hook.setPositionConfig(
             tokenId,
             RevertHookState.PositionConfig({
@@ -370,6 +377,7 @@ contract RevertHookNativeAutoLendTest is BaseTest {
         (uint256 debtBefore,,,,) = lendVault.loanInfo(levId);
         uint128 liquidityBefore = positionManager.getPositionLiquidity(levId);
 
+        IERC721(address(positionManager)).setApprovalForAll(address(hook), true);
         hook.setPositionConfig(levId, _leverageConfig(7490));
 
         (uint8 modeFlags,,,,,,,,,,,,) = hook.positionConfigs(levId);

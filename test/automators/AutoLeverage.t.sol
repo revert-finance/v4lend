@@ -182,6 +182,66 @@ contract AutoLeverageTest is AutomatorTestBase {
 
     // --- Access Control ---
 
+    function testV4LE228_NativeLeverageUpSweepsParkedEtherToOwner() public {
+        PoolKey memory poolKey = _createEthPool();
+        _createFullRangePositionEth(poolKey);
+        uint256 tokenId = _createFullRangePositionEth(poolKey);
+
+        _depositToVault(50000000000, WHALE_ACCOUNT); // 50k USDC
+        _addPositionToVault(tokenId);
+        (,, uint256 collateralValue,,) = vault.loanInfo(tokenId);
+        vm.prank(WHALE_ACCOUNT);
+        vault.borrow(tokenId, collateralValue * 10 / 100);
+
+        AutoLeverage.PositionConfig memory config = AutoLeverage.PositionConfig({
+            isActive: true,
+            targetLeverageBps: 5000,
+            rebalanceThresholdBps: 500,
+            maxSwapSlippageBps: 10000,
+            maxRewardX64: 0
+        });
+        vm.prank(WHALE_ACCOUNT);
+        autoLeverage.configToken(tokenId, config);
+        vm.prank(WHALE_ACCOUNT);
+        vault.approveTransform(tokenId, address(autoLeverage), true);
+
+        (uint256 debtBefore,,,,) = vault.loanInfo(tokenId);
+        uint256 swapIn = _leverageUpSwapAmount(tokenId, 5000);
+        AutoLeverage.ExecuteParams memory params = AutoLeverage.ExecuteParams({
+            tokenId: tokenId,
+            vault: address(vault),
+            leverageUp: true,
+            amountIn0: swapIn,
+            amountOut0Min: 0,
+            swapData0: _createSwapDataToEth(swapIn, address(autoLeverage)),
+            amountIn1: 0,
+            amountOut1Min: 0,
+            swapData1: bytes(""),
+            amountAddMin0: 0,
+            amountAddMin1: 0,
+            amountRemoveMin0: 0,
+            amountRemoveMin1: 0,
+            deadline: block.timestamp,
+            decreaseLiquidityHookData: bytes(""),
+            increaseLiquidityHookData: bytes(""),
+            rewardX64: 0
+        });
+
+        // more than the ~0.1 ETH the increase consumes, parked by anyone through the PoolManager
+        vm.deal(address(positionManager), 1 ether);
+        uint256 ownerEthBefore = WHALE_ACCOUNT.balance;
+        uint128 liquidityBefore = positionManager.getPositionLiquidity(tokenId);
+
+        _execute(params);
+
+        (uint256 debtAfter,,,,) = vault.loanInfo(tokenId);
+        assertGt(debtAfter, debtBefore, "leverage-up went through");
+        assertGt(positionManager.getPositionLiquidity(tokenId), liquidityBefore, "liquidity was added");
+        assertEq(address(positionManager).balance, 0, "the attached-value increase swept the parked ether");
+        assertGe(WHALE_ACCOUNT.balance, ownerEthBefore + 1 ether, "parked ether ends with the owner, not reverted");
+        assertEq(IERC721(address(positionManager)).ownerOf(tokenId), address(vault));
+    }
+
     function test_RevertWhenNonOperatorCallsExecute() public {
         AutoLeverage.ExecuteParams memory params = AutoLeverage.ExecuteParams({
             tokenId: 1,

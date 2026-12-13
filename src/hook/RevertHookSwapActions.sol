@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity ^0.8.30;
 
+import {ProtocolFeeLibrary} from "@uniswap/v4-core/src/libraries/ProtocolFeeLibrary.sol";
 import {IWETH9} from "@uniswap/v4-periphery/src/interfaces/external/IWETH9.sol";
 import {NativeAssetLib} from "../shared/NativeAssetLib.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
@@ -17,7 +18,10 @@ import {IPositionManager} from "@uniswap/v4-periphery/src/interfaces/IPositionMa
 import {Actions} from "@uniswap/v4-periphery/src/libraries/Actions.sol";
 import {ILiquidityCalculator} from "../shared/math/LiquidityCalculator.sol";
 import {FeeFirstRemovalLib} from "../shared/FeeFirstRemovalLib.sol";
+import {IHookAuctionController} from "./interfaces/IHookAuctionController.sol";
+import {LPFeeLibrary} from "@uniswap/v4-core/src/libraries/LPFeeLibrary.sol";
 import {IHookFeeController} from "./interfaces/IHookFeeController.sol";
+import {TickLinkedList} from "./lib/TickLinkedList.sol";
 import {RevertHookState} from "./RevertHookState.sol";
 
 /// @title RevertHookSwapActions
@@ -34,11 +38,17 @@ contract RevertHookSwapActions is RevertHookState {
     ///      caller-chosen PositionManager and emit spoofable events from this address.
     address private immutable _selfAddress;
 
-    constructor(IPoolManager _poolManager, IHookFeeController _hookFeeController) {
+    IHookAuctionController private immutable auctionController;
+
+    constructor(IPoolManager _poolManager, IHookFeeController _hookFeeController, IHookAuctionController _auctionController) {
+        auctionController = _auctionController;
         poolManager = _poolManager;
         hookFeeController = _hookFeeController;
         _selfAddress = address(this);
     }
+
+    /// @notice Upper bound on combined route fees in basis points, rounded up.
+
 
     /// @dev Shared delegatecall encoder, including fee-first removals and native sweeps.
     ///      Delegatecall-only: a direct call is rejected.
@@ -92,34 +102,49 @@ contract RevertHookSwapActions is RevertHookState {
         uint256 amount0,
         uint256 amount1,
         Mode mode,
-        bool samePool
+        bool samePool,
+        uint128 priceMultiplier
     ) external view returns (uint256 amountIn, bool zeroForOne) {
         PoolId swapPoolId = swapPool.toId();
+        uint160 stop;
+        if (priceMultiplier != 0) {
+            uint160 price = positionSqrtPriceX96;
+            if (!samePool) (price,,,) = StateLibrary.getSlot0(poolManager, swapPoolId);
+            stop = _limitFromMultiplier(price, priceMultiplier);
+        }
         if (samePool) {
             ILiquidityCalculator.V4PoolInfo memory pool =
                 ILiquidityCalculator.V4PoolInfo(poolManager, swapPoolId, swapPool.tickSpacing);
             uint24 outputFeePips = uint24(hookFeeController.swapFeeBps(swapPoolId, uint8(mode))) * 100;
-            if (outputFeePips == 0) {
+            if (outputFeePips == 0 && stop == 0) {
                 (amountIn,, zeroForOne,) = calculator.calculateSamePool(pool, tickLower, tickUpper, amount0, amount1);
             } else {
                 (amountIn,, zeroForOne,) =
-                    calculator.calculateSamePool(pool, tickLower, tickUpper, amount0, amount1, outputFeePips);
+                    calculator.calculateSamePool(pool, tickLower, tickUpper, amount0, amount1, outputFeePips, stop);
             }
-        } else {
-            (amountIn,, zeroForOne) = calculator.calculateSimple(
-                positionSqrtPriceX96,
-                ILiquidityCalculator.V4PoolInfo({
-                    poolMgr: poolManager, poolIdentifier: swapPoolId, tickSpacing: swapPool.tickSpacing
-                }),
-                tickLower,
-                tickUpper,
-                amount0,
-                amount1,
-                uint24(hookFeeController.swapFeeBps(swapPoolId, uint8(mode))) * 100
-            );
+            uint256 held = zeroForOne ? amount0 : amount1;
+            return (amountIn > held ? held : amountIn, zeroForOne);
         }
+        (amountIn,, zeroForOne) = calculator.calculateSimple(
+            positionSqrtPriceX96,
+            ILiquidityCalculator.V4PoolInfo({
+                poolMgr: poolManager, poolIdentifier: swapPoolId, tickSpacing: swapPool.tickSpacing
+            }),
+            tickLower,
+            tickUpper,
+            amount0,
+            amount1,
+            uint24(hookFeeController.swapFeeBps(swapPoolId, uint8(mode))) * 100, stop
+        );
         uint256 heldInput = zeroForOne ? amount0 : amount1;
         if (amountIn > heldInput) amountIn = heldInput;
+    }
+
+    function _limitFromMultiplier(uint160 price, uint128 multiplier) private pure returns (uint160) {
+        uint256 value = FullMath.mulDiv(price, multiplier, Q64);
+        if (value <= TickMath.MIN_SQRT_PRICE) return TickMath.MIN_SQRT_PRICE + 1;
+        if (value >= TickMath.MAX_SQRT_PRICE) return TickMath.MAX_SQRT_PRICE - 1;
+        return uint160(value);
     }
 
     /// @dev Hook-managed swaps may execute in the position pool or through a configured external route.
@@ -132,9 +157,7 @@ contract RevertHookSwapActions is RevertHookState {
         external
         returns (BalanceDelta delta)
     {
-        if (address(this) == _selfAddress) {
-            revert Unauthorized();
-        }
+        if (address(this) == _selfAddress) revert Unauthorized();
         SwapProtectionConfig storage config = _swapProtectionConfigs[tokenId];
         uint128 priceMultiplier = zeroForOne ? config.sqrtPriceMultiplier0 : config.sqrtPriceMultiplier1;
 
@@ -181,13 +204,11 @@ contract RevertHookSwapActions is RevertHookState {
             sqrtPriceLimitX96 = zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1;
         } else {
             (uint160 currentSqrtPriceX96,,,) = StateLibrary.getSlot0(poolManager, poolKey.toId());
-            sqrtPriceLimitX96 = uint160(FullMath.mulDiv(currentSqrtPriceX96, priceMultiplier, Q64));
-            if (zeroForOne && sqrtPriceLimitX96 <= TickMath.MIN_SQRT_PRICE) {
-                sqrtPriceLimitX96 = TickMath.MIN_SQRT_PRICE + 1;
-            }
-            if (!zeroForOne && sqrtPriceLimitX96 >= TickMath.MAX_SQRT_PRICE) {
-                sqrtPriceLimitX96 = TickMath.MAX_SQRT_PRICE - 1;
-            }
+            sqrtPriceLimitX96 = _limitFromMultiplier(currentSqrtPriceX96, priceMultiplier);
+        }
+
+        if (mode == Mode.AUTO_COLLECT && address(poolKey.hooks) == address(this)) {
+            sqrtPriceLimitX96 = _collectLimit(poolKey, zeroForOne, sqrtPriceLimitX96);
         }
 
         SwapParams memory params = SwapParams({
@@ -197,9 +218,21 @@ contract RevertHookSwapActions is RevertHookState {
             sqrtPriceLimitX96: sqrtPriceLimitX96
         });
 
+        // The price already sits on the edge of an armed peer bucket: no movement in this
+        // direction is possible without crossing it. Say so instead of swapping nothing silently,
+        // so a keeper can tell a downgraded harvest (both tokens paid out) from a failed swap.
+        if (sqrtPriceLimitX96 == 0) {
+            emit HookSwapFailed(poolKey, params, abi.encodeWithSelector(SwapBlockedByArmedTrigger.selector));
+            return delta;
+        }
+
+        if (address(poolKey.hooks) == address(this) && poolKey.fee == LPFeeLibrary.DYNAMIC_FEE_FLAG
+            && address(auctionController) != address(0)) {
+            auctionController.beforeLiquidityChange(poolKey);
+        }
         try poolManager.swap(poolKey, params, "") returns (BalanceDelta result) {
+            uint256 actualSwapped = uint256(-int256(zeroForOne ? result.amount0() : result.amount1()));
             delta = _settleSwapDeltas(poolKey, result, tokenId, mode, weth);
-            uint256 actualSwapped = uint256(int256(-(zeroForOne ? result.amount0() : result.amount1())));
             if (actualSwapped < amountIn) {
                 emit HookSwapPartial(tokenId, zeroForOne, amountIn, actualSwapped);
             }
@@ -209,6 +242,41 @@ contract RevertHookSwapActions is RevertHookState {
             // and events are the intended recovery surface.
             emit HookSwapFailed(poolKey, params, reason);
         }
+    }
+
+    error SwapBlockedByArmedTrigger();
+
+    /// @dev Stop before the first price that would enter an armed bucket strictly beyond the live
+    ///      one in the swap direction (V4LE-259). A lower trigger fires as the price drops below its
+    ///      bucket's upper edge; upper triggers fire at entry. Read from the live lists against the
+    ///      live bucket, independent of the walk cursor: a swap of the hook's own runs no walk, so
+    ///      it is the next external swap's resumed walk (cursor to live bucket) that fires whatever
+    ///      this swap crossed. Nodes between a lagging cursor and the live bucket were crossed
+    ///      before this swap and are reached or passed by that walk exactly as if this swap had
+    ///      been external; nodes beyond the live bucket are the only ones this swap would cross
+    ///      unseen, and the limit keeps the price out of their buckets whatever the cursor says.
+    ///      Returns 0 when the price already rests on that edge (zero swap possible).
+    function _collectLimit(PoolKey memory key, bool zeroForOne, uint160 limit) private view returns (uint160) {
+        PoolId id = key.toId();
+        TickLinkedList.List storage list = zeroForOne ? _lowerTriggerAfterSwap[id] : _upperTriggerAfterSwap[id];
+        if (list.size == 0) return limit;
+        (uint160 current, int24 tick,,) = StateLibrary.getSlot0(poolManager, id);
+        int24 bucket = tick / key.tickSpacing;
+        if (tick < 0 && tick % key.tickSpacing != 0) --bucket;
+        bucket *= key.tickSpacing;
+        (bool exists, int24 trigger) = TickLinkedList.searchFirstAfter(list, bucket);
+        if (!exists) return limit;
+        int256 edge = zeroForOne ? int256(trigger) + key.tickSpacing : int256(trigger);
+        if (edge < TickMath.MIN_TICK || edge > TickMath.MAX_TICK) return limit;
+        uint160 boundary = TickMath.getSqrtPriceAtTick(int24(edge));
+        if (zeroForOne) {
+            ++boundary;
+            if (boundary >= current) return 0;
+            return boundary > limit ? boundary : limit;
+        }
+        --boundary;
+        if (boundary <= current) return 0;
+        return boundary < limit ? boundary : limit;
     }
 
     function _settleSwapDeltas(PoolKey memory poolKey, BalanceDelta delta, uint256 tokenId, Mode mode, IWETH9 weth)

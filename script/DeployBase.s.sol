@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.0;
 
+import {PredictedHookSidecars, predictHookSidecars} from "script/PredictedHookSidecars.sol";
 import {Script, console} from "forge-std/Script.sol";
 
 import {V4Utils} from "src/vault/transformers/V4Utils.sol";
@@ -19,6 +20,7 @@ import {RevertHookPositionActions} from "src/hook/RevertHookPositionActions.sol"
 import {RevertHookAutoLeverageActions} from "src/hook/RevertHookAutoLeverageActions.sol";
 import {RevertHookAutoLendActions} from "src/hook/RevertHookAutoLendActions.sol";
 import {RevertHookMigrationActions} from "src/hook/RevertHookMigrationActions.sol";
+import {RevertHookDispatchActions} from "src/hook/RevertHookDispatchActions.sol";
 
 import {IPositionManager} from "@uniswap/v4-periphery/src/interfaces/IPositionManager.sol";
 import {IPermit2} from "@uniswap/v4-periphery/lib/permit2/src/interfaces/IPermit2.sol";
@@ -247,25 +249,18 @@ contract DeployBase is Script {
         // ==================== Step 3: Deploy RevertHook action contracts ====================
 
         console.log("Step 3: Deploying RevertHook action contracts...");
-        uint64 hookSidecarNonce = vm.getNonce(deployer);
-        address predictedFeeController = vm.computeCreateAddress(deployer, hookSidecarNonce);
-        address predictedRouteController = vm.computeCreateAddress(deployer, hookSidecarNonce + 1);
-        address predictedSwapActions = vm.computeCreateAddress(deployer, hookSidecarNonce + 2);
-        address predictedPositionActions = vm.computeCreateAddress(deployer, hookSidecarNonce + 3);
-        address predictedAutoLeverageActions = vm.computeCreateAddress(deployer, hookSidecarNonce + 4);
-        address predictedAutoLendActions = vm.computeCreateAddress(deployer, hookSidecarNonce + 5);
-        address predictedMigrationActions = vm.computeCreateAddress(deployer, hookSidecarNonce + 6);
-        address predictedAuctionController = vm.computeCreateAddress(deployer, hookSidecarNonce + 7);
+        PredictedHookSidecars memory predicted = predictHookSidecars(vm, deployer, vm.getNonce(deployer));
 
         bytes memory constructorArgs = abi.encode(
             deployer,
             oracle,
-            HookFeeController(predictedFeeController),
-            HookAuctionController(predictedAuctionController),
-            RevertHookPositionActions(predictedPositionActions),
-            RevertHookAutoLeverageActions(predictedAutoLeverageActions),
-            RevertHookAutoLendActions(predictedAutoLendActions),
-            RevertHookMigrationActions(predictedMigrationActions)
+            HookFeeController(predicted.feeController),
+            HookAuctionController(predicted.auctionController),
+            RevertHookPositionActions(predicted.positionActions),
+            RevertHookAutoLeverageActions(predicted.autoLeverageActions),
+            RevertHookAutoLendActions(predicted.autoLendActions),
+            RevertHookMigrationActions(predicted.migrationActions),
+            RevertHookDispatchActions(predicted.dispatchActions)
         );
         bytes memory creationCodeWithArgs = abi.encodePacked(type(RevertHook).creationCode, constructorArgs);
 
@@ -279,13 +274,13 @@ contract DeployBase is Script {
 
         HookFeeController feeController =
             new HookFeeController(expectedHookAddress, deployer, PROTOCOL_FEE_BPS, PROTOCOL_FEE_BPS);
-        require(address(feeController) == predictedFeeController, "Fee controller address mismatch");
+        require(address(feeController) == predicted.feeController, "Fee controller address mismatch");
         console.log("  HookFeeController deployed at:", address(feeController));
         HookRouteController routeController = new HookRouteController(expectedHookAddress);
-        require(address(routeController) == predictedRouteController, "Route controller address mismatch");
+        require(address(routeController) == predicted.routeController, "Route controller address mismatch");
         console.log("  HookRouteController deployed at:", address(routeController));
-        RevertHookSwapActions swapActions = new RevertHookSwapActions(oracle.poolManager(), feeController);
-        require(address(swapActions) == predictedSwapActions, "Swap actions address mismatch");
+        RevertHookSwapActions swapActions = new RevertHookSwapActions(oracle.poolManager(), feeController, HookAuctionController(predicted.auctionController));
+        require(address(swapActions) == predicted.swapActions, "Swap actions address mismatch");
         console.log("  RevertHookSwapActions deployed at:", address(swapActions));
 
         // Deploy RevertHookPositionActions (delegatecall target 1)
@@ -314,12 +309,14 @@ contract DeployBase is Script {
         RevertHookMigrationActions migrationActions = new RevertHookMigrationActions(
             IPermit2(PERMIT2), oracle, ILiquidityCalculator(liquidityCalculator), routeController, swapActions
         );
-        require(address(migrationActions) == predictedMigrationActions, "Migration actions address mismatch");
+        require(address(migrationActions) == predicted.migrationActions, "Migration actions address mismatch");
         console.log("  RevertHookMigrationActions deployed at:", address(migrationActions));
 
         // Deploy RevertHook using CREATE2
         HookAuctionController auctionController = new HookAuctionController(expectedHookAddress, oracle.poolManager());
-        require(address(auctionController) == predictedAuctionController, "Auction controller address mismatch");
+        require(address(auctionController) == predicted.auctionController, "Auction controller address mismatch");
+        RevertHookDispatchActions dispatchActions = new RevertHookDispatchActions(oracle, positionActions, autoLeverageActions, autoLendActions);
+        require(address(dispatchActions) == predicted.dispatchActions, "dispatch actions address mismatch");
         console.log("  HookAuctionController deployed at:", address(auctionController));
 
         RevertHook revertHook = new RevertHook{salt: salt}(
@@ -330,7 +327,8 @@ contract DeployBase is Script {
             positionActions,
             autoLeverageActions,
             autoLendActions,
-            migrationActions
+            migrationActions,
+            dispatchActions
         );
         require(address(revertHook) == expectedHookAddress, "Hook address mismatch");
         console.log("  RevertHook deployed at:", address(revertHook));
@@ -418,6 +416,9 @@ contract DeployBase is Script {
         oracle.setHookFeeQuoter(address(revertHook), address(feeController));
         vault.setHookAllowList(address(revertHook), true);
         console.log("  RevertHook added to vault hook allowlist");
+        // The vault drips the pool's vested auction proceeds to the collateral before its health check (V4LE-1121)
+        vault.setLiquidationDripper(address(revertHook), address(auctionController));
+        console.log("  HookAuctionController registered as the RevertHook liquidation dripper");
 
         // Set up auto-lend vault in RevertHook for USDC
         revertHook.setAutoLendVault(USDC, vault);
