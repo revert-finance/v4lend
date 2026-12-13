@@ -3819,8 +3819,8 @@ contract RevertHookTest is BaseTest {
         IERC721(address(positionManager)).approve(address(hook), token3Id);
 
         for (uint8 mode = 1; mode < 16; mode++) {
-            // Non-vault invalid combination: AUTO_EXIT + AUTO_LEND.
-            if ((mode & PositionModeFlags.MODE_AUTO_EXIT) != 0 && (mode & PositionModeFlags.MODE_AUTO_LEND) != 0) {
+            // AutoLend can only be paired with AutoCollect.
+            if (PositionModeFlags.hasAutoLend(mode) && (PositionModeFlags.hasAutoExit(mode) || PositionModeFlags.hasAutoRange(mode))) {
                 continue;
             }
 
@@ -3851,7 +3851,7 @@ contract RevertHookTest is BaseTest {
             }
         }
 
-        assertEq(validCount, 11, "Expected 11 valid non-vault mode combinations");
+        assertEq(validCount, 9, "Expected 9 valid non-vault mode combinations");
     }
 
     function testModeMatrixSetup_InvalidNonVaultCombinationsRevert() public {
@@ -3861,7 +3861,7 @@ contract RevertHookTest is BaseTest {
             bool hasAutoLeverage = (mode & PositionModeFlags.MODE_AUTO_LEVERAGE) != 0;
             bool hasAutoExit = (mode & PositionModeFlags.MODE_AUTO_EXIT) != 0;
             bool hasAutoLend = (mode & PositionModeFlags.MODE_AUTO_LEND) != 0;
-            bool isInvalid = hasAutoLeverage || (hasAutoExit && hasAutoLend);
+            bool isInvalid = hasAutoLeverage || (hasAutoLend && (hasAutoExit || PositionModeFlags.hasAutoRange(mode)));
 
             if (!isInvalid) {
                 continue;
@@ -3877,7 +3877,7 @@ contract RevertHookTest is BaseTest {
             }
         }
 
-        assertEq(invalidCount, 20, "Expected 20 invalid non-vault mode combinations");
+        assertEq(invalidCount, 22, "Expected 22 invalid non-vault mode combinations");
     }
 
     function testSetPositionConfig_AutoRangeInvalidDeltaOrderReverts() public {
@@ -4151,15 +4151,14 @@ contract RevertHookTest is BaseTest {
         hook.transferOwnership(address(0));
     }
 
-    function testModeCRL_FullAutomationCoverage() public {
+    function testAutoCollectWithRange_RemintPreservesConfig() public {
         hook.setMaxTicksFromOracle(1000);
 
-        uint8 modeCRL =
-            PositionModeFlags.MODE_AUTO_COLLECT | PositionModeFlags.MODE_AUTO_RANGE | PositionModeFlags.MODE_AUTO_LEND;
+        uint8 flags = PositionModeFlags.MODE_AUTO_COLLECT | PositionModeFlags.MODE_AUTO_RANGE;
 
         // ----- AutoCollect path (C) -----
         hook.setPositionConfig(
-            tokenId, _buildNonVaultModeConfig(modeCRL, true, false, type(int24).min, type(int24).max)
+            tokenId, _buildNonVaultModeConfig(flags, true, false, type(int24).min, type(int24).max)
         );
         IERC721(address(positionManager)).approve(address(hook), tokenId);
 
@@ -4191,19 +4190,16 @@ contract RevertHookTest is BaseTest {
         hook.autoCollect(tokenIds);
 
         uint128 liquidityAfterCompound = positionManager.getPositionLiquidity(tokenId);
-        assertGt(liquidityAfterCompound, liquidityBeforeCompound, "AutoCollect should increase liquidity for C|R|L");
+        assertGt(liquidityAfterCompound, liquidityBeforeCompound, "AutoCollect should increase liquidity for C|R");
 
-        // ----- Trigger path (R/L) -----
-        // Keep mode C|R|L, but use narrow range position to trigger automation by swap.
+        // ----- AutoRange path -----
+        // Keep mode C|R, but use narrow range position to trigger automation by swap.
         IERC721(address(positionManager)).setApprovalForAll(address(hook), true);
-        RevertHookState.PositionConfig memory expectedCRLConfig =
-            _buildNonVaultModeConfig(modeCRL, true, false, type(int24).min, type(int24).max);
-        hook.setPositionConfig(token3Id, expectedCRLConfig);
+        RevertHookState.PositionConfig memory expectedConfig =
+            _buildNonVaultModeConfig(flags, true, false, type(int24).min, type(int24).max);
+        hook.setPositionConfig(token3Id, expectedConfig);
 
         uint256 nextTokenIdBefore = positionManager.nextTokenId();
-        uint256 vault0AssetsBefore = vault0.totalAssets();
-        uint256 vault1AssetsBefore = vault1.totalAssets();
-
         swapRouter.swapExactTokensForTokens({
             amountIn: 7e17,
             amountOutMin: 0,
@@ -4220,22 +4216,11 @@ contract RevertHookTest is BaseTest {
         assertGt(positionManager.getPositionLiquidity(rangedTokenId), 0, "AUTO_RANGE should mint a new position");
 
         // Config must be fully copied and position must remain active.
-        _assertPositionConfigEq(rangedTokenId, expectedCRLConfig);
+        _assertPositionConfigEq(rangedTokenId, expectedConfig);
         (,, uint32 rangedLastActivated,,,,,) = hook.positionStates(rangedTokenId);
         assertGt(rangedLastActivated, 0, "Reminted position should stay activated");
 
-        // Current dispatch priority executes RANGE before LEND when both flags are set.
-        (,,, address autoLendToken, uint256 autoLendShares,,,) = hook.positionStates(rangedTokenId);
-        assertEq(autoLendShares, 0, "AUTO_LEND should not hold shares when AUTO_RANGE took priority");
-        assertEq(autoLendToken, address(0), "AUTO_LEND token should remain unset when AUTO_RANGE took priority");
-        assertEq(
-            vault0.totalAssets(), vault0AssetsBefore, "Vault0 should remain unchanged when AUTO_LEND is not executed"
-        );
-        assertEq(
-            vault1.totalAssets(), vault1AssetsBefore, "Vault1 should remain unchanged when AUTO_LEND is not executed"
-        );
-
-        _verifyNoLeftoverBalances("C|R|L coverage");
+        _verifyNoLeftoverBalances("C|R coverage");
     }
 
     function testRangeReplacementWaitsUntilNextBlockForAnotherRemint() public {
