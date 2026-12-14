@@ -640,7 +640,6 @@ contract RevertHookTest is BaseTest {
         assertEq(upperConfigured, totalPositions, "Distinct AUTO_EXIT upper ticks should register one node each");
 
         bytes32 autoExitTopic = keccak256("AutoExit(uint256,address,address,uint256,uint256)");
-        bytes32 hookActionFailedTopic = keccak256("HookActionFailed(uint256,uint8)");
 
         vm.recordLogs();
         vm.roll(vm.getBlockNumber() + 1);
@@ -663,7 +662,7 @@ contract RevertHookTest is BaseTest {
             if (firstLogs[i].emitter != address(hook) || firstLogs[i].topics.length == 0) {
                 continue;
             }
-            if (firstLogs[i].topics[0] == hookActionFailedTopic) {
+            if (_isActionFailure(firstLogs[i].topics[0])) {
                 ++firstFailureCount;
                 continue;
             }
@@ -737,7 +736,7 @@ contract RevertHookTest is BaseTest {
             if (secondLogs[i].emitter != address(hook) || secondLogs[i].topics.length == 0) {
                 continue;
             }
-            if (secondLogs[i].topics[0] == hookActionFailedTopic) {
+            if (_isActionFailure(secondLogs[i].topics[0])) {
                 ++secondFailureCount;
                 continue;
             }
@@ -828,7 +827,6 @@ contract RevertHookTest is BaseTest {
         assertEq(upperHead, sharedUpperTrigger, "Shared trigger should be the upper list head");
 
         bytes32 autoExitTopic = keccak256("AutoExit(uint256,address,address,uint256,uint256)");
-        bytes32 hookActionFailedTopic = keccak256("HookActionFailed(uint256,uint8)");
 
         vm.recordLogs();
         vm.roll(vm.getBlockNumber() + 1);
@@ -850,7 +848,7 @@ contract RevertHookTest is BaseTest {
             if (firstLogs[i].emitter != address(hook) || firstLogs[i].topics.length == 0) {
                 continue;
             }
-            if (firstLogs[i].topics[0] == hookActionFailedTopic) {
+            if (_isActionFailure(firstLogs[i].topics[0])) {
                 ++firstFailureCount;
                 continue;
             }
@@ -920,7 +918,7 @@ contract RevertHookTest is BaseTest {
             if (secondLogs[i].emitter != address(hook) || secondLogs[i].topics.length == 0) {
                 continue;
             }
-            if (secondLogs[i].topics[0] == hookActionFailedTopic) {
+            if (_isActionFailure(secondLogs[i].topics[0])) {
                 ++secondFailureCount;
                 continue;
             }
@@ -7525,6 +7523,11 @@ contract RevertHookTest is BaseTest {
         assertEq(upperAfter, upperBefore, "Rejected config should not change upper triggers");
     }
 
+    function _isActionFailure(bytes32 topic) internal pure returns (bool) {
+        return topic == keccak256("HookActionFailed(uint256,uint8)")
+            || topic == keccak256("HookActionFailed(uint256,uint8,bool,int24)");
+    }
+
     function _sawHookActionFailed(Vm.Log[] memory logs, uint256 expectedTokenId, RevertHookState.Mode expectedMode)
         internal
         view
@@ -7532,14 +7535,12 @@ contract RevertHookTest is BaseTest {
     {
         // a dispatch consumption emits the detailed form only; the action-level form remains
         // for the sidecars' soft failures and autoCollect. The mode is the first data word of both.
-        bytes32 eventTopic = keccak256("HookActionFailed(uint256,uint8)");
-        bytes32 detailTopic = keccak256("HookActionFailed(uint256,uint8,bool,int24)");
         uint256 length = logs.length;
         for (uint256 i; i < length; ++i) {
             if (logs[i].emitter != address(hook)) {
                 continue;
             }
-            if (logs[i].topics.length < 2 || (logs[i].topics[0] != eventTopic && logs[i].topics[0] != detailTopic)) {
+            if (logs[i].topics.length < 2 || !_isActionFailure(logs[i].topics[0])) {
                 continue;
             }
             if (uint256(logs[i].topics[1]) != expectedTokenId) {

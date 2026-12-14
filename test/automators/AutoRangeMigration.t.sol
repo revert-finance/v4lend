@@ -82,7 +82,7 @@ contract CantinaFixesAutomatorsTest is AutomatorTestBase {
             decreaseLiquidityHookData: "",
             increaseLiquidityHookData: ""
         });
-        vm.prank(WHALE_ACCOUNT);
+        vm.prank(vault.ownerOf(tokenId));
         newTokenId = vault.transform(tokenId, address(v4Utils), abi.encodeCall(V4Utils.execute, (tokenId, inst)));
     }
 
@@ -120,9 +120,59 @@ contract CantinaFixesAutomatorsTest is AutomatorTestBase {
         // the exit config cannot follow into another pool: retired on the old token, not armed on the new one
         assertFalse(autoExit.isActive(tokenId));
         assertFalse(autoExit.isActive(newTokenId));
-        // the vault still carries the target approval, so the owner only has to reconfigure
-        assertTrue(vault.transformApprovals(WHALE_ACCOUNT, newTokenId, address(autoExit)));
+        assertFalse(vault.transformApprovals(WHALE_ACCOUNT, newTokenId, address(autoExit)));
+        uint256 nextId = _changeRange(newTokenId, otherPool.fee, otherPool.tickSpacing);
+        assertFalse(vault.transformApprovals(WHALE_ACCOUNT, nextId, address(autoExit)), "retired listener stays retired");
         assertFalse(vault.transformApprovals(WHALE_ACCOUNT, tokenId, address(autoExit)));
+    }
+
+    function testV4LE842_ListenerFailureRollsBackThenOwnerRevokesAndRetries() public {
+        PoolKey memory key = _createPool();
+        uint256 id = _armedVaultLoan(key);
+        AutoExit second = new AutoExit(
+            positionManager, address(swapRouter), EX0x, permit2, v4Oracle, operator, protocolFeeRecipient
+        );
+        // The second listener has not registered this vault and rejects migration.
+        vault.setTransformer(address(second), true);
+        vm.prank(WHALE_ACCOUNT);
+        vault.approveTransform(id, address(second), true);
+        uint256 nextId = positionManager.nextTokenId();
+        uint128 liquidity = positionManager.getPositionLiquidity(id);
+        vm.expectRevert(abi.encodeWithSignature("Unauthorized()"));
+        this.changeRangeForTest(id, key.fee, key.tickSpacing);
+        assertEq(positionManager.nextTokenId(), nextId);
+        assertEq(positionManager.getPositionLiquidity(id), liquidity);
+        assertTrue(autoExit.isActive(id));
+        assertFalse(autoExit.isActive(nextId));
+        assertTrue(vault.transformApprovals(WHALE_ACCOUNT, id, address(autoExit)));
+        assertTrue(vault.transformApprovals(WHALE_ACCOUNT, id, address(second)));
+        assertFalse(vault.transformApprovals(WHALE_ACCOUNT, nextId, address(autoExit)));
+
+        vm.prank(WHALE_ACCOUNT);
+        vault.approveTransform(id, address(second), false);
+        assertEq(_changeRange(id, key.fee, key.tickSpacing), nextId);
+        assertTrue(autoExit.isActive(nextId));
+        assertTrue(vault.transformApprovals(WHALE_ACCOUNT, nextId, address(autoExit)));
+        assertFalse(vault.transformApprovals(WHALE_ACCOUNT, nextId, address(second)));
+    }
+
+    // Keep setup reads outside the expectRevert boundary.
+    function changeRangeForTest(uint256 id, uint24 fee, int24 spacing) external {
+        _changeRange(id, fee, spacing);
+    }
+
+    function testV4LE842_LoanTransferDoesNotCarryFormerOwnersListener() public {
+        PoolKey memory key = _createPool();
+        uint256 id = _armedVaultLoan(key);
+        address buyer = makeAddr("buyer");
+        vm.prank(WHALE_ACCOUNT);
+        vault.transferLoan(id, buyer);
+        assertFalse(vault.transformApprovals(buyer, id, address(autoExit)));
+        uint256 replacement = _changeRange(id, key.fee, key.tickSpacing);
+        assertEq(vault.ownerOf(replacement), buyer);
+        assertFalse(vault.transformApprovals(buyer, replacement, address(autoExit)));
+        assertFalse(vault.transformApprovals(WHALE_ACCOUNT, replacement, address(autoExit)));
+        assertFalse(autoExit.isActive(replacement));
     }
 
     /// @notice A config the vault moves to the replacement token used to leave no on-chain trail

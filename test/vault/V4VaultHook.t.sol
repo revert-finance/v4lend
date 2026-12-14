@@ -227,6 +227,86 @@ contract V4VaultHookTest is V4ForkTestBase {
         assertEq(positionManager.getPositionLiquidity(id), 0);
     }
 
+    function _quotedFees(uint256 id) internal view returns (uint256, uint256) {
+        (, uint128 gross0, uint128 gross1) = v4Oracle.getLiquidityAndFees(id);
+        return feeController.quoteProtocolFees(id, gross0, gross1);
+    }
+
+    function _assertFeeConservation(uint256 id, address recipient, uint256 expected0, uint256 expected1)
+        internal view
+    {
+        (uint128 pending0, uint128 pending1) = revertHook.pendingProtocolFees(id);
+        assertEq(usdc.balanceOf(recipient) + pending0, expected0, "USDC paid plus pending");
+        assertEq(weth.balanceOf(recipient) + pending1, expected1, "WETH paid plus pending");
+    }
+
+    function testProtocolFeeConservationAcrossVaultLifecycle() public {
+        PoolKey memory key = _createHookedPool();
+        uint256 id = _createPositionInHookedPool(key);
+        _setupCollateralizedPositionForAutoLeverage(id);
+        address recipient = makeAddr("fee recipient");
+        feeController.setProtocolFeeRecipient(recipient);
+        _configurePositionForAutoCollect(id);
+        _generateFees(key);
+        (uint256 expected0, uint256 expected1) = _quotedFees(id);
+        assertGt(expected0, 0);
+        assertGt(expected1, 0);
+
+        // Refuse the disable-time transform. Both fees remain payable through the idle period.
+        RevertHookState.PositionConfig memory disabled;
+        vm.startPrank(WHALE_ACCOUNT);
+        vault.approveTransform(id, address(revertHook), false);
+        revertHook.setPositionConfig(id, disabled);
+        vm.stopPrank();
+        _assertFeeConservation(id, recipient, expected0, expected1);
+        assertEq(usdc.balanceOf(recipient), 0);
+        assertEq(weth.balanceOf(recipient), 0);
+        vm.warp(block.timestamp + 1);
+        _generateFees(key);
+        vm.prank(WHALE_ACCOUNT);
+        vault.approveTransform(id, address(revertHook), true);
+        _configurePositionForAutoCollect(id);
+        (uint256 owed0, uint256 owed1) = _quotedFees(id);
+        assertEq(owed0, expected0, "idle USDC exempt");
+        assertEq(owed1, expected1, "idle WETH exempt");
+
+        // New active fees in this same timestamp must settle alongside the pending amounts.
+        _generateFees(key);
+        (owed0, owed1) = _quotedFees(id);
+        assertGt(owed0, expected0);
+        assertGt(owed1, expected1);
+        uint128 partialLiquidity = positionManager.getPositionLiquidity(id) / 10;
+        vm.prank(WHALE_ACCOUNT);
+        vault.decreaseLiquidityAndCollect(IVault.DecreaseLiquidityAndCollectParams(
+            id, partialLiquidity, 0, 0, type(uint128).max, type(uint128).max, block.timestamp, WHALE_ACCOUNT, ""
+        ));
+        _assertFeeConservation(id, recipient, owed0, owed1);
+        assertEq(usdc.balanceOf(recipient), owed0);
+        assertEq(weth.balanceOf(recipient), owed1);
+
+        _generateFees(key);
+        (uint256 remint0, uint256 remint1) = _quotedFees(id);
+        expected0 = owed0 + remint0;
+        expected1 = owed1 + remint1;
+        uint256 replacement = _executeManualRangeMove(id, positionManager.getPositionLiquidity(id));
+        _assertFeeConservation(id, recipient, expected0, expected1);
+        _assertFeeConservation(replacement, recipient, expected0, expected1);
+
+        _generateFees(key);
+        (owed0, owed1) = _quotedFees(replacement);
+        assertGt(owed0, 0);
+        assertGt(owed1, 0);
+        vault.setTokenConfig(address(usdc), uint32(Q32 / 10), type(uint32).max);
+        (uint256 debt,,,,) = vault.loanInfo(replacement);
+        deal(address(usdc), address(this), debt);
+        usdc.approve(address(vault), debt);
+        vault.liquidate(IVault.LiquidateParams(replacement, 0, 0, address(this), block.timestamp, ""));
+        assertEq(vault.loans(replacement), 0);
+        _assertFeeConservation(replacement, recipient, expected0 + owed0, expected1 + owed1);
+        assertEq(usdc.balanceOf(recipient), expected0 + owed0);
+        assertEq(weth.balanceOf(recipient), expected1 + owed1);
+    }
+
     function test_CollateralizedPositionWithAutoCollect() public {
         PoolKey memory hookedPoolKey = _createHookedPool();
         // This pool is created fresh with ~1e14 liquidity, so the fee-generating swaps below move it

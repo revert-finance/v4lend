@@ -308,6 +308,36 @@ contract CantinaFixesDispatchTest is RevertHookTest {
         assertEq(_liquidity(waiting), 0, "the requeued exit fires on the next swap");
     }
 
+    function testMixedVaultRangeAndDirectExitResumeWithinRouterBudget() public {
+        hook.setMaxTicksFromOracle(1000);
+        MockRemintVault vault = _vaultHeld(token3Id);
+        hook.setPositionConfig(token2Id, _exitConfig(_lowerExit(), type(int24).max));
+        hook.setPositionConfig(token3Id, _rangeConfig());
+        uint256 replacement = positionManager.nextTokenId();
+        uint128 exitLiquidity = _liquidity(token2Id);
+
+        vm.recordLogs();
+        assertTrue(_swapWithGas(true, 7e17, ONE_BUDGET_GAS));
+        assertEq(vault.transforms(), 1);
+        assertEq(_liquidity(token3Id), 0);
+        assertGt(_liquidity(replacement), 0);
+        assertEq(_liquidity(token2Id), exitLiquidity);
+        assertGt(_lastActivated(token2Id), 0);
+        assertGt(hook.tickLowerLasts(poolId), _lowerExit());
+
+        assertTrue(_swapWithGas(true, 2e16, ONE_BUDGET_GAS));
+        assertEq(_liquidity(token2Id), 0);
+        assertEq(_lastActivated(token2Id), 0);
+        assertEq(vault.transforms(), 1);
+        assertGt(_liquidity(replacement), 0);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter == address(hook) && logs[i].topics.length != 0) {
+                assertFalse(_isActionFailure(logs[i].topics[0]), "mixed batch action failed");
+            }
+        }
+    }
+
     /// @dev Vault-backed stop-loss across a sweep of swap gas limits: the crossing either reverts
     ///      (nothing consumed) or executes; it is never voided (node gone, liquidity intact). On
     ///      f6d0fb4 the fail-open transform forwarded all gas and a limit sized to starve the

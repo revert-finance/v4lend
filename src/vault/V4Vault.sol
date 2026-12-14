@@ -601,7 +601,7 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
     /// @notice Allows another address to call transform on behalf of owner (on a given token)
     /// @dev Approvals are keyed per (owner, tokenId, target) and are NOT cleared by remove(): if the
     /// same owner re-deposits the same tokenId later, previously granted approvals are active again.
-    /// Approvals are also copied to the replacement tokenId when a transform remints the position.
+    /// Tracked standalone automators keep approval only for replacements in the same pool.
     /// Owners who want to revoke access must call this with isActive = false per target.
     /// @param tokenId The token to be permitted
     /// @param target The address to be allowed
@@ -749,14 +749,22 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
         if (tokenId != newTokenId) {
             _migrateHookState(loanOwner, tokenId, newTokenId);
             address[] storage targets = remintTargets[loanOwner][tokenId];
+            // PositionManager keys pools by the packed pool ID. A cross-pool move retires
+            // the standalone configuration, so its approval must end with it.
+            bool samePool = targets.length != 0
+                && positionManager.positionInfo(tokenId).poolId() == positionManager.positionInfo(newTokenId).poolId();
             for (uint256 i; i < targets.length; ++i) {
                 address target = targets[i];
                 transformApprovals[loanOwner][tokenId][target] = false;
-                if (!transformerAllowList[target]) continue;
-                transformApprovals[loanOwner][newTokenId][target] = true;
-                _trackRemintTarget(loanOwner, newTokenId, target, true);
-                if (target != transformer) IRemintMigrationHook(target).migrateVaultPosition(tokenId, newTokenId);
-                emit ApprovedTransform(newTokenId, loanOwner, target, true);
+                bool allowed = transformerAllowList[target];
+                bool carry = allowed && samePool;
+                // Also clear any grant copied above for the initiating operator.
+                transformApprovals[loanOwner][newTokenId][target] = carry;
+                if (carry) _trackRemintTarget(loanOwner, newTokenId, target, true);
+                if (allowed && target != transformer) {
+                    IRemintMigrationHook(target).migrateVaultPosition(tokenId, newTokenId);
+                }
+                emit ApprovedTransform(newTokenId, loanOwner, target, carry);
             }
             delete remintTargets[loanOwner][tokenId];
         }
