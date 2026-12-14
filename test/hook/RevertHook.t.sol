@@ -4187,6 +4187,7 @@ contract RevertHookTest is BaseTest {
             positionManager.nextTokenId(), nextTokenIdBeforeWithdraw + 1, "Withdraw should remint exactly one token"
         );
         uint256 newTokenId = nextTokenIdBeforeWithdraw;
+        assertEq(hook.autoLendDepositor(autolendTokenId), address(0));
 
         (uint128 multiplier0After, uint128 multiplier1After) = hook.swapProtectionConfigs(newTokenId);
         assertEq(multiplier0After, multiplier0Before, "sqrtPriceMultiplier0 should copy on auto-lend remint");
@@ -6379,6 +6380,7 @@ contract RevertHookTest is BaseTest {
         assertEq(positionManager.getPositionLiquidity(token3Id), 0, "Failed withdraw must not restore liquidity");
         assertEq(autoLendTokenAfter, autoLendTokenBefore, "Failed withdraw must keep lent token state");
         assertEq(sharesAfter, sharesBefore, "Failed withdraw must keep lending shares");
+        assertEq(hook.autoLendDepositor(token3Id), address(this));
         (uint32 lowerAfterFailure, uint32 upperAfterFailure) = _getTriggerListSizes();
         assertEq(lowerAfterFailure, lowerBeforeFailure, "Failed withdraw must not add unrelated lower triggers");
         assertEq(upperAfterFailure, upperBeforeFailure - 1, "Failed withdraw must consume the fired re-entry trigger");

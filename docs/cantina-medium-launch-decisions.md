@@ -1,10 +1,10 @@
 # Final Cantina Medium launch scope
 
-**45 in scope and 25 left open** across 70 confirmed Medium findings. The 45 include six addressed in the draft stack, two reported paths covered by the High fixes, and 37 additional outcomes included for review in the consolidated launch PR.
+**46 in scope and 24 left open** across 70 confirmed Medium findings. The 46 include six addressed in the draft stack, two reported paths covered by the High fixes, and 38 additional outcomes included for review in the consolidated launch PR.
 
 Baseline: audited commit `f6d0fb4` with the changes from PRs #95, #96 and #97 consolidated in [launch PR #98](https://github.com/revert-finance/v4lend/pull/98). Launch uses one-shot execution, explicit rearming, preservation of unfired stops, and fee shutdown after the last trigger is consumed. A crossing with insufficient gas for its first action reverts. If an earlier action ran, the walk preserves the remaining triggers for the next funded crossing.
 
-## Left open (25)
+## Left open (24)
 
 The launch owner must verify each stated exclusion or precision bound. If it cannot be enforced, the finding becomes a release blocker for the affected feature.
 
@@ -31,7 +31,6 @@ The launch owner must verify each stated exclusion or precision bound. If it can
 | [V4LE-1454](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/1454) | Exclude legacy-hook collateral with outstanding cross-currency hook fees. Verify the restriction before admitting collateral. |
 | [V4LE-1479](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/1479) | Accept that some debt exits can fail when repayment would require proceeds from the later consolidation swap. The borrower may need to repay manually. |
 | [V4LE-2985](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/2985) | Exclude retained legacy-hook collateral whose unfundable fee claims can block liquidation. Reassess before admitting such positions. |
-| [V4LE-2999](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/2999) | Exclude hook AutoLend paths that allow withdrawal during temporary NFT custody. Verify enforcement; a UI restriction alone leaves principal exposed. |
 | [V4LE-3896](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/3896) | Keep the route oracle check. Accept that a temporary price deviation can consume the fired stop and require owner rearming. |
 | [V4LE-6031](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/6031) | Accept manual deleverage when swap costs prevent execution near liquidation. The borrower retains liquidation exposure. |
 | [V4LE-6531](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/6531) | Accept one-shot failure during a temporary vault cash shortage. The borrower must rearm after liquidity returns. |
@@ -54,7 +53,7 @@ The launch owner must verify each stated exclusion or precision bound. If it can
 | [V4LE-2147](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/2147) | #95 pays native hook proceeds in WETH, removing the reported payout callback into the trigger walk. Broader callback safety still depends on supported tokens, routes and hooks. |
 | [V4LE-3410](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/3410) | #95 pays collection rewards in WETH in native pools. The reported native reward callback therefore cannot reprice the reinvestment through that payout. |
 
-## Additional outcomes required for launch (37)
+## Additional outcomes required for launch (38)
 
 | Finding | Launch scope |
 |---|---|
@@ -87,6 +86,7 @@ The launch owner must verify each stated exclusion or precision bound. If it can
 | [V4LE-2224](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/2224) | Size removal swaps and debt repayment from proceeds attributable to this action, excluding donated balances. |
 | [V4LE-2432](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/2432) | Popped entries accumulate until a tick drains. Final cleanup can exceed the swap gas limit even when the live batch is small. Bound cleanup separately from lookup and removal. |
 | [V4LE-2949](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/2949) | Skip final collateral valuation when final debt is zero. Preserve custody checks and positive-debt validation. |
+| [V4LE-2999](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/2999) | Hook AutoLend records the depositor. If the NFT changes hands, the withdrawal trigger is consumed without redeeming shares. Only the depositor can force exit the outstanding claim using the original token ID. |
 | [V4LE-3197](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/3197) | Bind the flash callback to the active liquidation and its proceeds before enabling the bundled helper. |
 | [V4LE-3270](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/3270) | A dust-filled route can repeatedly exhaust the planner cap, so rearming the same position cannot restore service. Address persistent failure before promising AutoRange on unrestricted pools. |
 | [V4LE-3663](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/3663) | A position can keep paying for automation after its last trigger is consumed. Reconcile activation with remaining triggers alongside 307 before charging for continuing protection. |

@@ -374,9 +374,8 @@ contract V4Utils is Transformer, Swapper, IERC721Receiver {
         //   - the outcome is "no automation", never automation running against the wrong position;
         //   - the owner initiated the remint and ends up holding both NFTs, so nothing becomes
         //     unreachable - this contract never burns the old token, and its config plus any
-        //     auto-lend ERC4626 shares stay addressable (`autoLendForceExit` and
-        //     `setPositionConfig` authorize through `ownerOf`; auto-lend is only permitted on
-        //     non-vault positions in the first place);
+        //     auto-lend ERC4626 shares stay addressable. The recorded depositor can force
+        //     exit using the old token ID even after transferring that NFT.
         //   - the drained old position has its triggers removed and is deactivated by the hook's
         //     `afterRemoveLiquidity`, so no stale nodes are left in the pool's tick lists.
         // Vault-held positions are the case that must not silently lose protection, because the

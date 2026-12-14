@@ -118,6 +118,8 @@ contract RevertHookDispatchActions is RevertHookLookupBase {
         } else if (mode == Mode.AUTO_LEND) {
             target = address(autoLendActions);
             uint256 shares = _positionStates[id].autoLendShares;
+            // A temporary custodian must never receive the withdrawal. Consume only this trigger.
+            if (shares != 0 && owner != autoLendDepositor[id]) return DispatchStatus.CONSUMED;
             data = shares == 0 ? abi.encodeCall(autoLendActions.autoLendDeposit, (key, id, upper))
                 : abi.encodeCall(autoLendActions.autoLendWithdraw, (key, id, shares));
         } else {

@@ -277,11 +277,8 @@ contract RevertHookMigrationActions is RevertHookActionBase {
         if (requireOldDrained && !oldDrained) {
             revert InvalidConfig();
         }
-        // Auto-lend accounting (shares, vault, amount) is keyed by token id and every redemption
-        // path authorizes through the position's owner. Once the loan has moved, nobody can force
-        // the old token's exit, so its ERC4626 shares would be stranded in the hook. Refuse the
-        // remint; the owner runs autoLendForceExit first. Migrating the lending state instead would
-        // mean redeeming inside the vault's reentrancy-locked transform.
+        // The lending claim stays with the original depositor and token ID. Settle it before
+        // migrating the position so its automation and outstanding shares cannot diverge.
         if (_positionStates[oldTokenId].autoLendShares != 0) {
             revert SharesOutstanding();
         }

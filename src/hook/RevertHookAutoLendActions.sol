@@ -63,6 +63,12 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
             revert InvalidConfig();
         }
         if (!PositionModeFlags.isNone(config.modeFlags) && positionInfo.hasSubscriber()) revert SubscribedPosition();
+        // The NFT holder can disable automation, but cannot replace another owner's lending cycle.
+        address depositor = autoLendDepositor[tokenId];
+        if (depositor != address(0) && !PositionModeFlags.isNone(config.modeFlags)
+            && (depositor != msg.sender || !PositionModeFlags.hasAutoLend(config.modeFlags))) {
+            revert SharesOutstanding();
+        }
         _validateTickAlignedConfig(config, poolKey.tickSpacing);
         _validateModeFlags(config.modeFlags, tokenId, poolKey);
         _validateRangeConfig(poolKey.tickSpacing, positionInfo.tickLower(), positionInfo.tickUpper(), config);
@@ -282,10 +288,11 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
         }
     }
 
-    /// @notice Forces exit from auto-lend position (called by position owner)
+    /// @notice The depositor retains the right to redeem after an NFT transfer.
     /// @param tokenId The token ID of the position
     function autoLendForceExit(uint256 tokenId) external {
-        address owner = _getOwner(tokenId, true);
+        address owner = autoLendDepositor[tokenId];
+        if (owner == address(0)) owner = _getOwner(tokenId, true);
         if (msg.sender != owner) revert Unauthorized();
 
         (PoolKey memory poolKey,) = positionManager.getPoolAndPositionInfo(tokenId);
@@ -363,6 +370,7 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
             }
 
             PositionState storage state = _positionStates[tokenId];
+            autoLendDepositor[tokenId] = owner;
             state.autoLendShares = shares;
             _custodiedShares[address(lendVault)] += shares;
             state.autoLendToken = tokenAddress;
@@ -410,8 +418,9 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
         uint256 redeemedAmount,
         uint256 originalLendAmount
     ) internal {
-        address owner = _getOwner(tokenId, false);
-        address beneficiary = _vaults[owner] ? IVault(owner).ownerOf(tokenId) : owner;
+        address owner = autoLendDepositor[tokenId];
+        // Recheck after the external redemption. A custody change rolls back the redemption.
+        if (_getOwner(tokenId, false) != owner) revert Unauthorized();
         uint256 shares = _positionStates[tokenId].autoLendShares;
         Currency lendCurrency = Currency.wrap(tokenAddress);
 
@@ -472,7 +481,7 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
             _reportFailure(tokenId, Mode.AUTO_LEND);
         }
         _sendLendingProtocolFee(tokenId, poolKey, lendCurrency, lendCurrency, protocolFee);
-        _sendLeftoverTokens(tokenId, poolKey.currency0, poolKey.currency1, beneficiary);
+        _sendLeftoverTokens(tokenId, poolKey.currency0, poolKey.currency1, owner);
 
         emit AutoLendWithdraw(tokenId, lendCurrency, redeemedAmount, shares);
     }
@@ -524,6 +533,7 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
         uint256 custodied = _custodiedShares[state.autoLendVault];
         uint256 shares = state.autoLendShares;
         _custodiedShares[state.autoLendVault] = custodied > shares ? custodied - shares : 0;
+        delete autoLendDepositor[tokenId];
         state.autoLendShares = 0;
         state.autoLendToken = address(0);
         state.autoLendAmount = 0;

@@ -263,4 +263,7 @@ abstract contract RevertHookState is RevertHookAccess {
     mapping(uint256 tokenId => bool) public autoLeverageNeedsAttention;
     // LP fees earned before the most recent activation and still held by the pool.
     mapping(uint256 tokenId => PendingProtocolFee) internal _inactiveFees;
+
+    /// @notice Owner of outstanding hook AutoLend shares, independent of subsequent NFT transfers.
+    mapping(uint256 tokenId => address depositor) public autoLendDepositor;
 }

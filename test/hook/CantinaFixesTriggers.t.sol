@@ -23,6 +23,7 @@ import {RevertHookTest} from "test/hook/RevertHook.t.sol";
 import {RevertHookState} from "src/hook/RevertHookState.sol";
 import {PositionModeFlags} from "src/hook/lib/PositionModeFlags.sol";
 import {IVault} from "src/vault/interfaces/IVault.sol";
+import {V4Utils} from "src/vault/transformers/V4Utils.sol";
 import {V4Vault} from "src/vault/V4Vault.sol";
 import {InterestRateModel} from "src/vault/InterestRateModel.sol";
 
@@ -291,6 +292,61 @@ contract CantinaFixesTriggersTest is RevertHookTest {
     ///      first remint produced an armed replacement the hook could never act on. The config now
     ///      needs setApprovalForAll, while an exit-only config (never remints) keeps working with the
     ///      per-token approval alone.
+    function testV4LE2999_TemporaryCustodyConsumesTriggerAndPreservesClaim() public {
+        uint256 id = _createActiveAutoLendPosition();
+        (,,,, uint256 shares,, address vault,) = hook.positionStates(id);
+        assertEq(hook.autoLendDepositor(id), address(this));
+        uint256 held = IERC20(vault).balanceOf(address(hook));
+        uint256 nextId = positionManager.nextTokenId();
+        address custodian = address(new V4Utils(positionManager, address(swapRouter), address(0), permit2));
+        // Model the interval between receipt of the NFT and its return by V4Utils.
+        IERC721(address(positionManager)).transferFrom(address(this), custodian, id);
+        vm.recordLogs();
+        vm.roll(vm.getBlockNumber() + 1);
+        swapRouter.swapExactTokensForTokens(20e17, 0, false, poolKey, Constants.ZERO_BYTES, address(this), block.timestamp);
+        assertTrue(_sawHookActionFailed(vm.getRecordedLogs(), id, RevertHookState.Mode.AUTO_LEND));
+        (,, uint32 active,, uint256 remaining,,,) = hook.positionStates(id);
+        assertEq(active, 0);
+        assertEq(remaining, shares);
+        assertEq(IERC20(vault).balanceOf(address(hook)), held);
+        assertEq(positionManager.nextTokenId(), nextId);
+        assertEq(currency0.balanceOf(custodian), 0);
+        assertEq(currency1.balanceOf(custodian), 0);
+        vm.prank(custodian);
+        IERC721(address(positionManager)).transferFrom(custodian, address(this), id);
+        uint256 beforeBalance = currency0.balanceOf(address(this));
+        hook.autoLendForceExit(id);
+        assertGt(currency0.balanceOf(address(this)), beforeBalance);
+        assertEq(hook.autoLendDepositor(id), address(0));
+    }
+
+    function testV4LE2999_TransferDoesNotTransferLentPrincipal() public {
+        uint256 id = _createActiveAutoLendPositionToken1();
+        address recipient = makeAddr("new position owner");
+        IERC721(address(positionManager)).transferFrom(address(this), recipient, id);
+        RevertHookState.PositionConfig memory config = _buildNonVaultModeConfig(
+            PositionModeFlags.MODE_AUTO_LEND, false, false, type(int24).min, type(int24).max
+        );
+        vm.startPrank(recipient);
+        IERC721(address(positionManager)).setApprovalForAll(address(hook), true);
+        vm.expectRevert(abi.encodeWithSignature("Unauthorized()"));
+        hook.autoLendForceExit(id);
+        vm.expectRevert(abi.encodeWithSignature("SharesOutstanding()"));
+        hook.setPositionConfig(id, config);
+        hook.setPositionConfig(id, _emptyConfig());
+        vm.stopPrank();
+        assertEq(hook.autoLendDepositor(id), address(this));
+        uint256 beforeBalance = currency1.balanceOf(address(this));
+        hook.autoLendForceExit(id);
+        assertGt(currency1.balanceOf(address(this)), beforeBalance);
+        assertEq(currency1.balanceOf(recipient), 0);
+        assertEq(hook.autoLendDepositor(id), address(0));
+        (,,,, uint256 remaining,,,) = hook.positionStates(id);
+        assertEq(remaining, 0);
+        vm.expectRevert(abi.encodeWithSignature("Unauthorized()"));
+        hook.autoLendForceExit(id);
+    }
+
     function testV4LE551_DirectRangeRequiresDurableOperatorApproval() public {
         int24 spacing = poolKey.tickSpacing;
         IERC721(address(positionManager)).setApprovalForAll(address(hook), false);
