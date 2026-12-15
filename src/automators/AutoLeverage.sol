@@ -285,13 +285,14 @@ contract AutoLeverage is Automator {
                 params.tokenId, liquidity, type(uint128).max, type(uint128).max, params.increaseLiquidityHookData
             );
 
+            uint256 pmNativeBefore = _pmNativeBefore(nativeValue);
             positionManager.modifyLiquidities{value: nativeValue}(
                 abi.encode(actions, paramsArray), params.deadline
             );
 
             // Enforce minimum amounts added
-            uint256 added0 = _amountSpent(balanceBeforeAdd0, ctx.token0.balanceOfSelf());
-            uint256 added1 = _amountSpent(balanceBeforeAdd1, ctx.token1.balanceOfSelf());
+            uint256 added0 = _amountSpent(ctx.token0, balanceBeforeAdd0, ctx.token0.balanceOfSelf(), pmNativeBefore);
+            uint256 added1 = _amountSpent(ctx.token1, balanceBeforeAdd1, ctx.token1.balanceOfSelf(), pmNativeBefore);
             if (added0 < params.amountAddMin0 || added1 < params.amountAddMin1) {
                 revert InsufficientAmountAdded();
             }

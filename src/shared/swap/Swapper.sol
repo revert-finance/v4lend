@@ -166,8 +166,20 @@ abstract contract Swapper is Constants {
         paramsArray[1] = abi.encode(token0, token1);
     }
 
+    function _pmNativeBefore(uint256 nativeValue) internal view returns (uint256) {
+        return nativeValue != 0 ? address(positionManager).balance : 0;
+    }
+
     function _amountSpent(uint256 beforeBalance, uint256 afterBalance) internal pure returns (uint256) {
         return beforeBalance > afterBalance ? beforeBalance - afterBalance : 0;
+    }
+
+    function _amountSpent(Currency token, uint256 beforeBalance, uint256 afterBalance, uint256 pmNativeBefore)
+        internal
+        pure
+        returns (uint256)
+    {
+        return _amountSpent(token.isAddressZero() ? beforeBalance + pmNativeBefore : beforeBalance, afterBalance);
     }
 
     /// @dev Returns the ETH value to send for native token settlement

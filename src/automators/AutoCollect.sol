@@ -243,14 +243,15 @@ contract AutoCollect is Automator {
                 _buildActionsForIncreasingLiquidity(uint8(Actions.INCREASE_LIQUIDITY), token0, token1, nativeValue);
             paramsArray[0] = abi.encode(params.tokenId, liquidity, amount0, amount1, params.hookData);
 
+            uint256 pmNativeBefore = _pmNativeBefore(nativeValue);
             positionManager.modifyLiquidities{value: nativeValue}(
                 abi.encode(actions, paramsArray), params.deadline
             );
 
             uint256 leftover0 = _netBalanceAfterReserved(token0, state.protocolFee0);
             uint256 leftover1 = _netBalanceAfterReserved(token1, state.protocolFee1);
-            compounded0 = _amountSpent(amount0, leftover0);
-            compounded1 = _amountSpent(amount1, leftover1);
+            compounded0 = _amountSpent(token0, amount0, leftover0, pmNativeBefore);
+            compounded1 = _amountSpent(token1, amount1, leftover1, pmNativeBefore);
 
             if (compounded0 < config.minCollectAmount0 || compounded1 < config.minCollectAmount1) {
                 revert AmountError();

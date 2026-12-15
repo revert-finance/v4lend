@@ -1,17 +1,16 @@
 # Final Cantina Medium launch scope
 
-**46 in scope and 24 left open** across 70 confirmed Medium findings. The 46 include six addressed in the draft stack, two reported paths covered by the High fixes, and 38 additional outcomes included for review in the consolidated launch PR.
+**47 in scope and 23 left open** across 70 confirmed Medium findings. The 47 include six addressed in the draft stack, two reported paths covered by the High fixes, and 39 additional outcomes included for review in the consolidated launch PR.
 
 Baseline: audited commit `f6d0fb4` with the changes from PRs #95, #96 and #97 consolidated in [launch PR #98](https://github.com/revert-finance/v4lend/pull/98). Launch uses one-shot execution, explicit rearming, preservation of unfired stops, and fee shutdown after the last trigger is consumed. A crossing with insufficient gas for its first action reverts. If an earlier action ran, the walk preserves the remaining triggers for the next funded crossing.
 
-## Left open (24)
+## Left open (23)
 
 The launch owner must verify each stated exclusion or precision bound. If it cannot be enforced, the finding becomes a release blocker for the affected feature.
 
 | Finding | Reason and residual exposure |
 |---|---|
 | [V4LE-3](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/3) | Hook AutoLend users may have to wait for sufficient vault liquidity to redeem the full position. Launch accepts that withdrawal delay. |
-| [V4LE-14](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/14) | A busy vault transform can consume another loan’s fired trigger. One-shot execution accepts a missed action and explicit owner rearming. |
 | [V4LE-45](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/45) | Exclude tagged partial standalone AutoLend remints that depend on AutoExit following multiple replacement NFTs. Verify the exclusion before launch. |
 | [V4LE-94](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/94) | Accept the lender interest shortfall that temporary vault donations can cause under balance-based utilization. |
 | [V4LE-95](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/95) | The selected launch has no sequencer-recovery window. Reassess before deploying to a chain with that requirement. |
@@ -53,10 +52,11 @@ The launch owner must verify each stated exclusion or precision bound. If it can
 | [V4LE-2147](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/2147) | #95 pays native hook proceeds in WETH, removing the reported payout callback into the trigger walk. Broader callback safety still depends on supported tokens, routes and hooks. |
 | [V4LE-3410](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/3410) | #95 pays collection rewards in WETH in native pools. The reported native reward callback therefore cannot reprice the reinvestment through that payout. |
 
-## Additional outcomes required for launch (38)
+## Additional outcomes required for launch (39)
 
 | Finding | Launch scope |
 |---|---|
+| [V4LE-14](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/14) | Requeue a vault-held trigger (`REMINT_WAIT`) when the vault is busy in another loan's transform instead of consuming it. |
 | [V4LE-22](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/22) | Check the PositionManager lock before consuming a crossed trigger and preserve the pending tick until the manager is available. |
 | [V4LE-62](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/62) | Support repayment of WETH-denominated vault debt from a native pool through standalone AutoExit. |
 | [V4LE-194](https://cantina.xyz/code/e275368c-547d-4d91-a418-053ad31082a8/findings/194) | Unrelated ETH at the shared PositionManager can break hook native liquidity additions. For native-pool support, account for the actual spend and excess refund. Clamping subtraction can misreport a successful add. |

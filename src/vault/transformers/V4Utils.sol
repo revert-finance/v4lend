@@ -776,6 +776,7 @@ contract V4Utils is Transformer, Swapper, IERC721Receiver {
             hooks: IHooks(params.hook) // Use hook from params
         });
 
+        uint256 pmNativeBefore = _pmNativeBefore(NativeAssetLib.balanceIfNative(params.token0, params.token1));
         (tokenId, liquidity) = _mintPosition(poolKey, params, total0, total1);
 
         // Transfer NFT to recipient (with optional return data)
@@ -793,8 +794,8 @@ contract V4Utils is Transformer, Swapper, IERC721Receiver {
         uint256 finalBalance1 = poolKey.currency1.balanceOfSelf();
 
         // Calculate amounts actually added
-        added0 = _amountSpent(total0, finalBalance0);
-        added1 = _amountSpent(total1, finalBalance1);
+        added0 = _amountSpent(poolKey.currency0, total0, finalBalance0, pmNativeBefore);
+        added1 = _amountSpent(poolKey.currency1, total1, finalBalance1, pmNativeBefore);
 
         // Check minimum amounts were added
         if (added0 < params.amountAddMin0) {
@@ -874,6 +875,7 @@ contract V4Utils is Transformer, Swapper, IERC721Receiver {
 
         paramsArray[0] = abi.encode(params.tokenId, liquidity, total0, total1, params.increaseLiquidityHookData);
 
+        uint256 pmNativeBefore = _pmNativeBefore(nativeValue);
         positionManager.modifyLiquidities{value: nativeValue}(
             abi.encode(actions, paramsArray), params.deadline
         );
@@ -887,8 +889,8 @@ contract V4Utils is Transformer, Swapper, IERC721Receiver {
             uint256 finalBalance1 = poolKey.currency1.balanceOfSelf();
 
             // Calculate amounts actually added
-            added0 = _amountSpent(total0, finalBalance0);
-            added1 = _amountSpent(total1, finalBalance1);
+            added0 = _amountSpent(poolKey.currency0, total0, finalBalance0, pmNativeBefore);
+            added1 = _amountSpent(poolKey.currency1, total1, finalBalance1, pmNativeBefore);
 
             // Check minimum amounts were added
             if (added0 < params.amountAddMin0) {

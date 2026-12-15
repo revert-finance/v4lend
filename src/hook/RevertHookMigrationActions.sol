@@ -351,8 +351,11 @@ contract RevertHookMigrationActions is RevertHookActionBase {
 
         _positionConfigs[newTokenId] = config;
         // Same gate as the liquidity callbacks: only positions worth automating get armed.
+        // Direct AUTO_RANGE / AUTO_LEND positions also require operator approval (V4LE-551).
         (uint256 positionValueNative,,,) = v4Oracle.getValue(newTokenId, address(0));
-        if (positionValueNative >= _minPositionValueNative) {
+        bool needsRemintApproval = PositionModeFlags.hasAutoRange(config.modeFlags)
+            || PositionModeFlags.hasAutoLend(config.modeFlags);
+        if (positionValueNative >= _minPositionValueNative && (!needsRemintApproval || _hasRemintApproval(newTokenId))) {
             _requireTriggerCursorFresh(newPoolKey.toId(), newPoolKey.tickSpacing);
             _addPositionTriggers(newTokenId, newPoolKey, true);
             _activatePosition(newTokenId);

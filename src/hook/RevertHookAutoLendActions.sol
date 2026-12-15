@@ -474,11 +474,13 @@ contract RevertHookAutoLendActions is RevertHookActionBase {
 
         if (newTokenId > 0) {
             _migrateRemintedPosition(tokenId, newTokenId);
-        } else if (restoredExistingPosition) {
+        } else if (restoredExistingPosition && _hasRemintApproval(tokenId)) {
             _addPositionTriggers(tokenId, poolKey);
         } else {
             _disablePosition(tokenId);
-            _reportFailure(tokenId, Mode.AUTO_LEND);
+            if (!restoredExistingPosition) {
+                _reportFailure(tokenId, Mode.AUTO_LEND);
+            }
         }
         _sendLendingProtocolFee(tokenId, poolKey, lendCurrency, lendCurrency, protocolFee);
         _sendLeftoverTokens(tokenId, poolKey.currency0, poolKey.currency1, owner);

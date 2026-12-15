@@ -88,9 +88,11 @@ abstract contract RevertHookConfig is RevertHookImmediate {
     ///      authorization and validation rules are documented there. Reverts bubble up and fail
     ///      the vault transform.
     function migrateVaultPosition(uint256 oldTokenId, uint256 newTokenId) external {
+        bool wasActive = _isActivated(oldTokenId);
         _delegatecallPassthrough(
             address(migrationActions), abi.encodeCall(migrationActions.migrateVaultPosition, (oldTokenId, newTokenId))
         );
+        _checkpointIfDeactivated(oldTokenId, wasActive);
     }
 
     function _setPositionConfig(uint256 tokenId, PositionConfig memory config, bool checkImmediateExecution) internal {
@@ -104,8 +106,10 @@ abstract contract RevertHookConfig is RevertHookImmediate {
         // Settles the active interval's protocol fee (or crystallises it when the collect cannot
         // run); never reverts on the collect's account, so MODE_NONE is always available.
         if (PositionModeFlags.isNone(config.modeFlags) && _isActivated(tokenId)) {
+            _setActionActive(true);
             _delegatecallPassthrough(address(collectActions),
                 abi.encodeCall(collectActions.settleOnDisable, (tokenId, poolKey, hookFeeController.lpFeeBps())));
+            _setActionActive(false);
         }
         if (!PositionModeFlags.isNone(config.modeFlags) && !_isActivated(tokenId)) {
             _delegatecallPassthrough(address(collectActions), abi.encodeCall(collectActions.checkpointActivation, (tokenId, poolKey)));

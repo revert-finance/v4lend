@@ -225,10 +225,10 @@ contract DeployUnichain is Script {
         );
     }
 
-    function _requireProductionTWAPPools() internal pure {
+    function _requireProductionTWAPPools(bool enableDai) internal pure {
         if (
             UNISWAP_V3_WETH_USDC == address(0) || UNISWAP_V3_USDT_USDC == address(0)
-                || UNISWAP_V3_DAI_USDC == address(0) || UNISWAP_V3_UNI_USDC == address(0)
+                || (enableDai && UNISWAP_V3_DAI_USDC == address(0)) || UNISWAP_V3_UNI_USDC == address(0)
         ) {
             revert("DeployUnichain: missing production TWAP pools");
         }
@@ -241,12 +241,14 @@ contract DeployUnichain is Script {
         address sequencerUptimeFeed = vm.envOr("SEQUENCER_UPTIME_FEED", SEQUENCER_UPTIME_FEED);
         bool allowMissingSequencerFeed = vm.envOr("ALLOW_MISSING_SEQUENCER_FEED", false);
         bool allowSingleSourceOracle = vm.envOr("ALLOW_SINGLE_SOURCE_ORACLE", false);
+        // Held by default per docs/deployment-checklist.md (223.42 bp DAI/USDC TWAP/feed gap).
+        bool enableDai = vm.envOr("ENABLE_UNICHAIN_DAI", false);
 
         if (sequencerUptimeFeed == address(0) && !allowMissingSequencerFeed) {
             revert("DeployUnichain: missing SEQUENCER_UPTIME_FEED");
         }
         if (!allowSingleSourceOracle) {
-            _requireProductionTWAPPools();
+            _requireProductionTWAPPools(enableDai);
         }
 
         vm.startBroadcast();
@@ -358,8 +360,8 @@ contract DeployUnichain is Script {
             console.log("  Configured USDT/USD feed");
         }
 
-        // DAI/USD
-        if (REDSTONE_DAI_USD != address(0) && DAI != address(0)) {
+        // DAI/USD (held by default until a reliable TWAP pool is validated; opt-in via ENABLE_UNICHAIN_DAI=true)
+        if (enableDai && REDSTONE_DAI_USD != address(0) && DAI != address(0)) {
             _configureOracleToken(
                 oracle,
                 DAI,
@@ -370,6 +372,8 @@ contract DeployUnichain is Script {
                 allowSingleSourceOracle
             );
             console.log("  Configured DAI/USD feed");
+        } else if (DAI != address(0)) {
+            console.log("  Skipped DAI/USD feed: held by default (ENABLE_UNICHAIN_DAI=false)");
         }
 
         // UNI/USD
@@ -506,8 +510,10 @@ contract DeployUnichain is Script {
         if (USDT != address(0)) {
             vault.setTokenConfig(USDT, CF_STABLECOIN, type(uint32).max);
         }
-        if (DAI != address(0)) {
+        if (enableDai && DAI != address(0)) {
             vault.setTokenConfig(DAI, CF_STABLECOIN, type(uint32).max);
+        } else if (DAI != address(0)) {
+            console.log("  Skipped DAI collateral: held by default (ENABLE_UNICHAIN_DAI=false)");
         }
         if (UNI != address(0)) {
             vault.setTokenConfig(UNI, CF_OTHER, type(uint32).max);

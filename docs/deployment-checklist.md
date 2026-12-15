@@ -22,7 +22,7 @@ This checklist captures deployment gates that should be completed before a produ
 
 ## Collateral pair precision
 
-**Hold Unichain DAI collateral.** The deployment script enables it by default. At blocks 66499046 and 66499108 the DAI/USDC feed ratio was 0.999700 and the 30-minute v3 TWAP was 0.977853 USDC per DAI. The 223.42 bp gap exceeds the 200 bp source limit and causes the oracle to reject the price. Both feeds were fresh. Exclude DAI or validate a reliable route before enabling these five pairs. Keep the source limit in place.
+**Hold Unichain DAI collateral.** `DeployUnichain.s.sol` now skips DAI by default (opt-in via `ENABLE_UNICHAIN_DAI=true`). At blocks 66499046 and 66499108 the DAI/USDC feed ratio was 0.999700 and the 30-minute v3 TWAP was 0.977853 USDC per DAI. The 223.42 bp gap exceeds the 200 bp source limit and causes the oracle to reject the price. Both feeds were fresh. Exclude DAI or validate a reliable route before enabling these five pairs. Keep the source limit in place.
 
 ### Adding or changing collateral
 

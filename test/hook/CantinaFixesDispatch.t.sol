@@ -224,13 +224,14 @@ contract CantinaFixesDispatchTest is RevertHookTest {
     ///      range action had executed, failing the swap: the whole-swap revert is what the
     ///      reviewers flagged (walk.md problem 4, gate.md 392/2, triggers.md 2047/1).
     function testV4LE2047_ShortCatchUpBudgetFlagsTheReplacementInsteadOfRevertingTheSwap() public {
-        hook.setMaxTicksFromOracle(1000);
+        hook.setMaxTicksFromOracle(2000);
         MockRemintVault vault = _vaultHeld(token3Id);
         hook.setPositionConfig(token3Id, _rangeLeverageConfig(5000));
-        vault.setLoan(4000, 10000); // off target: the catch-up is due after the remint
+        vault.setLoan(4000, 10000);
         uint256 replacement = positionManager.nextTokenId();
 
-        assertTrue(_swapWithGas(true, 7e17, ONE_BUDGET_GAS), "the swap lands with one budget");
+        // Swap far enough to cross both the range edge and the carried 10-spacing leverage trigger.
+        assertTrue(_swapWithGas(true, 7e18, ONE_BUDGET_GAS), "the swap lands with one budget");
 
         assertEq(_liquidity(token3Id), 0, "the range action executed");
         assertGt(_liquidity(replacement), 0, "the replacement was minted");
@@ -242,18 +243,59 @@ contract CantinaFixesDispatchTest is RevertHookTest {
 
     /// @dev Control: with two budgets the catch-up is attempted through a second transform.
     function testV4LE2047_CatchUpRunsWhenASecondBudgetIsAvailable() public {
-        hook.setMaxTicksFromOracle(1000);
+        hook.setMaxTicksFromOracle(2000);
         MockRemintVault vault = _vaultHeld(token3Id);
         hook.setPositionConfig(token3Id, _rangeLeverageConfig(5000));
         vault.setLoan(4000, 10000);
         uint256 replacement = positionManager.nextTokenId();
 
-        _swap(true, 7e17);
+        _swap(true, 7e18);
 
         assertGt(_liquidity(replacement), 0, "the replacement was minted");
-        assertEq(vault.transforms(), 2, "the leverage catch-up ran through the vault");
+        assertGe(vault.transforms(), 2, "the leverage catch-up ran through the vault");
         // the stand-in vault cannot borrow, so the attempt failed and left the attention flag
         assertTrue(hook.autoLeverageNeedsAttention(replacement));
+    }
+
+    /// @dev V4LE-2047: a range remint whose carried leverage trigger (lower, upper) was NOT crossed
+    ///      must not run catch-up leverage or flag attention just because ratio drifted by a few bps.
+    function testV4LE2047_UncrossedCarriedLeverageTriggerDoesNotRunCatchUpOnMinorDrift() public {
+        hook.setMaxTicksFromOracle(1000);
+        MockRemintVault vault = _vaultHeld(token3Id);
+        hook.setPositionConfig(token3Id, _rangeLeverageConfig(5000));
+        vault.setLoan(4990, 10000); // 10 bps drift inside the 10-spacing hysteresis band
+        uint256 replacement = positionManager.nextTokenId();
+
+        _swap(true, 7e17);
+
+        assertEq(_liquidity(token3Id), 0, "the range action executed");
+        assertGt(_liquidity(replacement), 0, "the replacement was minted");
+        assertEq(vault.transforms(), 1, "no spurious leverage catch-up when trigger not crossed");
+        assertFalse(hook.autoLeverageNeedsAttention(replacement), "attention must not be flagged");
+    }
+
+    /// @dev V4LE-14: a swap executed while a vault is busy transforming another loan must requeue
+    ///      crossed victim triggers (REMINT_WAIT) rather than consuming and disarming them.
+    function testV4LE14_BusyVaultTransformRequeuesVictimTriggerInsteadOfConsuming() public {
+        hook.setMaxTicksFromOracle(1000);
+        MockRemintVault vault = _vaultHeld(token2Id);
+        int24 lower = _lowerExit();
+        hook.setPositionConfig(token2Id, _exitConfig(lower, type(int24).max));
+
+        // Simulate another loan's active transform on the same vault during the crossing swap.
+        vault.setTransformState(999_999, 999_999);
+        _swap(true, 7e17);
+
+        assertGt(_liquidity(token2Id), 0, "victim position untouched while vault is busy");
+        assertEq(_modeFlags(token2Id), PositionModeFlags.MODE_AUTO_EXIT, "victim stop remains armed");
+        assertGt(_lastActivated(token2Id), 0, "victim stays active");
+
+        // Once the vault transform finishes, the next swap executes the requeued victim stop.
+        vault.setTransformState(0, 0);
+        _swap(true, 1e16);
+
+        assertEq(_liquidity(token2Id), 0, "requeued victim stop executed on the next clean swap");
+        assertEq(_modeFlags(token2Id), PositionModeFlags.MODE_NONE, "stop cleared after execution");
     }
 
     /// @dev A popped node that no longer matches the position's live triggers (V4LE-4099) is

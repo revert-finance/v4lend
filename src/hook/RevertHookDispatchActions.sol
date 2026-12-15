@@ -129,7 +129,7 @@ contract RevertHookDispatchActions is RevertHookLookupBase {
         bool success;
         uint256 budget = ACTION_GAS_BUDGET;
         if (_vaults[owner]) {
-            if (IVault(owner).transformedTokenId() != 0) return DispatchStatus.CONSUMED;
+            if (IVault(owner).transformedTokenId() != 0) return DispatchStatus.REMINT_WAIT;
             _setHookTransformToken(id);
             data = abi.encodeCall(IVault.transform, (id, address(this), data));
             uint256 replacementId;
@@ -171,7 +171,7 @@ contract RevertHookDispatchActions is RevertHookLookupBase {
         int24 bucket = _getTickLower(_getCurrentTick(PoolIdLibrary.toId(key)), key.tickSpacing);
         (int24 lower, int24 upper) = _calculateLeverageTriggerTicks(_positionStates[id].autoLeverageBaseTick, key.tickSpacing);
         uint16 target = _positionConfigs[id].autoLeverageTargetBps;
-        if (lower < bucket && bucket < upper && ratio == target) return;
+        if (lower < bucket && bucket < upper) return;
         if (gasleft() < DISPATCH_GAS_FLOOR) {
             autoLeverageNeedsAttention[id] = true;
             return;

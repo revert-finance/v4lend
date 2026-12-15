@@ -316,6 +316,7 @@ contract AutoRange is Automator {
             poolKey, tickLower, tickUpper, liquidity, type(uint128).max, type(uint128).max, address(this), params.mintHookData
         );
 
+        uint256 pmNativeBefore = _pmNativeBefore(nativeValue);
         positionManager.modifyLiquidities{value: nativeValue}(
             abi.encode(actions, paramsArray), params.deadline
         );
@@ -323,8 +324,8 @@ contract AutoRange is Automator {
         newTokenId = positionManager.nextTokenId() - 1;
 
         // Check minimum amounts added
-        uint256 added0 = _amountSpent(amount0, _netBalanceAfterReserved(token0, protocolFee0));
-        uint256 added1 = _amountSpent(amount1, _netBalanceAfterReserved(token1, protocolFee1));
+        uint256 added0 = _amountSpent(token0, amount0, _netBalanceAfterReserved(token0, protocolFee0), pmNativeBefore);
+        uint256 added1 = _amountSpent(token1, amount1, _netBalanceAfterReserved(token1, protocolFee1), pmNativeBefore);
         if (added0 < params.amountAddMin0 || added1 < params.amountAddMin1) {
             revert InsufficientAmountAdded();
         }
