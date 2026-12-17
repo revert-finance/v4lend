@@ -482,14 +482,21 @@ contract V4VaultHookTest is V4ForkTestBase {
         uint256 newTokenId,
         uint32 lowerConfigured,
         uint32 upperConfigured
-    ) internal view {
+    ) internal {
         assertGt(newTokenId, oldTokenId, "range move should remint the position");
         assertEq(IERC721(address(positionManager)).ownerOf(newTokenId), owner, "replacement goes to the owner");
         assertEq(IERC721(address(positionManager)).ownerOf(oldTokenId), owner, "old NFT stays with the owner");
         assertEq(positionManager.getPositionLiquidity(oldTokenId), 0, "old position drained");
         _assertVaultHookPositionConfigEq(newTokenId, _autoRangeExpectedConfig(hookedPoolKey.tickSpacing));
         (,, uint32 newActivated,,,,,) = revertHook.positionStates(newTokenId);
-        assertGt(newActivated, 0, "replacement should be armed and active");
+        // V4Utils owns the NFT at mint time and has no operator approval for the hook.
+        assertEq(newActivated, 0, "migration alone cannot arm the replacement");
+        vm.startPrank(owner);
+        IERC721(address(positionManager)).setApprovalForAll(address(revertHook), true);
+        revertHook.setPositionConfig(newTokenId, _autoRangeExpectedConfig(hookedPoolKey.tickSpacing));
+        vm.stopPrank();
+        (,, newActivated,,,,,) = revertHook.positionStates(newTokenId);
+        assertGt(newActivated, 0, "owner can rearm the replacement");
         (uint8 oldFlags,,,,,,,,,,,,) = revertHook.positionConfigs(oldTokenId);
         assertEq(oldFlags, PositionModeFlags.MODE_NONE, "old config should be disabled");
         (,, uint32 oldActivated,,,,,) = revertHook.positionStates(oldTokenId);
@@ -1815,17 +1822,17 @@ contract V4VaultHookTest is V4ForkTestBase {
             "Current tick should be within reminted range"
         );
 
-        // Base tick must be re-initialized for leverage-capable reminted positions.
-        int24 expectedBaseTickAfterRange = _getTickLower(tickAfterRange, spacing);
+        // Range fired before leverage, so the remint carries the uncrossed checkpoint.
+        assertGt(_getTickLower(tickAfterRange, spacing), leverageLowerPhase2);
         (,,,,,,, int24 baseTickAfterRange) = revertHook.positionStates(rangedTokenId);
-        assertEq(
-            baseTickAfterRange, expectedBaseTickAfterRange, "Reminted C|R|E|V position should reset leverage base tick"
-        );
+        assertEq(baseTickAfterRange, baseTick, "range remint preserves leverage base");
+        assertEq(debtAfterRange, debtBeforeRange, "leverage not due");
 
         // Phase 3: keep all flags active and make exit fire before range/leverage.
-        int24 exitLowerPhase3 = expectedBaseTickAfterRange - spacing;
+        int24 phase3Base = _getTickLower(tickAfterRange, spacing);
+        int24 exitLowerPhase3 = phase3Base - spacing;
         int24 rangeLowerPhase3 = rangedPosInfo.tickLower() - 20 * spacing;
-        int24 leverageLowerPhase3 = expectedBaseTickAfterRange - 10 * spacing;
+        int24 leverageLowerPhase3 = phase3Base - 10 * spacing;
         assertGt(exitLowerPhase3, leverageLowerPhase3, "Expected exit trigger to be above leverage trigger (phase 3)");
         assertGt(leverageLowerPhase3, rangeLowerPhase3, "Expected leverage trigger to be above range trigger (phase 3)");
 
@@ -1919,7 +1926,9 @@ contract V4VaultHookTest is V4ForkTestBase {
         _assertVaultHookPositionConfigEq(remintedTokenId, config);
 
         (uint256 debtAfter,,,,) = vault.loanInfo(remintedTokenId);
-        assertGt(debtAfter, debtBefore, "Due leverage must run on the replacement");
+        (,,,,,,, int24 replacementBase) = revertHook.positionStates(remintedTokenId);
+        assertEq(replacementBase, baseTick, "immediate range move preserves leverage base");
+        assertEq(debtAfter, debtBefore, "range alone must not change debt");
         _assertOldPositionFullyCleaned(tokenId);
         _assertHookHasNoTokenDust();
     }
@@ -2484,9 +2493,9 @@ contract V4VaultHookTest is V4ForkTestBase {
 
                 (, int24 tickAfterRange,,) = StateLibrary.getSlot0(poolManager, PoolIdLibrary.toId(hookedPoolKey));
                 (,,,,,,, int24 baseTickAfterRange) = revertHook.positionStates(activeTokenId);
-                assertEq(
-                    baseTickAfterRange, _getTickLower(tickAfterRange, spacing), "Base tick must reset on reminted token"
-                );
+                assertGt(_getTickLower(tickAfterRange, spacing), baseTickBeforeRange - 10 * spacing);
+                assertEq(baseTickAfterRange, baseTickBeforeRange, "range remint preserves leverage base");
+                assertEq(debtAfterRange, debtBeforeRange, "leverage not due");
             } else {
                 activeTokenId = oldTokenId;
                 assertGt(positionManager.getPositionLiquidity(activeTokenId), 0, "Fallback should restore liquidity");
