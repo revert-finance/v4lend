@@ -364,6 +364,7 @@ contract LeverageTransformer is Transformer, Swapper, IERC721Receiver {
     }
 
     /// @notice Creates a leveraged position from a single token
+    /// @dev Send exactly initialAmount for native ETH input and zero ETH for ERC20 input.
     /// @dev Creates a one-sided dummy position, adds it to vault as collateral, then transforms it to the desired position
     /// @param params The parameters for creating the leveraged position
     /// @return tokenId The token ID of the final leveraged position
@@ -405,7 +406,10 @@ contract LeverageTransformer is Transformer, Swapper, IERC721Receiver {
         returns (uint256 tokenId)
     {
         // Transfer initial token from user (must be the non-lend token)
-        if (!otherToken.isAddressZero()) {
+        if (otherToken.isAddressZero()) {
+            if (msg.value != params.initialAmount) revert IncorrectNativeBalance();
+        } else {
+            if (msg.value != 0) revert NoEtherToken();
             SafeERC20.safeTransferFrom(
                 IERC20(Currency.unwrap(otherToken)), msg.sender, address(this), params.initialAmount
             );
