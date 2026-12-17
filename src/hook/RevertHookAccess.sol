@@ -28,6 +28,31 @@ abstract contract RevertHookAccess is Constants {
     bytes32 internal constant _HOOK_TRANSFORM_TOKEN_SLOT =
         0x28657997ef2591c3603c18ba4a0c47cd42fc5d57008b1bc5321aa5a3a894bcc3;
 
+    bytes32 private constant _DISPATCH_SCOPE = keccak256("RevertHook.triggerDispatch");
+
+    function _inTriggerDispatch() internal view returns (bool active) {
+        bytes32 slot = _DISPATCH_SCOPE;
+        assembly ("memory-safe") { active := tload(slot) }
+    }
+
+    function _setTriggerDispatch(bool active) internal {
+        bytes32 slot = _DISPATCH_SCOPE;
+        assembly ("memory-safe") { tstore(slot, active) }
+    }
+
+    bytes32 private constant ACTION_ACTIVE_SLOT = keccak256("RevertHook.actionActive");
+    error AutomationActionActive();
+
+    function _actionActive() internal view returns (bool active) {
+        bytes32 slot = ACTION_ACTIVE_SLOT;
+        assembly ("memory-safe") { active := tload(slot) }
+    }
+
+    function _setActionActive(bool active) internal {
+        bytes32 slot = ACTION_ACTIVE_SLOT;
+        assembly ("memory-safe") { tstore(slot, active) }
+    }
+
     modifier onlyOwner() {
         _checkOwner();
         _;

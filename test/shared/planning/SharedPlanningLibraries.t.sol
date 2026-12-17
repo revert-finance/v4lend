@@ -166,6 +166,19 @@ contract SharedPlanningLibrariesTest is Test {
         assertEq(harness.liquidityToRemove(1_000, 10_000, 1), 1_000);
     }
 
+    function testLiquidityToRemoveCapsBeforeNarrowing() public view {
+        // The uncapped quotient is 2**128, which would narrow to zero.
+        assertEq(harness.liquidityToRemove(2, 1 << 127, 1), 2);
+        assertEq(harness.liquidityToRemove(42, 10, 10), 42);
+        assertEq(harness.liquidityToRemove(42, 1, 10), 4);
+    }
+
+    function testFuzz_LiquidityToRemoveFullWidthValues(uint128 liquidity) public view {
+        uint256 total = 1 << 255;
+        assertEq(harness.liquidityToRemove(liquidity, total / 2, total), liquidity / 2);
+        assertEq(harness.liquidityToRemove(liquidity, type(uint256).max, total), liquidity);
+    }
+
     function testAutoLeverageLibRequiresMonotonicImprovement() public view {
         assertTrue(harness.improvesTowardTarget(2_000, 8_000, 4_000, 9_000, 5_000));
         assertTrue(harness.improvesTowardTarget(6_000, 10_000, 5_000, 10_000, 5_000));

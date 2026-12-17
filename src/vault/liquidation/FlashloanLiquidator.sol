@@ -24,6 +24,9 @@ interface IUniswapV3FlashCallback {
 
 /// @title Helper contract which allows atomic liquidation and needed swaps by using UniV3 Flashloan
 contract FlashloanLiquidator is Swapper, IUniswapV3FlashCallback {
+    address transient private activePool;
+    bytes32 transient private expectedCallback;
+
     struct FlashCallbackData {
         uint256 tokenId;
         uint256 liquidationCost;
@@ -34,6 +37,9 @@ contract FlashloanLiquidator is Swapper, IUniswapV3FlashCallback {
         address liquidator;
         uint256 minReward;
         uint256 deadline;
+        uint256 startAsset;
+        uint256 start0;
+        uint256 start1;
         bytes decreaseLiquidityHookData; // hook data for all operations which decrease liquidity (optional)
     }
 
@@ -62,6 +68,9 @@ contract FlashloanLiquidator is Swapper, IUniswapV3FlashCallback {
     ///      borrower routing through another intermediary remains possible; that residual is a property of
     ///      the subsidy design (see docs/audit-deferred-findings.md, V4LE-18 / V4LE-91).
     function liquidate(LiquidateParams calldata params) external {
+        if (activePool != address(0)) revert Reentrancy();
+        if (address(params.flashLoanPool) == address(0)) revert Unauthorized();
+        activePool = address(params.flashLoanPool);
         if (params.vault.ownerOf(params.tokenId) == msg.sender) {
             revert Unauthorized();
         }
@@ -87,18 +96,21 @@ contract FlashloanLiquidator is Swapper, IUniswapV3FlashCallback {
                 msg.sender,
                 params.minReward,
                 params.deadline,
+                asset.balanceOfSelf(),
+                token0.balanceOfSelf(),
+                token1.balanceOfSelf(),
                 params.decreaseLiquidityHookData
             )
         );
+        expectedCallback = keccak256(data);
         params.flashLoanPool.flash(address(this), isAsset0 ? liquidationCost : 0, !isAsset0 ? liquidationCost : 0, data);
+        if (expectedCallback != 0) revert Unauthorized();
+        activePool = address(0);
     }
 
     function uniswapV3FlashCallback(uint256 fee0, uint256 fee1, bytes calldata callbackData) external override {
-        // @custom:accepted-risk AUDIT-ACCEPTED-FLASH-CALLBACK-ORIGIN
-        // The helper is designed to be stateless and not retain funds, so callback
-        // origin is intentionally not checked. Stray balances are accepted as recoverable
-        // by whoever successfully completes a callback.
-
+        if (msg.sender != activePool || expectedCallback != keccak256(callbackData)) revert Unauthorized();
+        expectedCallback = 0;
         FlashCallbackData memory data = abi.decode(callbackData, (FlashCallbackData));
 
         // liquidate the loan
@@ -127,19 +139,19 @@ contract FlashloanLiquidator is Swapper, IUniswapV3FlashCallback {
 
         // return all leftover tokens to liquidator
         if (!(data.swap0.tokenIn == data.asset)) {
-            balance = data.swap0.tokenIn.balanceOf(address(this));
+            balance = data.swap0.tokenIn.balanceOfSelf() - data.start0;
             if (balance > 0) {
                 data.swap0.tokenIn.transfer(data.liquidator, balance);
             }
         }
         if (!(data.swap1.tokenIn == data.asset)) {
-            balance = data.swap1.tokenIn.balanceOf(address(this));
+            balance = data.swap1.tokenIn.balanceOfSelf() - data.start1;
             if (balance > 0) {
                 data.swap1.tokenIn.transfer(data.liquidator, balance);
             }
         }
         {
-            balance = data.asset.balanceOf(address(this));
+            balance = data.asset.balanceOfSelf() - data.startAsset;
             if (balance < data.minReward) {
                 revert NotEnoughReward();
             }

@@ -442,6 +442,43 @@ contract AutoCollectTest is AutomatorTestBase {
         assertGt(liquidityAfter, liquidityBefore, "Liquidity should increase after ETH auto-compound");
     }
 
+    /// @dev V4LE-228: compounding native fees attaches the ETH fee and so appends SWEEP, which returns
+    ///      the PositionManager's whole native balance. `compounded0 = amount0 - leftover0` used to
+    ///      underflow (`Panic(0x11)`) whenever the parked balance exceeded the ETH fee compounded, so
+    ///      1 ether parked in the manager blocked every native auto-compound. The subtraction now
+    ///      saturates and the foreign ether is swept on to the position owner with the leftovers.
+    function testV4LE228_NativeCompoundSweepsParkedEtherToOwner() public {
+        PoolKey memory poolKey = _createEthPool();
+        uint256 tokenId = _createFullRangePositionEth(poolKey);
+        _generateFeesEth(poolKey);
+
+        vm.prank(WHALE_ACCOUNT);
+        IERC721(address(positionManager)).approve(address(autoCollect), tokenId);
+
+        AutoCollect.ExecuteParams memory params = AutoCollect.ExecuteParams({
+            tokenId: tokenId,
+            mode: AutoCollect.CollectMode.AUTO_COLLECT,
+            swap0To1: false,
+            amountIn: 0,
+            amountOutMin: 0,
+            swapData: bytes(""),
+            deadline: block.timestamp,
+            hookData: bytes(""),
+            rewardX64: 0
+        });
+
+        // far more than the ETH fee the compound re-adds, parked by anyone through the PoolManager
+        vm.deal(address(positionManager), 1 ether);
+        uint256 ownerEthBefore = WHALE_ACCOUNT.balance;
+        uint128 liquidityBefore = positionManager.getPositionLiquidity(tokenId);
+
+        _execute(params);
+
+        assertGt(positionManager.getPositionLiquidity(tokenId), liquidityBefore, "fees were compounded");
+        assertEq(address(positionManager).balance, 0, "the attached-value increase swept the parked ether");
+        assertGe(WHALE_ACCOUNT.balance, ownerEthBefore + 1 ether, "parked ether ends with the owner, not reverted");
+    }
+
     function test_AutoCollectETHWithVault() public {
         // Increase oracle tolerance for custom pool price
         v4Oracle.setMaxPoolPriceDifference(10000);

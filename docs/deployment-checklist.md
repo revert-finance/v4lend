@@ -4,6 +4,7 @@ This checklist captures deployment gates that should be completed before a produ
 
 ## Oracle
 
+- Complete the [pair precision checks](#collateral-pair-precision) before admitting collateral or changing any feed, reference token, alias or TWAP route.
 - Configure every lendable or collateralizable token with `V4Oracle.setTokenConfig(...)`. It refuses a token whose total supply is at or above 2^127 base units (v4's int128 settlement limit, V4LE-156); do not configure a token that can mint past it.
 - Use `CHAINLINK_TWAP_VERIFY` for normal production tokens.
 - Use `TWAP_CHAINLINK_VERIFY`, `CHAINLINK`, or `TWAP` only as an explicit emergency or non-production decision.
@@ -18,6 +19,36 @@ This checklist captures deployment gates that should be completed before a produ
 - On Unichain, Chainlink does not currently publish a sequencer uptime feed; deploy with `ALLOW_MISSING_SEQUENCER_FEED=true` only after explicitly accepting that launch risk.
 - Run fork validation for `getPoolSqrtPriceX96`, `getValue`, borrowing, withdrawing collateral, and liquidation before enabling vault collateral.
 - On Unichain, do not enable WBTC collateral until a nonzero-liquidity WBTC/USDC v3 pool with usable TWAP history is available.
+
+## Collateral pair precision
+
+**Hold Unichain DAI collateral.** `DeployUnichain.s.sol` now skips DAI by default (opt-in via `ENABLE_UNICHAIN_DAI=true`). At blocks 66499046 and 66499108 the DAI/USDC feed ratio was 0.999700 and the 30-minute v3 TWAP was 0.977853 USDC per DAI. The 223.42 bp gap exceeds the 200 bp source limit and causes the oracle to reject the price. Both feeds were fresh. Exclude DAI or validate a reliable route before enabling these five pairs. Keep the source limit in place.
+
+### Adding or changing collateral
+
+Record the chain, block, addresses, bounds, worst pair and results with the deployment review. Repeat for every supported pool and quote direction. See [V4Oracle](../src/oracle/V4Oracle.sol) for the integer operations.
+
+- [ ] Read token, alias and feed decimals on-chain. Verify the reference token, feed denomination, positive and fresh rounds, v3 pool token order and 30-minute observation history. Include native ETH and its WETH alias separately.
+- [ ] Define low and high USD stress prices for the new asset and every existing asset. Test each new combination in v4 address order and reverse order, including third-token quotes in the vault asset and native ETH. Record the smallest intermediate and largest error across the range.
+- [ ] **509 and 511** — Use exact fractions as the baseline. For `Q = 2^96`, calculate `F = floor(answer × Q / 10^feedDecimals)` and `P = floor(F × Q × 10^referenceDecimals / (Fref × 10^tokenDecimals))`. The reference itself has `P = Q`. Check both the cross price `floor(P0 × Q / P1)` and the quote ratio `Pleg / Pquote`. Check the spot conversion `floor(sqrtPriceX96² / Q)` across the permitted deviation. Reject zero denominators, overflow or out-of-domain results.
+- [ ] **512** — Use the arithmetic mean tick rounded toward negative infinity. Square the TickMath sqrt price and floor to Q96 before computing `floor(Q² / priceX96)` for an inverse route. Compare with the exact directed tick price. Test both ends of the supported range and check source deviation separately from arithmetic error.
+- [ ] **1146** — For cross price `p` in Q96, compare the implied price `isqrt(p)² / Q` with the exact raw-unit ratio. For a conservative bound use the minimum cross price (low numerator, high denominator). The relative loss from integer square root is below `2 / isqrt(p_min)`. Include upstream rounding separately. Endpoint samples alone can miss the largest loss between perfect squares.
+- [ ] Review any arithmetic error approaching **1 bp**, the screening budget used below. Document the accepted bound before admission. Verify the configured source and spot limits independently, then run the fork checks above with the actual collateral and quote paths.
+
+### Launch snapshot, 2026-12-14
+
+The four fresh deployment scripts at `342f697` admit 49 chain-specific combinations before the DAI exclusion. Reads used one block per chain at 11:23 UTC. All configured token and feed decimals matched the calculations. All feeds used 8 decimals and were within their configured maximum ages. WBTC on Unichain was excluded by the production settings.
+
+| Chain and block | Collateral universe | Pairs | Largest sampled implied-price error, bp | Stress ceiling, bp | Largest feed/TWAP gap, bp |
+|---|---|---:|---:|---:|---:|
+| Ethereum 26628190 | ETH, WETH, USDC | 3 | 0.00000110 | 0.000032 | 6.17 |
+| Base 70285152 | ETH, WETH, USDC | 3 | 0.00000165 | 0.000032 | 12.46 |
+| Arbitrum 533218299 | ETH, WETH, USDC, USDC.e, USDT, DAI, WBTC, ARB | 28 | 0.003385 | 0.711 | 17.82 |
+| Unichain 66499046 | ETH, WETH, USDC, USDT, DAI, UNI | 15 | 0.00006281 | 0.00318 | **223.42 (DAI)** |
+
+The screen uses independent USD ranges of $0.50–$2 for stablecoins, $10–$100,000 for ETH/WETH, $100–$10,000,000 for WBTC and $0.001–$1,000 for ARB and UNI. Ethereum, Base and Arbitrum use WETH as reference. Unichain uses USDC. Token decimals are 6 for USDC, USDC.e and USDT, 8 for WBTC and 18 for the rest.
+
+Across both directions the lowest stressed cross price was 792,281,625 Q96 units for ARB quoted in WBTC, the reverse of v4 address order. Its integer square root is 28,147. The smallest stressed normalized non-reference price exceeded 39 trillion Q96 units. Each normalization floor therefore contributes less than 0.000000001 bp of relative error. The worst single cross-price floor contributes less than 0.000013 bp. The square-root ceiling already accounts for the cross-price floor because `isqrt(floor(x)) = floor(sqrt(x))`. The table rounds the ceilings up with room for feed normalization. Across the 12 configured v3 pools, direct and inverse Q96 arithmetic at the sampled ticks differed from exact tick prices by less than 0.000000001 bp. The 1 bp screen applies to Q96 arithmetic only. Tick averaging, market divergence, liquidity depth and rounding of final token amounts require separate checks.
 
 ## Vault
 

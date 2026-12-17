@@ -3,6 +3,7 @@ pragma solidity ^0.8.0;
 
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
+import {LPFeeLibrary} from "@uniswap/v4-core/src/libraries/LPFeeLibrary.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {IPositionManager} from "@uniswap/v4-periphery/src/interfaces/IPositionManager.sol";
 import {Actions} from "@uniswap/v4-periphery/src/libraries/Actions.sol";
@@ -164,6 +165,11 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
     }
     uint256 public globalLendLimit;
 
+    // highest static LP fee a collateral pool may carry (1%); dynamic-fee pools are bounded by their controller
+    uint24 internal constant MAX_COLLATERAL_LP_FEE = 10_000;
+    // lend exchange rate below which deposits are closed (resolution floor of the lender write-down)
+    uint256 internal constant MIN_LEND_EXCHANGE_RATE_X96 = Q96 >> 32;
+
     // minimal size of loan (to protect from non-liquidatable positions because of gas-cost)
     uint256 public minLoanSize;
 
@@ -224,6 +230,9 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
     // address which can call special emergency actions without timelock
     address public emergencyAdmin;
 
+    // At most eight independently approved standalone automators follow a remint.
+    mapping(address => mapping(uint256 => address[])) private remintTargets;
+
     constructor(
         string memory name,
         string memory symbol,
@@ -234,7 +243,7 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
         IWETH9 _weth
     ) ERC20(name, symbol) Ownable(msg.sender) {
         liquidationEscrow = new LiquidationEscrow();
-        positionActions = new V4VaultPositionActions(_positionManager);
+        positionActions = new V4VaultPositionActions(_positionManager, _oracle, _asset, _weth, liquidationEscrow);
         asset = _asset;
         assetDecimals = IERC20Metadata(_asset).decimals();
         positionManager = _positionManager;
@@ -361,7 +370,7 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
     /// @inheritdoc IERC4626
     function maxDeposit(address) external view override returns (uint256) {
         (, uint256 lendExchangeRateX96) = _calculateGlobalInterest();
-        if (lendExchangeRateX96 == 0) {
+        if (lendExchangeRateX96 < MIN_LEND_EXCHANGE_RATE_X96) {
             return 0;
         }
         uint256 value = _convertToAssets(totalSupply(), lendExchangeRateX96, Math.Rounding.Ceil);
@@ -380,7 +389,7 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
     /// @inheritdoc IERC4626
     function maxMint(address) external view override returns (uint256) {
         (, uint256 lendExchangeRateX96) = _calculateGlobalInterest();
-        if (lendExchangeRateX96 == 0) {
+        if (lendExchangeRateX96 < MIN_LEND_EXCHANGE_RATE_X96) {
             return 0;
         }
         uint256 value = _convertToAssets(totalSupply(), lendExchangeRateX96, Math.Rounding.Ceil);
@@ -592,7 +601,7 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
     /// @notice Allows another address to call transform on behalf of owner (on a given token)
     /// @dev Approvals are keyed per (owner, tokenId, target) and are NOT cleared by remove(): if the
     /// same owner re-deposits the same tokenId later, previously granted approvals are active again.
-    /// Approvals are also copied to the replacement tokenId when a transform remints the position.
+    /// Tracked standalone automators keep approval only for replacements in the same pool.
     /// Owners who want to revoke access must call this with isActive = false per target.
     /// @param tokenId The token to be permitted
     /// @param target The address to be allowed
@@ -603,7 +612,31 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
         }
         transformApprovals[msg.sender][tokenId][target] = isActive;
 
+        if (isActive) {
+            (bool ok, bytes memory result) = target.staticcall{gas: 30000}(abi.encodeWithSignature("supportsVaultRemint()"));
+            if (ok && result.length == 32 && bytes32(result) == bytes32(uint256(1))) {
+                _trackRemintTarget(msg.sender, tokenId, target, true);
+            }
+        } else {
+            _trackRemintTarget(msg.sender, tokenId, target, false);
+        }
         emit ApprovedTransform(tokenId, msg.sender, target, isActive);
+    }
+
+    function _trackRemintTarget(address owner, uint256 tokenId, address target, bool active) private {
+        address[] storage targets = remintTargets[owner][tokenId];
+        for (uint256 i; i < targets.length; ++i) {
+            if (targets[i] != target) continue;
+            if (!active) {
+                targets[i] = targets[targets.length - 1];
+                targets.pop();
+            }
+            return;
+        }
+        if (active) {
+            if (targets.length == 8) revert InvalidConfig();
+            targets.push(target);
+        }
     }
 
     /// @notice Transfers ownership of a loan to a new owner
@@ -715,6 +748,25 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
         // a remint leaves pool-hook automation keyed by the retired token: let the hook follow the loan
         if (tokenId != newTokenId) {
             _migrateHookState(loanOwner, tokenId, newTokenId);
+            address[] storage targets = remintTargets[loanOwner][tokenId];
+            // PositionManager keys pools by the packed pool ID. A cross-pool move retires
+            // the standalone configuration, so its approval must end with it.
+            bool samePool = targets.length != 0
+                && positionManager.positionInfo(tokenId).poolId() == positionManager.positionInfo(newTokenId).poolId();
+            for (uint256 i; i < targets.length; ++i) {
+                address target = targets[i];
+                transformApprovals[loanOwner][tokenId][target] = false;
+                bool allowed = transformerAllowList[target];
+                bool carry = allowed && samePool;
+                // Also clear any grant copied above for the initiating operator.
+                transformApprovals[loanOwner][newTokenId][target] = carry;
+                if (carry) _trackRemintTarget(loanOwner, newTokenId, target, true);
+                if (allowed && target != transformer) {
+                    IRemintMigrationHook(target).migrateVaultPosition(tokenId, newTokenId);
+                }
+                emit ApprovedTransform(newTokenId, loanOwner, target, carry);
+            }
+            delete remintTargets[loanOwner][tokenId];
         }
 
         // check owner not changed (NEEDED because token could have been moved somewhere else in the meantime)
@@ -736,7 +788,7 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
         IERC721(address(positionManager)).approve(address(0), newTokenId);
 
         uint256 debt = _convertToAssets(loans[newTokenId].debtShares, newDebtExchangeRateX96, Math.Rounding.Ceil);
-        _requireLoanIsHealthy(newTokenId, debt);
+        if (debt != 0) _requireLoanIsHealthy(newTokenId, debt);
         oracle.validateRiskChange(newTokenId, asset, loans[newTokenId].debtShares, riskBefore);
 
         transformedTokenId = 0;
@@ -856,8 +908,10 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
         );
 
         uint256 debt = _convertToAssets(loans[params.tokenId].debtShares, newDebtExchangeRateX96, Math.Rounding.Ceil);
-        if (debt != 0) oracle.validateBorrow(params.tokenId, asset);
-        _requireLoanIsHealthy(params.tokenId, debt);
+        if (debt != 0) {
+            oracle.validateBorrow(params.tokenId, asset);
+            _requireLoanIsHealthy(params.tokenId, debt);
+        }
 
         emit WithdrawCollateral(params.tokenId, owner, params.recipient, params.liquidity, amount0, amount1);
     }
@@ -910,7 +964,7 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
         if (transformedTokenId != 0) {
             revert TransformNotAllowed();
         }
-        if (liquidatingTokenId != 0 && liquidatingTokenId == params.tokenId) {
+        if (liquidatingTokenId != 0) {
             revert Reentrancy();
         }
 
@@ -924,6 +978,7 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
             revert Unauthorized();
         }
 
+        liquidatingTokenId = params.tokenId;
         LiquidateState memory state;
 
         (state.newDebtExchangeRateX96, state.newLendExchangeRateX96) = _updateGlobalInterest();
@@ -952,8 +1007,6 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
                 state.reserveCost, state.newDebtExchangeRateX96, state.newLendExchangeRateX96
             );
         }
-
-        liquidatingTokenId = params.tokenId;
 
         if (state.liquidatorCost > 0) {
             // take value from liquidator
@@ -1169,7 +1222,7 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
     {
         (, uint256 newLendExchangeRateX96) = _updateGlobalInterest();
 
-        if (newLendExchangeRateX96 == 0) {
+        if (newLendExchangeRateX96 < MIN_LEND_EXCHANGE_RATE_X96) {
             revert InvalidConfig();
         }
 
@@ -1330,80 +1383,24 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
     // removes the liquidation share from the position and pays it out
     // returns the amounts the liquidator (params.recipient) actually received
     function _sendPositionValue(LiquidateParams calldata params, LiquidateState memory state)
-        internal
-        returns (uint256 amount0, uint256 amount1)
+        internal returns (uint256, uint256)
     {
-        // when the uncollected fees alone cover the liquidation value the oracle sizes no liquidity
-        // and the collected fees are split between liquidator and owner by value share
-        uint128 liquidity;
-        (liquidity, state.price0X96, state.price1X96, state.quotePriceX96) =
-            oracle.getLiquidityForValue(params.tokenId, asset, state.liquidationValue);
-        bool feesOnly = liquidity == 0;
-
-        (uint256 received0, uint256 received1) = _decreaseLiquidity(
-            params.tokenId, liquidity, 0, 0, params.deadline, params.decreaseLiquidityHookData, address(this)
-        );
-
-        // The quote (fullValue, feeValue, liquidationValue) is oracle-priced and taken before the removal,
-        // while the amounts that actually come out are settled at the live pool price (up to
-        // maxPoolPriceDifference away) and include whatever the pool hook credits to the position in its
-        // before-remove callback (an auction drip donated to in-range liquidity). Both can make the removal
-        // worth more than the quote at the oracle's own prices. The liquidator's share is what the quote
-        // authorizes: liquidationValue out of the value the removal was sized on, and never more than
-        // liquidationValue worth at oracle prices. Anything above stays with the loan owner. Receiving less
-        // (a hook skim, a pool price below the oracle) is the liquidator's risk, covered by the penalty; the
-        // split is applied to what was actually received so a skim is carried proportionally (L-02).
-        // The received amounts are valued with the oracle's raw prices, exactly as the oracle values the
-        // position: a per-leg price first rounded to Q96 in asset terms is zero for a leg worth less than
-        // one asset unit per raw unit, which would drop that leg from the cap and hand all of it to the
-        // liquidator (V4LE-104).
-        uint256 base = feesOnly ? state.feeValue : state.liquidationValue;
-        uint256 receivedValue = received0.mulDiv(state.price0X96, state.quotePriceX96)
-            + received1.mulDiv(state.price1X96, state.quotePriceX96);
-        if (receivedValue > base) {
-            base = receivedValue;
-        }
-        if (base > 0) {
-            amount0 = received0.mulDiv(state.liquidationValue, base);
-            amount1 = received1.mulDiv(state.liquidationValue, base);
-        }
-
-        (Currency currency0, Currency currency1) = _getPositionTokens(params.tokenId);
-        address owner = tokenOwner[params.tokenId];
-        _payLiquidationProceeds(currency0, amount0, received0 - amount0, params.recipient, owner);
-        _payLiquidationProceeds(currency1, amount1, received1 - amount1, params.recipient, owner);
+        return _executePositionAction(abi.encodeCall(positionActions.sendPositionValue,
+            (params, state.liquidationValue, state.feeValue, tokenOwner[params.tokenId])));
     }
 
     // pays the liquidator's share and hands the remainder to the loan owner. Native ETH is wrapped so a
     // reverting owner cannot block the liquidation. Rejected ERC20 surplus is escrowed for the owner.
-    function _payLiquidationProceeds(
-        Currency currency,
-        uint256 share,
-        uint256 remainder,
-        address recipient,
-        address owner
-    ) internal {
-        if (share > 0) {
-            currency.transfer(recipient, share);
+    function _executePositionAction(bytes memory data) private returns (uint256, uint256) {
+        (bool ok, bytes memory result) = address(positionActions).delegatecall(data);
+        if (!ok) {
+            assembly ("memory-safe") { revert(add(result,32),mload(result)) }
         }
-        if (remainder > 0) {
-            address token = Currency.unwrap(currency);
-            if (currency.isAddressZero()) {
-                weth.deposit{value: remainder}();
-                token = address(weth);
-            }
-            if (!_tryTransfer(token, owner, remainder)) {
-                SafeERC20.safeTransfer(IERC20(token), address(liquidationEscrow), remainder);
-                liquidationEscrow.credit(token, owner, remainder);
-            }
-        }
+        return abi.decode(result,(uint256,uint256));
     }
 
     // ERC20 transfer that reports failure instead of reverting
-    function _tryTransfer(address token, address to, uint256 amount) internal returns (bool) {
-        (bool success, bytes memory data) = token.call(abi.encodeCall(IERC20.transfer, (to, amount)));
-        return success && (data.length == 0 || (data.length >= 32 && abi.decode(data, (bool))));
-    }
+
 
     // decreases liquidity from uniswap v4 position
     function _decreaseLiquidity(
@@ -1415,14 +1412,8 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
         bytes memory decreaseLiquidityHookData,
         address recipient
     ) internal returns (uint256 amount0, uint256 amount1) {
-        (bool ok, bytes memory result) = address(positionActions).delegatecall(abi.encodeCall(
-            positionActions.decreaseLiquidity,
-            (tokenId,liquidityRemove,amount0Min,amount1Min,deadline,decreaseLiquidityHookData,recipient)
-        ));
-        if (!ok) {
-            assembly ("memory-safe") { revert(add(result,32),mload(result)) }
-        }
-        return abi.decode(result,(uint256,uint256));
+        return _executePositionAction(abi.encodeCall(positionActions.decreaseLiquidity,
+            (tokenId, liquidityRemove, amount0Min, amount1Min, deadline, decreaseLiquidityHookData, recipient)));
     }
 
     // cleans up loan when it is closed because of replacement, repayment or liquidation
@@ -1738,7 +1729,10 @@ contract V4Vault is ERC20, Multicall, Ownable2Step, IVault, IERC721Receiver, Con
 
     function _checkHookAllowed(uint256 tokenId) internal view {
         (PoolKey memory poolKey,) = positionManager.getPoolAndPositionInfo(tokenId);
-        if (!hookAllowList[address(poolKey.hooks)]) {
+        if (
+            !hookAllowList[address(poolKey.hooks)]
+                || (poolKey.fee != LPFeeLibrary.DYNAMIC_FEE_FLAG && poolKey.fee > MAX_COLLATERAL_LP_FEE)
+        ) {
             revert HookNotAllowed();
         }
     }

@@ -55,6 +55,21 @@ contract HookFeeControllerTest is Test {
         controller = new HookFeeController(address(hook), RECIPIENT, 200, 300);
     }
 
+    function testV4LE238_LegacyHookQuoterUsesOriginalClock() public {
+        vm.warp(1000);
+        vm.mockCall(address(hook), abi.encodeWithSignature("positionStates(uint256)", 7),
+            abi.encode(uint32(1000), uint32(0), uint32(1000), address(0), 0, 0, address(0), int24(0)));
+        vm.mockCall(address(hook), abi.encodeWithSignature("pendingProtocolFees(uint256)", 7),
+            abi.encode(uint128(1), uint128(2)));
+        (uint256 owed0, uint256 owed1) = controller.quoteProtocolFees(7, 10000, 20000);
+        assertEq(owed0, 1);
+        assertEq(owed1, 2);
+        vm.warp(1001);
+        (owed0, owed1) = controller.quoteProtocolFees(7, 10000, 20000);
+        assertEq(owed0, 201);
+        assertEq(owed1, 402);
+    }
+
     function test_OnlyCurrentHookOwnerCanConfigure() public {
         vm.expectRevert(HookOwnedControllerBase.Unauthorized.selector);
         controller.setDefaultSwapFeeBps(uint8(RevertHookState.Mode.AUTO_COLLECT), 100);

@@ -8,11 +8,12 @@ import {Currency, CurrencyLibrary} from "@uniswap/v4-core/src/types/Currency.sol
 import {PositionInfo} from "@uniswap/v4-periphery/src/libraries/PositionInfoLibrary.sol";
 import {IPermit2} from "@uniswap/v4-periphery/lib/permit2/src/interfaces/IPermit2.sol";
 
+import {NativeAssetLib} from "../shared/NativeAssetLib.sol";
 import {ILiquidityCalculator} from "../shared/math/LiquidityCalculator.sol";
 import {IVault} from "../vault/interfaces/IVault.sol";
 import {IV4Oracle} from "../oracle/interfaces/IV4Oracle.sol";
 import {AutoRangeLib} from "../shared/planning/AutoRangeLib.sol";
-import {PositionModeFlags} from "./lib/PositionModeFlags.sol";
+import {RevertHookCollectActions} from "./RevertHookCollectActions.sol";
 import {IHookRouteController} from "./interfaces/IHookRouteController.sol";
 import {RevertHookActionBase} from "./RevertHookActionBase.sol";
 import {RevertHookSwapActions} from "./RevertHookSwapActions.sol";
@@ -23,13 +24,18 @@ contract RevertHookPositionActions is RevertHookActionBase {
     using PoolIdLibrary for PoolKey;
     using CurrencyLibrary for Currency;
 
+    RevertHookCollectActions public immutable collectActions;
+    error RemintFailed();
+
     constructor(
         IPermit2 _permit2,
         IV4Oracle _v4Oracle,
         ILiquidityCalculator _liquidityCalculator,
         IHookRouteController _hookRouteController,
         RevertHookSwapActions _swapActions
-    ) RevertHookActionBase(_permit2, _v4Oracle, _liquidityCalculator, _hookRouteController, _swapActions) {}
+    ) RevertHookActionBase(_permit2, _v4Oracle, _liquidityCalculator, _hookRouteController, _swapActions) {
+        collectActions = new RevertHookCollectActions(_permit2, _v4Oracle, _liquidityCalculator, _hookRouteController, _swapActions);
+    }
 
     // ==================== Auto Exit ====================
 
@@ -61,7 +67,8 @@ contract RevertHookPositionActions is RevertHookActionBase {
                 (, bool lendInPool) = _lendCurrency(poolKey, lendAsset);
                 if (!lendInPool) {
                     emit AutoExitIncompatibleVaultAsset(tokenId, owner, lendAsset);
-                    emit HookActionFailed(tokenId, Mode.AUTO_EXIT);
+                    _reportFailure(tokenId, Mode.AUTO_EXIT);
+                    _removePositionTriggers(tokenId, poolKey);
                     _disablePosition(tokenId);
                     return;
                 }
@@ -72,36 +79,32 @@ contract RevertHookPositionActions is RevertHookActionBase {
         (Currency currency0, Currency currency1, uint256 amount0, uint256 amount1) =
             _decreaseLiquidity(poolKey, tokenId, false);
         if (amount0 == 0 && amount1 == 0) {
-            emit HookActionFailed(tokenId, Mode.AUTO_EXIT);
+            _reportFailure(tokenId, Mode.AUTO_EXIT);
             return;
         }
 
         if (debtShares > 0) {
-            _autoExitWithDebtRepayment(
-                tokenId, poolKey, IVault(owner), beneficiary, isUpperTrigger, currency0, currency1, amount0, amount1
-            );
-            return;
-        }
-
-        // No debt case: swap based on trigger direction and send to owner
-        if (_shouldSwapOnAutoExit(tokenId, isUpperTrigger)) {
+            _autoExitWithDebtRepayment(tokenId, poolKey, IVault(owner), isUpperTrigger, amount0, amount1);
+        } else if (_shouldSwapOnAutoExit(tokenId, isUpperTrigger)) {
             bool swapZeroForOne = !isUpperTrigger;
             uint256 swapAmount = swapZeroForOne ? amount0 : amount1;
             BalanceDelta swapDelta = _executeSwap(poolKey, swapZeroForOne, swapAmount, tokenId, Mode.AUTO_EXIT);
             (amount0, amount1) = _applyBalanceDelta(swapDelta, amount0, amount1);
         }
 
-        _finishAutoExit(tokenId, currency0, currency1, amount0, amount1, beneficiary);
+        _finishAutoExit(tokenId, poolKey, currency0, currency1, amount0, amount1, beneficiary);
     }
 
     function _finishAutoExit(
         uint256 tokenId,
+        PoolKey memory poolKey,
         Currency currency0,
         Currency currency1,
         uint256 amount0,
         uint256 amount1,
         address beneficiary
     ) internal {
+        _removePositionTriggers(tokenId, poolKey);
         _sendLeftoverTokens(tokenId, currency0, currency1, beneficiary);
         _disablePosition(tokenId);
 
@@ -114,10 +117,7 @@ contract RevertHookPositionActions is RevertHookActionBase {
         uint256 tokenId,
         PoolKey memory poolKey,
         IVault vault,
-        address beneficiary,
         bool isUpperTrigger,
-        Currency currency0,
-        Currency currency1,
         uint256 amount0,
         uint256 amount1
     ) internal {
@@ -127,24 +127,25 @@ contract RevertHookPositionActions is RevertHookActionBase {
 
         (uint256 currentDebt,,,,) = vault.loanInfo(tokenId);
 
-        uint256 lendAmount = _sweepableBalance(lendToken);
+        bool lendIs0 = lendToken == poolKey.currency0;
+        uint256 lendAmount = lendIs0 ? amount0 : amount1;
         if (lendAmount < currentDebt) {
-            lendAmount =
-                _swapToLendToken(tokenId, poolKey, lendToken, currency0, currency1, amount0, amount1, Mode.AUTO_EXIT);
+            (amount0, amount1) = _swapToLendToken(tokenId, poolKey, lendToken, amount0, amount1, Mode.AUTO_EXIT);
+            lendAmount = lendIs0 ? amount0 : amount1;
         }
-        _repayDebtToVault(tokenId, vault, lendToken, lendAsset, lendAmount, currentDebt);
+        uint256 repaid = _repayDebtToVault(tokenId, vault, lendToken, lendAsset, lendAmount, currentDebt);
+        if (lendIs0) amount0 -= repaid;
+        else amount1 -= repaid;
 
         if (swapOnExit) {
             // Match debt-free exits: upper -> token0, lower -> token1. Consolidate the
             // non-target balance even when repayment did not require an initial swap.
             bool swapZeroForOne = !isUpperTrigger;
-            uint256 remainingInput = _sweepableBalance(swapZeroForOne ? currency0 : currency1);
+            uint256 remainingInput = swapZeroForOne ? amount0 : amount1;
             if (remainingInput > 0) {
                 _executeSwap(poolKey, swapZeroForOne, remainingInput, tokenId, Mode.AUTO_EXIT);
             }
         }
-
-        _finishAutoExit(tokenId, currency0, currency1, amount0, amount1, beneficiary);
     }
 
     function _shouldSwapOnAutoExit(uint256 tokenId, bool isUpperTrigger) internal view returns (bool) {
@@ -185,7 +186,7 @@ contract RevertHookPositionActions is RevertHookActionBase {
         (Currency currency0, Currency currency1, uint256 amount0, uint256 amount1) =
             _decreaseLiquidity(poolKey, tokenId, false);
         if (amount0 == 0 && amount1 == 0) {
-            emit HookActionFailed(tokenId, Mode.AUTO_RANGE);
+            _reportFailure(tokenId, Mode.AUTO_RANGE);
             return;
         }
 
@@ -203,136 +204,14 @@ contract RevertHookPositionActions is RevertHookActionBase {
             // forge-lint: disable-next-line(unsafe-typecast)
         ) = _mintPosition(poolKey, newTickLower, newTickUpper, uint128(amount0), uint128(amount1), owner);
 
-        if (newTokenId == 0) {
-            // If remint fails, restore liquidity on the original position without re-arming the consumed trigger.
-            (amount0, amount1) = _calculateAndSwap(
-                tokenId,
-                poolKey,
-                oldPositionInfo.tickLower(),
-                oldPositionInfo.tickUpper(),
-                amount0,
-                amount1,
-                Mode.AUTO_RANGE
-            );
-            _approvePair(currency0, currency1, amount0, amount1);
-            (
-                uint256 restored0,
-                uint256 restored1
-                // forge-lint: disable-next-line(unsafe-typecast)
-            ) = _increaseLiquidity(tokenId, poolKey, oldPositionInfo, uint128(amount0), uint128(amount1));
-            _sendLeftoverTokens(tokenId, currency0, currency1, beneficiary);
-            if (restored0 > 0 || restored1 > 0) {
-                _removePositionTriggers(tokenId, poolKey);
-                _deactivatePosition(tokenId);
-            } else {
-                _disablePosition(tokenId);
-            }
-            emit HookActionFailed(tokenId, Mode.AUTO_RANGE);
-            return;
-        }
+        if (newTokenId == 0) revert RemintFailed();
 
         // Send leftover tokens and copy config to new position
         _sendLeftoverTokens(tokenId, currency0, currency1, beneficiary);
+        _positionStates[newTokenId].rangeRemintBlock = uint48(block.number);
         _migrateRemintedPosition(tokenId, newTokenId);
 
         emit AutoRange(tokenId, newTokenId, currency0, currency1, amount0, amount1);
     }
 
-    // ==================== Auto Collect ====================
-
-    /// @notice Auto-collects fees from multiple positions
-    /// @param tokenIds Array of token IDs to collect from
-    function autoCollect(uint256[] calldata tokenIds) external {
-        address caller = msg.sender;
-        uint256 length = tokenIds.length;
-        for (uint256 i; i < length;) {
-            uint256 tokenId = tokenIds[i];
-            address owner = _getOwner(tokenId, false);
-            if (_vaults[owner]) {
-                IVault(owner)
-                    .transform(tokenId, address(this), abi.encodeCall(this.autoCollectForVault, (tokenId, caller)));
-            } else {
-                poolManager.unlock(abi.encode(UnlockAction.AUTO_COLLECT, tokenId, caller));
-            }
-            unchecked {
-                ++i;
-            }
-        }
-    }
-
-    /// @notice Auto-collect callback for vault-owned positions
-    /// @param tokenId The token ID to collect from
-    /// @param caller The original caller (for rewards)
-    function autoCollectForVault(uint256 tokenId, address caller) external {
-        if (!_vaults[msg.sender]) revert Unauthorized();
-        _validateCaller(positionManager, tokenId);
-        poolManager.unlock(abi.encode(UnlockAction.AUTO_COLLECT, tokenId, caller));
-    }
-
-    /// @notice Executes the auto-collect logic (called from unlockCallback)
-    /// @param tokenId The token ID to collect from
-    /// @param caller The original caller (for rewards)
-    function executeAutoCollect(uint256 tokenId, address caller) external {
-        PositionConfig storage config = _positionConfigs[tokenId];
-        AutoCollectMode collectMode = config.autoCollectMode;
-
-        // Skip if collect is disabled or position is not active
-        if (collectMode == AutoCollectMode.NONE || PositionModeFlags.isNone(config.modeFlags)) {
-            return;
-        }
-
-        (PoolKey memory poolKey, PositionInfo positionInfo) = positionManager.getPoolAndPositionInfo(tokenId);
-
-        // Collect fees only (no liquidity removal)
-        (,, uint256 fees0, uint256 fees1) = _decreaseLiquidity(poolKey, tokenId, true);
-        if (fees0 == 0 && fees1 == 0) return;
-
-        // Process based on collect mode
-        if (collectMode == AutoCollectMode.AUTO_COLLECT) {
-            // Swap to optimal ratio and add back as liquidity
-            (fees0, fees1) = _calculateAndSwap(
-                tokenId, poolKey, positionInfo.tickLower(), positionInfo.tickUpper(), fees0, fees1, Mode.AUTO_COLLECT
-            );
-        } else if (collectMode == AutoCollectMode.HARVEST_TOKEN_0 || collectMode == AutoCollectMode.HARVEST_TOKEN_1) {
-            // Swap everything into the harvested token
-            bool zeroForOne = collectMode == AutoCollectMode.HARVEST_TOKEN_1;
-            (fees0, fees1) = _applyBalanceDelta(
-                _executeSwap(poolKey, zeroForOne, zeroForOne ? fees0 : fees1, tokenId, Mode.AUTO_COLLECT), fees0, fees1
-            );
-        }
-        // HARVEST_TOKENS mode: no swap needed, fees are sent directly to owner
-
-        // Pay rewards to caller
-        (fees0, fees1) = _payCollectRewards(tokenId, poolKey.currency0, poolKey.currency1, fees0, fees1, caller);
-
-        if (collectMode == AutoCollectMode.AUTO_COLLECT) {
-            _approvePair(poolKey.currency0, poolKey.currency1, fees0, fees1);
-            // forge-lint: disable-next-line(unsafe-typecast)
-            _increaseLiquidity(tokenId, poolKey, positionInfo, uint128(fees0), uint128(fees1));
-        }
-
-        // Send remaining tokens to owner
-        _sendLeftoverTokens(tokenId, poolKey.currency0, poolKey.currency1, _getOwner(tokenId, true));
-    }
-
-    // ==================== Internal Helpers ====================
-
-    /// @notice Pays collect rewards to the caller
-    function _payCollectRewards(
-        uint256 tokenId,
-        Currency currency0,
-        Currency currency1,
-        uint256 amount0,
-        uint256 amount1,
-        address recipient
-    ) internal returns (uint256, uint256) {
-        uint256 reward0 = amount0 * _AUTO_COLLECT_REWARD_BPS / 10000;
-        uint256 reward1 = amount1 * _AUTO_COLLECT_REWARD_BPS / 10000;
-
-        if (reward0 > 0) currency0.transfer(recipient, reward0);
-        if (reward1 > 0) currency1.transfer(recipient, reward1);
-
-        emit SendRewards(tokenId, currency0, currency1, reward0, reward1, recipient);
-        return (amount0 - reward0, amount1 - reward1);
-    }
 }

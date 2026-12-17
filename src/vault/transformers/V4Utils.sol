@@ -374,9 +374,8 @@ contract V4Utils is Transformer, Swapper, IERC721Receiver {
         //   - the outcome is "no automation", never automation running against the wrong position;
         //   - the owner initiated the remint and ends up holding both NFTs, so nothing becomes
         //     unreachable - this contract never burns the old token, and its config plus any
-        //     auto-lend ERC4626 shares stay addressable (`autoLendForceExit` and
-        //     `setPositionConfig` authorize through `ownerOf`; auto-lend is only permitted on
-        //     non-vault positions in the first place);
+        //     auto-lend ERC4626 shares stay addressable. The recorded depositor can force
+        //     exit using the old token ID even after transferring that NFT.
         //   - the drained old position has its triggers removed and is deactivated by the hook's
         //     `afterRemoveLiquidity`, so no stale nodes are left in the pool's tick lists.
         // Vault-held positions are the case that must not silently lose protection, because the
@@ -777,6 +776,7 @@ contract V4Utils is Transformer, Swapper, IERC721Receiver {
             hooks: IHooks(params.hook) // Use hook from params
         });
 
+        uint256 pmNativeBefore = _pmNativeBefore(NativeAssetLib.balanceIfNative(params.token0, params.token1));
         (tokenId, liquidity) = _mintPosition(poolKey, params, total0, total1);
 
         // Transfer NFT to recipient (with optional return data)
@@ -794,8 +794,8 @@ contract V4Utils is Transformer, Swapper, IERC721Receiver {
         uint256 finalBalance1 = poolKey.currency1.balanceOfSelf();
 
         // Calculate amounts actually added
-        added0 = total0 - finalBalance0;
-        added1 = total1 - finalBalance1;
+        added0 = _amountSpent(poolKey.currency0, total0, finalBalance0, pmNativeBefore);
+        added1 = _amountSpent(poolKey.currency1, total1, finalBalance1, pmNativeBefore);
 
         // Check minimum amounts were added
         if (added0 < params.amountAddMin0) {
@@ -827,8 +827,9 @@ contract V4Utils is Transformer, Swapper, IERC721Receiver {
         internal
         returns (uint256 tokenId, uint128 liquidity)
     {
+        uint256 nativeValue = NativeAssetLib.balanceIfNative(params.token0, params.token1);
         (bytes memory actions, bytes[] memory paramsArray) =
-            _buildActionsForIncreasingLiquidity(uint8(Actions.MINT_POSITION), params.token0, params.token1);
+            _buildActionsForIncreasingLiquidity(uint8(Actions.MINT_POSITION), params.token0, params.token1, nativeValue);
 
         // Calculate liquidity from amounts
         liquidity = _calculateLiquidity(params.tickLower, params.tickUpper, poolKey, total0, total1);
@@ -844,7 +845,7 @@ contract V4Utils is Transformer, Swapper, IERC721Receiver {
             params.mintHookData // hookData
         );
 
-        positionManager.modifyLiquidities{value: NativeAssetLib.balanceIfNative(params.token0, params.token1)}(
+        positionManager.modifyLiquidities{value: nativeValue}(
             abi.encode(actions, paramsArray), params.deadline
         );
 
@@ -865,15 +866,17 @@ contract V4Utils is Transformer, Swapper, IERC721Receiver {
         (PoolKey memory poolKey, PositionInfo info) = positionManager.getPoolAndPositionInfo(params.tokenId);
 
         // Build actions for native ETH if needed
+        uint256 nativeValue = NativeAssetLib.balanceIfNative(poolKey.currency0, poolKey.currency1);
         (bytes memory actions, bytes[] memory paramsArray) =
-            _buildActionsForIncreasingLiquidity(uint8(Actions.INCREASE_LIQUIDITY), poolKey.currency0, poolKey.currency1);
+            _buildActionsForIncreasingLiquidity(uint8(Actions.INCREASE_LIQUIDITY), poolKey.currency0, poolKey.currency1, nativeValue);
 
         // Calculate liquidity from amounts
         liquidity = _calculateLiquidity(info.tickLower(), info.tickUpper(), poolKey, total0, total1);
 
         paramsArray[0] = abi.encode(params.tokenId, liquidity, total0, total1, params.increaseLiquidityHookData);
 
-        positionManager.modifyLiquidities{value: NativeAssetLib.balanceIfNative(poolKey.currency0, poolKey.currency1)}(
+        uint256 pmNativeBefore = _pmNativeBefore(nativeValue);
+        positionManager.modifyLiquidities{value: nativeValue}(
             abi.encode(actions, paramsArray), params.deadline
         );
 
@@ -886,8 +889,8 @@ contract V4Utils is Transformer, Swapper, IERC721Receiver {
             uint256 finalBalance1 = poolKey.currency1.balanceOfSelf();
 
             // Calculate amounts actually added
-            added0 = total0 - finalBalance0;
-            added1 = total1 - finalBalance1;
+            added0 = _amountSpent(poolKey.currency0, total0, finalBalance0, pmNativeBefore);
+            added1 = _amountSpent(poolKey.currency1, total1, finalBalance1, pmNativeBefore);
 
             // Check minimum amounts were added
             if (added0 < params.amountAddMin0) {

@@ -54,7 +54,9 @@ Constants
    └─ RevertHookState
       └─ RevertHookTriggers
          └─ RevertHookLookupBase
+            ├─ RevertHookDispatchActions
             └─ RevertHookActionBase
+               ├─ RevertHookCollectActions
                ├─ RevertHookPositionActions
                ├─ RevertHookAutoLendActions
                ├─ RevertHookAutoLeverageActions
@@ -63,7 +65,7 @@ Constants
 Constants
 └─ RevertHookAccess
    └─ RevertHookState
-      └─ RevertHookSwapActions   (fifth delegatecall target; shares the spine only up to RevertHookState)
+      └─ RevertHookSwapActions   (shares the spine only up to RevertHookState)
 ```
 
 Mermaid view:
@@ -76,6 +78,8 @@ graph TD
     T --> L["RevertHookLookupBase"]
 
     L --> AB["RevertHookActionBase"]
+    L --> D["RevertHookDispatchActions"]
+    AB --> CA["RevertHookCollectActions"]
     AB --> PA["RevertHookPositionActions"]
     AB --> AL["RevertHookAutoLendActions"]
     AB --> AV["RevertHookAutoLeverageActions"]
@@ -112,10 +116,10 @@ RevertHookTriggers
 RevertHookLookupBase
 ```
 
-All five delegatecall targets (`RevertHookPositionActions`, `RevertHookAutoLendActions`, `RevertHookAutoLeverageActions`, `RevertHookMigrationActions`, `RevertHookSwapActions`) must produce a `forge inspect <C> storage-layout` byte-identical to `RevertHook`'s. Note `RevertHookSwapActions` stops at `RevertHookState`, so a field added to `RevertHookTriggers` or `RevertHookLookupBase` does not shift it, while a field added to `RevertHookSwapActions` itself would collide with the hook's `RevertHookTriggers` slots.
+All seven delegatecall targets (`RevertHookCollectActions`, `RevertHookDispatchActions`, `RevertHookPositionActions`, `RevertHookAutoLendActions`, `RevertHookAutoLeverageActions`, `RevertHookMigrationActions`, `RevertHookSwapActions`) must produce a `forge inspect <C> storage-layout` byte-identical to `RevertHook`'s. Note `RevertHookSwapActions` stops at `RevertHookState`, so a field added to `RevertHookTriggers` or `RevertHookLookupBase` does not shift it, while a field added to `RevertHookSwapActions` itself would collide with the hook's `RevertHookTriggers` slots.
 
 That means future mutable storage changes must be made carefully:
-- safe: add shared mutable storage at the END of `RevertHookState` (all four targets see it)
+- safe: add shared mutable storage at the END of `RevertHookState` (all targets see it)
 - risky: add mutable storage directly in `RevertHookBase`
 - risky: add mutable storage directly in `RevertHookActionBase`
 - forbidden: add mutable storage in `RevertHookSwapActions`

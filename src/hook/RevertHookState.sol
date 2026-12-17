@@ -15,6 +15,40 @@ import {RevertHookAccess} from "./RevertHookAccess.sol";
 abstract contract RevertHookState is RevertHookAccess {
     // ==================== Enums ====================
 
+    // A hook crossing may run a vault transform, including the position planner and mint.
+    uint256 internal constant ACTION_GAS_BUDGET = 3_000_000;
+    // Account for two EIP-150 boundaries (dispatcher, then action) and walk bookkeeping.
+    uint256 internal constant DISPATCH_GAS_FLOOR = ACTION_GAS_BUDGET * 64 * 64 / (63 * 63) + 350_000;
+    error InsufficientGasForAutomation();
+    error SubscribedPosition();
+
+    bytes32 internal transient _walkPool;
+
+    event SubscribedTriggerSkipped(uint256 indexed tokenId);
+    event AutomationDisarmed(uint256 indexed tokenId);
+    event HookActionFailed(uint256 indexed tokenId, Mode mode, bool upper, int24 tick);
+
+    bytes32 private constant DISPATCH_STATUS_SLOT = keccak256("RevertHook.dispatchStatus");
+
+    function _setDispatchStatus(DispatchStatus value) internal {
+        bytes32 slot = DISPATCH_STATUS_SLOT;
+        assembly ("memory-safe") { tstore(slot, value) }
+    }
+
+    function _dispatchStatus() internal view returns (DispatchStatus value) {
+        bytes32 slot = DISPATCH_STATUS_SLOT;
+        assembly ("memory-safe") { value := tload(slot) }
+    }
+
+
+
+    function _reportFailure(uint256 id, Mode mode) internal {
+        _setDispatchStatus(DispatchStatus.CONSUMED);
+        emit HookActionFailed(id, mode);
+    }
+
+    enum DispatchStatus { EXECUTED, CONSUMED, REMINT_WAIT }
+
     enum Mode {
         AUTO_COLLECT,
         AUTO_RANGE,
@@ -47,7 +81,8 @@ abstract contract RevertHookState is RevertHookAccess {
         uint256 autoLendShares;
         uint256 autoLendAmount;
         address autoLendVault;
-        int24 autoLeverageBaseTick; // Base tick for auto-leverage triggers (triggers at baseTick ± 10 * tickSpacing)
+        int24 autoLeverageBaseTick;
+        uint48 rangeRemintBlock;
     }
 
     /// @notice Carried fee accounting retained for valuation, migration and defensive recovery.
@@ -226,4 +261,9 @@ abstract contract RevertHookState is RevertHookAccess {
     /// @notice A failed leverage action needs owner attention. Retry once with setPositionConfig
     /// after repairing funds/debt or adjusting the target; failures are never requeued in a swap loop.
     mapping(uint256 tokenId => bool) public autoLeverageNeedsAttention;
+    // LP fees earned before the most recent activation and still held by the pool.
+    mapping(uint256 tokenId => PendingProtocolFee) internal _inactiveFees;
+
+    /// @notice Owner of outstanding hook AutoLend shares, independent of subsequent NFT transfers.
+    mapping(uint256 tokenId => address depositor) public autoLendDepositor;
 }

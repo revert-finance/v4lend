@@ -293,6 +293,8 @@ abstract contract RevertHookTriggers is RevertHookState {
     /// @notice Marks position as activated (triggers are now active)
     function _activatePosition(uint256 tokenId) internal {
         if (_positionStates[tokenId].lastActivated == 0) {
+            _positionStates[tokenId].lastCollect = uint32(block.timestamp);
+            _positionStates[tokenId].accumulatedActiveTime = 0;
             _positionStates[tokenId].lastActivated = uint32(block.timestamp);
         }
     }
@@ -315,6 +317,10 @@ abstract contract RevertHookTriggers is RevertHookState {
 
     /// @notice Adds position triggers based on the current position configuration
     function _addPositionTriggers(uint256 tokenId, PoolKey memory poolKey) internal {
+        _addPositionTriggers(tokenId, poolKey, false);
+    }
+
+    function _addPositionTriggers(uint256 tokenId, PoolKey memory poolKey, bool limitNewTicks) internal {
         PositionConfig storage config = _positionConfigs[tokenId];
 
         if (!PositionModeFlags.hasTriggers(config.modeFlags)) {
@@ -337,17 +343,10 @@ abstract contract RevertHookTriggers is RevertHookState {
 
         (, PositionInfo posInfo) = _getPoolAndPositionInfo(tokenId);
         int24[4] memory ticks = _computeTriggerTicks(tokenId, poolKey, config, posInfo.tickLower(), posInfo.tickUpper());
-        _insertTriggerTicks(poolId, tokenId, ticks);
+        _insertTriggerTicks(poolId, tokenId, ticks, limitNewTicks);
     }
 
-    /// @dev Registration guard for the external arming paths (setPositionConfig, a vault remint).
-    ///      While the cursor lags the live bucket - dispatch was deferred because the pool sits
-    ///      outside the oracle window, or a swap hit the per-swap action cap - a trigger inserted
-    ///      relative to the live price can land on the far side of the pending walk: the next
-    ///      in-window swap infers its direction from cursor to live and would never visit it.
-    ///      Refuse instead; the caller retries once a swap has brought the pool back in line.
-    ///      Not used on the hook's own arming inside a walk: the walk retains both directional
-    ///      cursors so newly armed ticks remain reachable even if an action leaves the oracle window.
+    /// @dev External arming requires a fully caught-up traversal.
     function _requireTriggerCursorFresh(PoolId poolId, int24 tickSpacing) internal view {
         TriggerCursor storage triggerCursor = _triggerCursors[poolId];
         if (
@@ -360,7 +359,7 @@ abstract contract RevertHookTriggers is RevertHookState {
     }
 
     /// @notice Inserts precomputed trigger ticks into the linked lists
-    function _insertTriggerTicks(PoolId poolId, uint256 tokenId, int24[4] memory ticks) internal {
+    function _insertTriggerTicks(PoolId poolId, uint256 tokenId, int24[4] memory ticks, bool limitNewTicks) internal {
         TickLinkedList.List storage lowerList = _lowerTriggerAfterSwap[poolId];
         TickLinkedList.List storage upperList = _upperTriggerAfterSwap[poolId];
 
@@ -368,10 +367,17 @@ abstract contract RevertHookTriggers is RevertHookState {
             upperList.increasing = true;
         }
 
-        if (ticks[0] != type(int24).min) lowerList.insert(ticks[0], tokenId);
-        if (ticks[1] != type(int24).min) lowerList.insert(ticks[1], tokenId);
-        if (ticks[2] != type(int24).max) upperList.insert(ticks[2], tokenId);
-        if (ticks[3] != type(int24).max) upperList.insert(ticks[3], tokenId);
+        if (ticks[0] != type(int24).min) _insertTrigger(lowerList, ticks[0], tokenId, limitNewTicks);
+        if (ticks[1] != type(int24).min) _insertTrigger(lowerList, ticks[1], tokenId, limitNewTicks);
+        if (ticks[2] != type(int24).max) _insertTrigger(upperList, ticks[2], tokenId, limitNewTicks);
+        if (ticks[3] != type(int24).max) _insertTrigger(upperList, ticks[3], tokenId, limitNewTicks);
+    }
+
+    function _insertTrigger(TickLinkedList.List storage list, int24 tick, uint256 tokenId, bool limitNewTicks) private {
+        if (limitNewTicks && list.size >= 256 && list.tokenIds[tick].length == 0) {
+            revert TickLinkedList.TickLimitExceeded();
+        }
+        list.insert(tick, tokenId);
     }
 
     /// @notice Removes position triggers based on the current position configuration
@@ -605,7 +611,7 @@ abstract contract RevertHookTriggers is RevertHookState {
             }
         }
 
-        // AUTO_LEND triggers (mutually exclusive with AUTO_EXIT and AUTO_LEVERAGE per validation)
+        // AUTO_LEND triggers (mutually exclusive with AUTO_RANGE, AUTO_EXIT and AUTO_LEVERAGE per validation)
         if (PositionModeFlags.hasAutoLend(modeFlags)) {
             PositionState storage state = _positionStates[tokenId];
             if (state.autoLendShares > 0) {

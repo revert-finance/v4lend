@@ -59,23 +59,26 @@ contract LeverageTransformerNativeLeverageInTest is BaseTest {
 
         oracle = new MockV4Oracle(positionManager);
         oracle.setMockPositionValue(1000 ether);
+        transformer = new LeverageTransformer(positionManager, address(swapRouter), address(0), permit2);
+        weth.deposit{value: 500 ether}();
+        _setupVault(address(weth));
+        token.transfer(user, 1000e18);
+    }
+
+    function _setupVault(address asset) internal {
         vault = new V4Vault(
-            "WETH vault", "rlWETH", address(weth), positionManager, new InterestRateModel(0, 0, 0, 0), oracle, IWETH9(address(weth))
+            "Test vault", "rlTest", asset, positionManager, new InterestRateModel(0, 0, 0, 0), oracle, IWETH9(address(weth))
         );
         vault.setTokenConfig(address(0), uint32(Q32 * 9 / 10), type(uint32).max);
         vault.setTokenConfig(address(token), uint32(Q32 * 9 / 10), type(uint32).max);
         vault.setLimits(0, 1e30, 1e30, 1e30, 1e30);
         vault.setHookAllowList(address(0), true);
 
-        weth.deposit{value: 500 ether}();
-        weth.approve(address(vault), type(uint256).max);
+        IERC20(asset).approve(address(vault), type(uint256).max);
         vault.deposit(500 ether, address(this));
 
-        transformer = new LeverageTransformer(positionManager, address(swapRouter), address(0), permit2);
         vault.setTransformer(address(transformer), true);
         transformer.setVault(address(vault));
-
-        token.transfer(user, 1000e18);
     }
 
     function _params(uint256 initialAmount, uint256 borrowAmount)
@@ -130,6 +133,31 @@ contract LeverageTransformerNativeLeverageInTest is BaseTest {
         assertEq(weth.balanceOf(address(transformer)), 0, "no WETH left in the transformer");
         assertEq(token.balanceOf(address(transformer)), 0, "no token left in the transformer");
         assertGt(user.balance + token.balanceOf(user), 0, "leftovers reach the recipient");
+    }
+
+    function testLeverageInRejectsEthWithTokenInput() public {
+        vm.deal(user, 1 ether);
+        vm.startPrank(user);
+        token.approve(address(transformer), 100e18);
+        vm.expectRevert(abi.encodeWithSignature("NoEtherToken()"));
+        transformer.leverageIn{value: 1}(_params(100e18, 50e18));
+        vm.stopPrank();
+    }
+
+    function testLeverageInRequiresExactNativeInput() public {
+        _setupVault(address(token));
+        LeverageTransformer.LeverageInParams memory params = _params(100 ether, 50e18);
+        vm.deal(user, 101 ether);
+        vm.startPrank(user);
+        vm.expectRevert(abi.encodeWithSignature("IncorrectNativeBalance()"));
+        transformer.leverageIn{value: 100 ether - 1}(params);
+        vm.expectRevert(abi.encodeWithSignature("IncorrectNativeBalance()"));
+        transformer.leverageIn{value: 100 ether + 1}(params);
+        uint256 id = transformer.leverageIn{value: 100 ether}(params);
+        vm.stopPrank();
+        assertEq(vault.ownerOf(id), user);
+        assertGt(positionManager.getPositionLiquidity(id), 0);
+        assertEq(address(transformer).balance, 0);
     }
 
     function testLeverageInStillRejectsPoolsWithoutTheLendToken() public {

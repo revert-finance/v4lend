@@ -26,6 +26,7 @@ import {RevertHookPositionActions} from "src/hook/RevertHookPositionActions.sol"
 import {RevertHookAutoLeverageActions} from "src/hook/RevertHookAutoLeverageActions.sol";
 import {RevertHookAutoLendActions} from "src/hook/RevertHookAutoLendActions.sol";
 import {RevertHookMigrationActions} from "src/hook/RevertHookMigrationActions.sol";
+import {RevertHookDispatchActions} from "src/hook/RevertHookDispatchActions.sol";
 import {RevertHookSwapActions} from "src/hook/RevertHookSwapActions.sol";
 import {HookFeeController} from "src/hook/HookFeeController.sol";
 import {HookRouteController} from "src/hook/HookRouteController.sol";
@@ -36,11 +37,28 @@ import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
 import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {CustomRevert} from "@uniswap/v4-core/src/libraries/CustomRevert.sol";
-import {PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
+import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {IUniversalRouter} from "src/shared/swap/IUniversalRouter.sol";
 import {IV4Router} from "@uniswap/v4-periphery/src/interfaces/IV4Router.sol";
 import {V4ForkTestBase} from "test/vault/support/V4ForkTestBase.sol";
+
+import {TickLinkedList} from "src/hook/lib/TickLinkedList.sol";
+import {IVault} from "src/vault/interfaces/IVault.sol";
+
+/// @dev Populate a synthetic list in the hook's storage layout for the liquidation gas test.
+contract VaultHookListFixture is RevertHookState {
+    using TickLinkedList for TickLinkedList.List;
+
+    function prependNodes(PoolId poolId, int24 count) external {
+        TickLinkedList.List storage list = _lowerTriggerAfterSwap[poolId];
+        require(list.size == 1);
+        int24 tail = list.head;
+        for (int24 i = 1; i <= count; ++i) {
+            list.insert(tail + i, type(uint256).max);
+        }
+    }
+}
 
 contract V4VaultHookTest is V4ForkTestBase {
     uint256 constant Q32 = 2 ** 32;
@@ -97,7 +115,7 @@ contract V4VaultHookTest is V4ForkTestBase {
         feeController = new HookFeeController(hookFlags, address(this), 200, 200);
         routeController = new HookRouteController(hookFlags);
         HookAuctionController auctionController = new HookAuctionController(hookFlags, v4Oracle.poolManager());
-        RevertHookSwapActions swapActions = new RevertHookSwapActions(v4Oracle.poolManager(), feeController);
+        RevertHookSwapActions swapActions = new RevertHookSwapActions(v4Oracle.poolManager(), feeController, auctionController);
         RevertHookPositionActions positionActions =
             new RevertHookPositionActions(permit2, v4Oracle, liquidityCalculator, routeController, swapActions);
         RevertHookAutoLeverageActions autoLeverageActions =
@@ -110,6 +128,7 @@ contract V4VaultHookTest is V4ForkTestBase {
         RevertHookMigrationActions migrationActions =
             new RevertHookMigrationActions(permit2, v4Oracle, liquidityCalculator, routeController, swapActions);
 
+        RevertHookDispatchActions dispatchActions = new RevertHookDispatchActions(v4Oracle, positionActions, autoLeverageActions, autoLendActions);
         bytes memory constructorArgs = abi.encode(
             address(this),
             v4Oracle,
@@ -118,10 +137,13 @@ contract V4VaultHookTest is V4ForkTestBase {
             positionActions,
             autoLeverageActions,
             autoLendActions,
-            migrationActions
+            migrationActions,
+            dispatchActions
         );
         deployCodeTo("RevertHook.sol:RevertHook", constructorArgs, hookFlags);
         revertHook = RevertHook(payable(hookFlags));
+        vm.prank(WHALE_ACCOUNT);
+        IERC721(address(positionManager)).setApprovalForAll(address(revertHook), true);
 
         // Register vault with RevertHook so it can handle collateralized positions
         revertHook.setVault(address(vault));
@@ -142,6 +164,147 @@ contract V4VaultHookTest is V4ForkTestBase {
         usdc.approve(address(vault), amount);
         vm.prank(account);
         vault.deposit(amount, account);
+    }
+
+    function _prependLowerNodes(PoolKey memory key, int24 count) internal {
+        VaultHookListFixture fixture = new VaultHookListFixture();
+        vm.copyStorage(address(revertHook), address(fixture));
+        fixture.prependNodes(PoolIdLibrary.toId(key), count);
+        vm.copyStorage(address(fixture), address(revertHook));
+    }
+
+    function testV4LE245_ExternalArmingAtCapAllowsOnlyExistingTicks() public {
+        PoolKey memory key = _createHookedPool();
+        uint256 first = _createPositionInHookedPool(key);
+        uint256 second = _createPositionInHookedPool(key);
+        (, int24 tick,,) = StateLibrary.getSlot0(poolManager, PoolIdLibrary.toId(key));
+        RevertHookState.PositionConfig memory config = _manualRangeMigrationConfig();
+        config.modeFlags = PositionModeFlags.MODE_AUTO_EXIT;
+        config.autoCollectMode = RevertHookState.AutoCollectMode.NONE;
+        config.autoLeverageTargetBps = 0;
+        config.autoExitTickLower = _getTickLower(tick, key.tickSpacing) - 10 * key.tickSpacing;
+        vm.startPrank(WHALE_ACCOUNT);
+        IERC721(address(positionManager)).setApprovalForAll(address(revertHook), true);
+        revertHook.setPositionConfig(first, config);
+        vm.stopPrank();
+        _prependLowerNodes(key, 255);
+        vm.startPrank(WHALE_ACCOUNT);
+        revertHook.setPositionConfig(second, config);
+        config.autoExitTickLower -= key.tickSpacing;
+        vm.expectRevert(TickLinkedList.TickLimitExceeded.selector);
+        revertHook.setPositionConfig(second, config);
+        vm.stopPrank();
+        (uint32 lowerSize,) = _getTriggerListSizes(key);
+        assertEq(lowerSize, 256);
+    }
+
+    function testV4LE245_LiquidationUnlinksLoanBehind500Nodes() public {
+        PoolKey memory key = _createHookedPool();
+        uint256 id = _createPositionInHookedPool(key);
+        _setupCollateralizedPositionForAutoLeverage(id);
+        _setPositionConfigAtTarget(id, _manualRangeMigrationConfig());
+
+        _prependLowerNodes(key, 500);
+        (uint32 lowerBefore,) = _getTriggerListSizes(key);
+        assertEq(lowerBefore, 501);
+
+        // Isolate hook cleanup from feed movement by quoting a full-collateral liquidation.
+        (uint256 debt,,,,) = vault.loanInfo(id);
+        uint256 value = debt / 2;
+        (uint128 liquidity, uint256 p0, uint256 p1, uint256 quote) =
+            v4Oracle.getLiquidityForValue(id, address(usdc), type(uint128).max);
+        assertEq(liquidity, positionManager.getPositionLiquidity(id));
+        vm.mockCall(address(v4Oracle), abi.encodeCall(v4Oracle.getValue, (id, address(usdc))),
+            abi.encode(value, 0, p0, p1));
+        vm.mockCall(address(v4Oracle), abi.encodeCall(v4Oracle.getLiquidityForValue, (id, address(usdc), value)),
+            abi.encode(liquidity, p0, p1, quote));
+        deal(address(usdc), address(this), debt);
+        usdc.approve(address(vault), debt);
+        vm.cool(address(revertHook)); // The list is cold at the start of a liquidation transaction.
+        vault.liquidate{gas: 900000}(IVault.LiquidateParams(id, 0, 0, address(this), block.timestamp, ""));
+        (uint32 lowerAfter,) = _getTriggerListSizes(key);
+        assertEq(lowerAfter, 500);
+        assertEq(positionManager.getPositionLiquidity(id), 0);
+    }
+
+    function _quotedFees(uint256 id) internal view returns (uint256, uint256) {
+        (, uint128 gross0, uint128 gross1) = v4Oracle.getLiquidityAndFees(id);
+        return feeController.quoteProtocolFees(id, gross0, gross1);
+    }
+
+    function _assertFeeConservation(uint256 id, address recipient, uint256 expected0, uint256 expected1)
+        internal view
+    {
+        (uint128 pending0, uint128 pending1) = revertHook.pendingProtocolFees(id);
+        assertEq(usdc.balanceOf(recipient) + pending0, expected0, "USDC paid plus pending");
+        assertEq(weth.balanceOf(recipient) + pending1, expected1, "WETH paid plus pending");
+    }
+
+    function testProtocolFeeConservationAcrossVaultLifecycle() public {
+        PoolKey memory key = _createHookedPool();
+        uint256 id = _createPositionInHookedPool(key);
+        _setupCollateralizedPositionForAutoLeverage(id);
+        address recipient = makeAddr("fee recipient");
+        feeController.setProtocolFeeRecipient(recipient);
+        _configurePositionForAutoCollect(id);
+        _generateFees(key);
+        (uint256 expected0, uint256 expected1) = _quotedFees(id);
+        assertGt(expected0, 0);
+        assertGt(expected1, 0);
+
+        // Refuse the disable-time transform. Both fees remain payable through the idle period.
+        RevertHookState.PositionConfig memory disabled;
+        vm.startPrank(WHALE_ACCOUNT);
+        vault.approveTransform(id, address(revertHook), false);
+        revertHook.setPositionConfig(id, disabled);
+        vm.stopPrank();
+        _assertFeeConservation(id, recipient, expected0, expected1);
+        assertEq(usdc.balanceOf(recipient), 0);
+        assertEq(weth.balanceOf(recipient), 0);
+        vm.warp(block.timestamp + 1);
+        _generateFees(key);
+        vm.prank(WHALE_ACCOUNT);
+        vault.approveTransform(id, address(revertHook), true);
+        _configurePositionForAutoCollect(id);
+        (uint256 owed0, uint256 owed1) = _quotedFees(id);
+        assertEq(owed0, expected0, "idle USDC exempt");
+        assertEq(owed1, expected1, "idle WETH exempt");
+
+        // New active fees in this same timestamp must settle alongside the pending amounts.
+        _generateFees(key);
+        (owed0, owed1) = _quotedFees(id);
+        assertGt(owed0, expected0);
+        assertGt(owed1, expected1);
+        uint128 partialLiquidity = positionManager.getPositionLiquidity(id) / 10;
+        vm.prank(WHALE_ACCOUNT);
+        vault.decreaseLiquidityAndCollect(IVault.DecreaseLiquidityAndCollectParams(
+            id, partialLiquidity, 0, 0, type(uint128).max, type(uint128).max, block.timestamp, WHALE_ACCOUNT, ""
+        ));
+        _assertFeeConservation(id, recipient, owed0, owed1);
+        assertEq(usdc.balanceOf(recipient), owed0);
+        assertEq(weth.balanceOf(recipient), owed1);
+
+        _generateFees(key);
+        (uint256 remint0, uint256 remint1) = _quotedFees(id);
+        expected0 = owed0 + remint0;
+        expected1 = owed1 + remint1;
+        uint256 replacement = _executeManualRangeMove(id, positionManager.getPositionLiquidity(id));
+        _assertFeeConservation(id, recipient, expected0, expected1);
+        _assertFeeConservation(replacement, recipient, expected0, expected1);
+
+        _generateFees(key);
+        (owed0, owed1) = _quotedFees(replacement);
+        assertGt(owed0, 0);
+        assertGt(owed1, 0);
+        vault.setTokenConfig(address(usdc), uint32(Q32 / 10), type(uint32).max);
+        (uint256 debt,,,,) = vault.loanInfo(replacement);
+        deal(address(usdc), address(this), debt);
+        usdc.approve(address(vault), debt);
+        vault.liquidate(IVault.LiquidateParams(replacement, 0, 0, address(this), block.timestamp, ""));
+        assertEq(vault.loans(replacement), 0);
+        _assertFeeConservation(replacement, recipient, expected0 + owed0, expected1 + owed1);
+        assertEq(usdc.balanceOf(recipient), expected0 + owed0);
+        assertEq(weth.balanceOf(recipient), expected1 + owed1);
     }
 
     function test_CollateralizedPositionWithAutoCollect() public {
@@ -185,10 +348,23 @@ contract V4VaultHookTest is V4ForkTestBase {
         assertEq(upperAfter, upperConfigured, "upper triggers should move, not duplicate");
     }
 
-    function test_ChangeRangeThroughVaultWithHookDataMigratesOnce() public {
-        // A vault transform whose V4Utils instructions also carry the old token id in the mint
-        // hookData: the callback path defers to the vault notification, so the migration runs once
-        // and the trigger lists end up exactly where the plain vault path leaves them.
+    function testV4LE132_SamePairRemintRetainsDebtCap() public {
+        PoolKey memory key = _createHookedPool();
+        uint256 oldId = _createPositionInHookedPool(key);
+        _setupCollateralizedPositionForAutoLeverage(oldId);
+        vault.setTokenDebtLimit(Currency.unwrap(key.currency0), 1);
+        uint256 shares = vault.loans(oldId);
+        (, PositionInfo info) = positionManager.getPoolAndPositionInfo(oldId);
+        bytes memory data = _manualRangeMoveCalldata(
+            oldId, positionManager.getPositionLiquidity(oldId), info.tickLower(), info.tickUpper()
+        );
+        vm.prank(WHALE_ACCOUNT);
+        vm.expectRevert(abi.encodeWithSignature("TransformFailed()"));
+        vault.transform(oldId, address(v4Utils), data);
+        assertEq(vault.loans(oldId), shares);
+    }
+
+    function test_VaultRemintRejectsExplicitHookMigrationTag() public {
         PoolKey memory hookedPoolKey = _createHookedPool();
         uint256 oldTokenId = _createPositionInHookedPool(hookedPoolKey);
         _setupCollateralizedPositionForAutoLeverage(oldTokenId);
@@ -205,15 +381,13 @@ contract V4VaultHookTest is V4ForkTestBase {
         );
         instructions.recipient = WHALE_ACCOUNT; // leftovers to the loan owner, NFT to the vault
         vm.prank(WHALE_ACCOUNT);
-        uint256 newTokenId =
-            vault.transform(oldTokenId, address(v4Utils), abi.encodeCall(V4Utils.execute, (oldTokenId, instructions)));
-
-        _assertManualRangeMigration(oldTokenId, newTokenId, debtBefore, expectedConfig);
-        (,, uint32 newLastActivated,,,,,) = revertHook.positionStates(newTokenId);
-        assertGt(newLastActivated, 0, "replacement position should be active");
+        vm.expectRevert(abi.encodeWithSignature("TransformFailed()"));
+        vault.transform(oldTokenId, address(v4Utils), abi.encodeCall(V4Utils.execute, (oldTokenId, instructions)));
+        (uint256 debtAfter,,,,) = vault.loanInfo(oldTokenId);
+        assertEq(debtAfter, debtBefore);
         (uint32 lowerAfter, uint32 upperAfter) = _getTriggerListSizes(hookedPoolKey);
-        assertEq(lowerAfter, lowerConfigured, "lower triggers should move once, not duplicate");
-        assertEq(upperAfter, upperConfigured, "upper triggers should move once, not duplicate");
+        assertEq(lowerAfter, lowerConfigured);
+        assertEq(upperAfter, upperConfigured);
     }
 
     // ==================== Direct (non-vault) V4Utils range change ====================
@@ -308,14 +482,21 @@ contract V4VaultHookTest is V4ForkTestBase {
         uint256 newTokenId,
         uint32 lowerConfigured,
         uint32 upperConfigured
-    ) internal view {
+    ) internal {
         assertGt(newTokenId, oldTokenId, "range move should remint the position");
         assertEq(IERC721(address(positionManager)).ownerOf(newTokenId), owner, "replacement goes to the owner");
         assertEq(IERC721(address(positionManager)).ownerOf(oldTokenId), owner, "old NFT stays with the owner");
         assertEq(positionManager.getPositionLiquidity(oldTokenId), 0, "old position drained");
         _assertVaultHookPositionConfigEq(newTokenId, _autoRangeExpectedConfig(hookedPoolKey.tickSpacing));
         (,, uint32 newActivated,,,,,) = revertHook.positionStates(newTokenId);
-        assertGt(newActivated, 0, "replacement should be armed and active");
+        // V4Utils owns the NFT at mint time and has no operator approval for the hook.
+        assertEq(newActivated, 0, "migration alone cannot arm the replacement");
+        vm.startPrank(owner);
+        IERC721(address(positionManager)).setApprovalForAll(address(revertHook), true);
+        revertHook.setPositionConfig(newTokenId, _autoRangeExpectedConfig(hookedPoolKey.tickSpacing));
+        vm.stopPrank();
+        (,, newActivated,,,,,) = revertHook.positionStates(newTokenId);
+        assertGt(newActivated, 0, "owner can rearm the replacement");
         (uint8 oldFlags,,,,,,,,,,,,) = revertHook.positionConfigs(oldTokenId);
         assertEq(oldFlags, PositionModeFlags.MODE_NONE, "old config should be disabled");
         (,, uint32 oldActivated,,,,,) = revertHook.positionStates(oldTokenId);
@@ -961,6 +1142,7 @@ contract V4VaultHookTest is V4ForkTestBase {
     function _swapExactInputSingle(PoolKey memory key, bool zeroForOne, uint128 amountIn, uint128 minAmountOut)
         internal
     {
+        vm.roll(vm.getBlockNumber() + 1);
         // Encode the Universal Router command
         bytes memory commands = hex"10"; // V4_SWAP action code (0x10)
         bytes[] memory inputs = new bytes[](1);
@@ -1271,8 +1453,9 @@ contract V4VaultHookTest is V4ForkTestBase {
     // ==================== Mode Combination Coverage ====================
 
     function testModeMatrixSetup_AllValidVaultCombinations() public {
+        _deposit(200e6, WHALE_ACCOUNT);
         PoolKey memory hookedPoolKey = _createHookedPool();
-        uint256 hookedTokenId = _createPositionInHookedPool(hookedPoolKey);
+        uint256 hookedTokenId = _createPositionInHookedPoolForAutoRange(hookedPoolKey);
 
         vm.prank(WHALE_ACCOUNT);
         IERC721(address(positionManager)).approve(address(vault), hookedTokenId);
@@ -1280,6 +1463,7 @@ contract V4VaultHookTest is V4ForkTestBase {
         vault.create(hookedTokenId, WHALE_ACCOUNT);
         vm.prank(WHALE_ACCOUNT);
         vault.approveTransform(hookedTokenId, address(revertHook), true);
+        _alignLoanToTargetBps(hookedTokenId, 5000);
 
         uint8 validCount;
         for (uint8 mode = 1; mode < 32; mode++) {
@@ -1442,7 +1626,7 @@ contract V4VaultHookTest is V4ForkTestBase {
         assertEq(farModeAfter, PositionModeFlags.MODE_NONE, "Config should clear after deferred trigger execution");
     }
 
-    function testModeRV_TieBreakerPrefersRangeWhenLowerTriggersEqual() public {
+    function testV4LE2047_RangeRemintRunsDueLeverageOnReplacement() public {
         v4Oracle.setMaxPoolPriceDifference(10000);
         revertHook.setMaxTicksFromOracle(10000);
 
@@ -1457,7 +1641,7 @@ contract V4VaultHookTest is V4ForkTestBase {
         (, int24 currentTick,,) = StateLibrary.getSlot0(poolManager, PoolIdLibrary.toId(hookedPoolKey));
         int24 baseTick = _getTickLower(currentTick, spacing);
         int24 leverageLower = baseTick - 10 * spacing;
-        int24 autoRangeLowerLimit = posInfo.tickLower() - leverageLower;
+        int24 autoRangeLowerLimit = posInfo.tickLower() - leverageLower - spacing;
 
         vm.prank(WHALE_ACCOUNT);
         revertHook.setPositionConfig(
@@ -1485,7 +1669,8 @@ contract V4VaultHookTest is V4ForkTestBase {
         permit2.approve(address(weth), address(swapRouter), type(uint160).max, type(uint48).max);
 
         uint256 nextTokenIdBefore = positionManager.nextTokenId();
-        (uint256 debtBefore,,,,) = vault.loanInfo(tokenId);
+        vm.roll(vm.getBlockNumber() + 1);
+        vm.recordLogs();
         _moveTickDownUntil(hookedPoolKey, leverageLower, 40e6, 50);
 
         uint256 remintedTokenId = nextTokenIdBefore;
@@ -1494,8 +1679,14 @@ contract V4VaultHookTest is V4ForkTestBase {
             positionManager.getPositionLiquidity(remintedTokenId), 0, "Tie-break should produce reminted range position"
         );
 
-        (uint256 debtAfter,,,,) = vault.loanInfo(remintedTokenId);
-        assertEq(debtAfter, debtBefore, "Range path should preserve debt");
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        bool adjusted;
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter == address(revertHook) && logs[i].topics.length > 1
+                && logs[i].topics[0] == keccak256("AutoLeverage(uint256,bool,uint256,uint256)")
+                && uint256(logs[i].topics[1]) == remintedTokenId) adjusted = true;
+        }
+        assertTrue(adjusted, "replacement leverage checkpoint must run");
         (uint256 oldDebt,,,,) = vault.loanInfo(tokenId);
         assertEq(oldDebt, 0, "Old token debt should be cleared after remint");
     }
@@ -1609,6 +1800,7 @@ contract V4VaultHookTest is V4ForkTestBase {
 
         uint256 nextTokenIdBeforeRange = positionManager.nextTokenId();
         (uint256 debtBeforeRange,,,,) = vault.loanInfo(tokenId);
+        vm.recordLogs();
         _moveTickDownUntil(hookedPoolKey, rangeLowerPhase2, 50e6, 40);
 
         // R: range remints position, preserves debt, keeps multi-mode config.
@@ -1621,7 +1813,7 @@ contract V4VaultHookTest is V4ForkTestBase {
         assertGt(rangedLastActivated, 0, "Reminted position should stay activated");
 
         (uint256 debtAfterRange,,,,) = vault.loanInfo(rangedTokenId);
-        assertEq(debtAfterRange, debtBeforeRange, "AUTO_RANGE should preserve debt");
+        _assertRemintDebt(rangedTokenId, debtBeforeRange, debtAfterRange);
 
         (, int24 tickAfterRange,,) = StateLibrary.getSlot0(poolManager, PoolIdLibrary.toId(hookedPoolKey));
         (, PositionInfo rangedPosInfo) = positionManager.getPoolAndPositionInfo(rangedTokenId);
@@ -1630,17 +1822,17 @@ contract V4VaultHookTest is V4ForkTestBase {
             "Current tick should be within reminted range"
         );
 
-        // Base tick must be re-initialized for leverage-capable reminted positions.
-        int24 expectedBaseTickAfterRange = _getTickLower(tickAfterRange, spacing);
+        // Range fired before leverage, so the remint carries the uncrossed checkpoint.
+        assertGt(_getTickLower(tickAfterRange, spacing), leverageLowerPhase2);
         (,,,,,,, int24 baseTickAfterRange) = revertHook.positionStates(rangedTokenId);
-        assertEq(
-            baseTickAfterRange, expectedBaseTickAfterRange, "Reminted C|R|E|V position should reset leverage base tick"
-        );
+        assertEq(baseTickAfterRange, baseTick, "range remint preserves leverage base");
+        assertEq(debtAfterRange, debtBeforeRange, "leverage not due");
 
         // Phase 3: keep all flags active and make exit fire before range/leverage.
-        int24 exitLowerPhase3 = expectedBaseTickAfterRange - spacing;
+        int24 phase3Base = _getTickLower(tickAfterRange, spacing);
+        int24 exitLowerPhase3 = phase3Base - spacing;
         int24 rangeLowerPhase3 = rangedPosInfo.tickLower() - 20 * spacing;
-        int24 leverageLowerPhase3 = expectedBaseTickAfterRange - 10 * spacing;
+        int24 leverageLowerPhase3 = phase3Base - 10 * spacing;
         assertGt(exitLowerPhase3, leverageLowerPhase3, "Expected exit trigger to be above leverage trigger (phase 3)");
         assertGt(leverageLowerPhase3, rangeLowerPhase3, "Expected leverage trigger to be above range trigger (phase 3)");
 
@@ -1734,7 +1926,9 @@ contract V4VaultHookTest is V4ForkTestBase {
         _assertVaultHookPositionConfigEq(remintedTokenId, config);
 
         (uint256 debtAfter,,,,) = vault.loanInfo(remintedTokenId);
-        assertEq(debtAfter, debtBefore, "Immediate remint should preserve debt");
+        (,,,,,,, int24 replacementBase) = revertHook.positionStates(remintedTokenId);
+        assertEq(replacementBase, baseTick, "immediate range move preserves leverage base");
+        assertEq(debtAfter, debtBefore, "range alone must not change debt");
         _assertOldPositionFullyCleaned(tokenId);
         _assertHookHasNoTokenDust();
     }
@@ -1927,14 +2121,8 @@ contract V4VaultHookTest is V4ForkTestBase {
 
         uint256 leverageTokenId = _createPositionInHookedPool(hookedPoolKey);
         (uint256 leverageDebtBeforeConfig,) = _setupCollateralizedPositionForAutoLeverage(leverageTokenId);
-        _configurePositionForAutoLeverage(leverageTokenId, 1500);
-        (uint256 leverageDebtAfterConfig,,,,) = vault.loanInfo(leverageTokenId);
-        if (leverageDebtAfterConfig < leverageDebtBeforeConfig) {
-            vm.prank(WHALE_ACCOUNT);
-            vault.borrow(leverageTokenId, leverageDebtBeforeConfig - leverageDebtAfterConfig);
-        }
-
-        (,,,,,,, int24 leverageBaseTick) = revertHook.positionStates(leverageTokenId);
+        (, int24 liveTick,,) = StateLibrary.getSlot0(poolManager, PoolIdLibrary.toId(hookedPoolKey));
+        int24 leverageBaseTick = _getTickLower(liveTick, spacing);
         int24 sharedLowerTrigger = leverageBaseTick - int24(revertHook.LEVERAGE_TICK_OFFSET_MULTIPLIER()) * spacing;
 
         uint256 lowerExitTokenId1 = _createPositionInHookedPoolForAutoRange(hookedPoolKey);
@@ -1960,6 +2148,14 @@ contract V4VaultHookTest is V4ForkTestBase {
         revertHook.setPositionConfig(lowerExitTokenId1, sharedLowerExitConfig);
         revertHook.setPositionConfig(lowerExitTokenId2, sharedLowerExitConfig);
         vm.stopPrank();
+
+        // The reversing action must be armed last to execute first at this LIFO tick.
+        _configurePositionForAutoLeverage(leverageTokenId, 1500);
+        (uint256 leverageDebtAfterConfig,,,,) = vault.loanInfo(leverageTokenId);
+        if (leverageDebtAfterConfig < leverageDebtBeforeConfig) {
+            vm.prank(WHALE_ACCOUNT);
+            vault.borrow(leverageTokenId, leverageDebtBeforeConfig - leverageDebtAfterConfig);
+        }
 
         uint128 lowerExitLiquidity1Before = positionManager.getPositionLiquidity(lowerExitTokenId1);
         uint128 lowerExitLiquidity2Before = positionManager.getPositionLiquidity(lowerExitTokenId2);
@@ -2274,6 +2470,7 @@ contract V4VaultHookTest is V4ForkTestBase {
             (uint256 debtBeforeRange,,,,) = vault.loanInfo(oldTokenId);
             (,,,,,,, int24 baseTickBeforeRange) = revertHook.positionStates(oldTokenId);
 
+            vm.recordLogs();
             _moveTickDownUntil(hookedPoolKey, rangeLower, 40e6, 40);
 
             bool reminted = positionManager.nextTokenId() > nextTokenIdBeforeRange;
@@ -2287,7 +2484,7 @@ contract V4VaultHookTest is V4ForkTestBase {
                 _assertOldPositionFullyCleaned(oldTokenId);
 
                 (uint256 debtAfterRange,,,,) = vault.loanInfo(activeTokenId);
-                assertEq(debtAfterRange, debtBeforeRange, "Debt should transfer exactly through range remint");
+                _assertRemintDebt(activeTokenId, debtBeforeRange, debtAfterRange);
                 assertEq(
                     IERC721(address(positionManager)).ownerOf(activeTokenId),
                     address(vault),
@@ -2296,9 +2493,9 @@ contract V4VaultHookTest is V4ForkTestBase {
 
                 (, int24 tickAfterRange,,) = StateLibrary.getSlot0(poolManager, PoolIdLibrary.toId(hookedPoolKey));
                 (,,,,,,, int24 baseTickAfterRange) = revertHook.positionStates(activeTokenId);
-                assertEq(
-                    baseTickAfterRange, _getTickLower(tickAfterRange, spacing), "Base tick must reset on reminted token"
-                );
+                assertGt(_getTickLower(tickAfterRange, spacing), baseTickBeforeRange - 10 * spacing);
+                assertEq(baseTickAfterRange, baseTickBeforeRange, "range remint preserves leverage base");
+                assertEq(debtAfterRange, debtBeforeRange, "leverage not due");
             } else {
                 activeTokenId = oldTokenId;
                 assertGt(positionManager.getPositionLiquidity(activeTokenId), 0, "Fallback should restore liquidity");
@@ -2538,13 +2735,16 @@ contract V4VaultHookTest is V4ForkTestBase {
         view
         returns (bool)
     {
+        // a dispatch consumption emits the detailed form only; the action-level form remains
+        // for the sidecars' soft failures and autoCollect. The mode is the first data word of both.
         bytes32 eventTopic = keccak256("HookActionFailed(uint256,uint8)");
+        bytes32 detailTopic = keccak256("HookActionFailed(uint256,uint8,bool,int24)");
         uint256 length = logs.length;
         for (uint256 i; i < length; ++i) {
             if (logs[i].emitter != address(revertHook)) {
                 continue;
             }
-            if (logs[i].topics.length < 2 || logs[i].topics[0] != eventTopic) {
+            if (logs[i].topics.length < 2 || (logs[i].topics[0] != eventTopic && logs[i].topics[0] != detailTopic)) {
                 continue;
             }
             if (uint256(logs[i].topics[1]) != expectedTokenId) {
@@ -2982,6 +3182,21 @@ contract V4VaultHookTest is V4ForkTestBase {
         assertEq(autoLeverageTargetBps, targetBps, "Target bps should match");
     }
 
+    function _assertRemintDebt(uint256 tokenId, uint256 debtBefore, uint256 debtAfter) internal {
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter == address(revertHook) && logs[i].topics.length == 2
+                && logs[i].topics[0] == keccak256("AutoLeverage(uint256,bool,uint256,uint256)")
+                && uint256(logs[i].topics[1]) == tokenId) {
+                (, uint256 checkpointDebt, uint256 adjustedDebt) = abi.decode(logs[i].data, (bool, uint256, uint256));
+                assertEq(checkpointDebt, debtBefore, "the replacement must inherit the outstanding debt");
+                assertEq(adjustedDebt, debtAfter, "the leverage action must account for the debt change");
+                return;
+            }
+        }
+        assertEq(debtAfter, debtBefore, "a remint without leverage must preserve debt");
+    }
+
     function _setPositionConfigAtTarget(uint256 tokenId, RevertHookState.PositionConfig memory config) internal {
         if (PositionModeFlags.hasAutoLeverage(config.modeFlags)) {
             _alignLoanToTargetBps(tokenId, config.autoLeverageTargetBps);
@@ -3149,13 +3364,14 @@ contract V4VaultHookTest is V4ForkTestBase {
     /// @dev This test verifies the new validation in _setPositionConfig that checks
     ///      Currency.unwrap(poolKey.currency0) or currency1 matches vault.asset()
     function test_AutoLeverageLendAssetValidation() public {
+        _deposit(200e6, WHALE_ACCOUNT);
         // The existing USDC/WETH hooked pool has USDC as one of the tokens,
         // and USDC is the vault's lend asset, so AUTO_LEVERAGE config should succeed.
         // This test verifies that our validation code path is working correctly.
         PoolKey memory hookedPoolKey = _createHookedPool();
 
         // Create a position in the USDC/WETH pool
-        uint256 hookedTokenId = _createPositionInHookedPool(hookedPoolKey);
+        uint256 hookedTokenId = _createPositionInHookedPoolForAutoRange(hookedPoolKey);
 
         // Add position to vault
         vm.prank(WHALE_ACCOUNT);
@@ -3166,6 +3382,7 @@ contract V4VaultHookTest is V4ForkTestBase {
         // Approve hook for transforms
         vm.prank(WHALE_ACCOUNT);
         vault.approveTransform(hookedTokenId, address(revertHook), true);
+        _alignLoanToTargetBps(hookedTokenId, 5000);
 
         // Verify vault's lend asset is USDC
         assertEq(vault.asset(), address(usdc), "Vault should use USDC as lend asset");

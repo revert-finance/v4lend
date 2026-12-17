@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.0;
 
+import {PredictedHookSidecars, predictHookSidecars} from "script/PredictedHookSidecars.sol";
 import {Script, console} from "forge-std/Script.sol";
 
 import {V4Utils} from "src/vault/transformers/V4Utils.sol";
@@ -19,6 +20,7 @@ import {RevertHookPositionActions} from "src/hook/RevertHookPositionActions.sol"
 import {RevertHookAutoLeverageActions} from "src/hook/RevertHookAutoLeverageActions.sol";
 import {RevertHookAutoLendActions} from "src/hook/RevertHookAutoLendActions.sol";
 import {RevertHookMigrationActions} from "src/hook/RevertHookMigrationActions.sol";
+import {RevertHookDispatchActions} from "src/hook/RevertHookDispatchActions.sol";
 
 import {IPositionManager} from "@uniswap/v4-periphery/src/interfaces/IPositionManager.sol";
 import {IPermit2} from "@uniswap/v4-periphery/lib/permit2/src/interfaces/IPermit2.sol";
@@ -223,10 +225,10 @@ contract DeployUnichain is Script {
         );
     }
 
-    function _requireProductionTWAPPools() internal pure {
+    function _requireProductionTWAPPools(bool enableDai) internal pure {
         if (
             UNISWAP_V3_WETH_USDC == address(0) || UNISWAP_V3_USDT_USDC == address(0)
-                || UNISWAP_V3_DAI_USDC == address(0) || UNISWAP_V3_UNI_USDC == address(0)
+                || (enableDai && UNISWAP_V3_DAI_USDC == address(0)) || UNISWAP_V3_UNI_USDC == address(0)
         ) {
             revert("DeployUnichain: missing production TWAP pools");
         }
@@ -239,12 +241,14 @@ contract DeployUnichain is Script {
         address sequencerUptimeFeed = vm.envOr("SEQUENCER_UPTIME_FEED", SEQUENCER_UPTIME_FEED);
         bool allowMissingSequencerFeed = vm.envOr("ALLOW_MISSING_SEQUENCER_FEED", false);
         bool allowSingleSourceOracle = vm.envOr("ALLOW_SINGLE_SOURCE_ORACLE", false);
+        // Held by default per docs/deployment-checklist.md (223.42 bp DAI/USDC TWAP/feed gap).
+        bool enableDai = vm.envOr("ENABLE_UNICHAIN_DAI", false);
 
         if (sequencerUptimeFeed == address(0) && !allowMissingSequencerFeed) {
             revert("DeployUnichain: missing SEQUENCER_UPTIME_FEED");
         }
         if (!allowSingleSourceOracle) {
-            _requireProductionTWAPPools();
+            _requireProductionTWAPPools(enableDai);
         }
 
         vm.startBroadcast();
@@ -356,8 +360,8 @@ contract DeployUnichain is Script {
             console.log("  Configured USDT/USD feed");
         }
 
-        // DAI/USD
-        if (REDSTONE_DAI_USD != address(0) && DAI != address(0)) {
+        // DAI/USD (held by default until a reliable TWAP pool is validated; opt-in via ENABLE_UNICHAIN_DAI=true)
+        if (enableDai && REDSTONE_DAI_USD != address(0) && DAI != address(0)) {
             _configureOracleToken(
                 oracle,
                 DAI,
@@ -368,6 +372,8 @@ contract DeployUnichain is Script {
                 allowSingleSourceOracle
             );
             console.log("  Configured DAI/USD feed");
+        } else if (DAI != address(0)) {
+            console.log("  Skipped DAI/USD feed: held by default (ENABLE_UNICHAIN_DAI=false)");
         }
 
         // UNI/USD
@@ -387,25 +393,18 @@ contract DeployUnichain is Script {
         // ==================== Step 3: Deploy RevertHook action contracts ====================
 
         console.log("Step 3: Deploying RevertHook action contracts...");
-        uint64 hookSidecarNonce = vm.getNonce(deployer);
-        address predictedFeeController = vm.computeCreateAddress(deployer, hookSidecarNonce);
-        address predictedRouteController = vm.computeCreateAddress(deployer, hookSidecarNonce + 1);
-        address predictedSwapActions = vm.computeCreateAddress(deployer, hookSidecarNonce + 2);
-        address predictedPositionActions = vm.computeCreateAddress(deployer, hookSidecarNonce + 3);
-        address predictedAutoLeverageActions = vm.computeCreateAddress(deployer, hookSidecarNonce + 4);
-        address predictedAutoLendActions = vm.computeCreateAddress(deployer, hookSidecarNonce + 5);
-        address predictedMigrationActions = vm.computeCreateAddress(deployer, hookSidecarNonce + 6);
-        address predictedAuctionController = vm.computeCreateAddress(deployer, hookSidecarNonce + 7);
+        PredictedHookSidecars memory predicted = predictHookSidecars(vm, deployer, vm.getNonce(deployer));
 
         bytes memory constructorArgs = abi.encode(
             deployer,
             oracle,
-            HookFeeController(predictedFeeController),
-            HookAuctionController(predictedAuctionController),
-            RevertHookPositionActions(predictedPositionActions),
-            RevertHookAutoLeverageActions(predictedAutoLeverageActions),
-            RevertHookAutoLendActions(predictedAutoLendActions),
-            RevertHookMigrationActions(predictedMigrationActions)
+            HookFeeController(predicted.feeController),
+            HookAuctionController(predicted.auctionController),
+            RevertHookPositionActions(predicted.positionActions),
+            RevertHookAutoLeverageActions(predicted.autoLeverageActions),
+            RevertHookAutoLendActions(predicted.autoLendActions),
+            RevertHookMigrationActions(predicted.migrationActions),
+            RevertHookDispatchActions(predicted.dispatchActions)
         );
         bytes memory creationCodeWithArgs = abi.encodePacked(type(RevertHook).creationCode, constructorArgs);
 
@@ -422,13 +421,13 @@ contract DeployUnichain is Script {
 
         HookFeeController feeController =
             new HookFeeController(expectedHookAddress, deployer, PROTOCOL_FEE_BPS, PROTOCOL_FEE_BPS);
-        require(address(feeController) == predictedFeeController, "Fee controller address mismatch");
+        require(address(feeController) == predicted.feeController, "Fee controller address mismatch");
         console.log("  HookFeeController deployed at:", address(feeController));
         HookRouteController routeController = new HookRouteController(expectedHookAddress);
-        require(address(routeController) == predictedRouteController, "Route controller address mismatch");
+        require(address(routeController) == predicted.routeController, "Route controller address mismatch");
         console.log("  HookRouteController deployed at:", address(routeController));
-        RevertHookSwapActions swapActions = new RevertHookSwapActions(oracle.poolManager(), feeController);
-        require(address(swapActions) == predictedSwapActions, "Swap actions address mismatch");
+        RevertHookSwapActions swapActions = new RevertHookSwapActions(oracle.poolManager(), feeController, HookAuctionController(predicted.auctionController));
+        require(address(swapActions) == predicted.swapActions, "Swap actions address mismatch");
         console.log("  RevertHookSwapActions deployed at:", address(swapActions));
 
         // Deploy RevertHookPositionActions separately to avoid initcode size limit
@@ -457,12 +456,14 @@ contract DeployUnichain is Script {
         RevertHookMigrationActions migrationActions = new RevertHookMigrationActions(
             IPermit2(PERMIT2), oracle, ILiquidityCalculator(liquidityCalculator), routeController, swapActions
         );
-        require(address(migrationActions) == predictedMigrationActions, "Migration actions address mismatch");
+        require(address(migrationActions) == predicted.migrationActions, "Migration actions address mismatch");
         console.log("  RevertHookMigrationActions deployed at:", address(migrationActions));
 
         // Deploy RevertHook using CREATE2
         HookAuctionController auctionController = new HookAuctionController(expectedHookAddress, oracle.poolManager());
-        require(address(auctionController) == predictedAuctionController, "Auction controller address mismatch");
+        require(address(auctionController) == predicted.auctionController, "Auction controller address mismatch");
+        RevertHookDispatchActions dispatchActions = new RevertHookDispatchActions(oracle, positionActions, autoLeverageActions, autoLendActions);
+        require(address(dispatchActions) == predicted.dispatchActions, "dispatch actions address mismatch");
         console.log("  HookAuctionController deployed at:", address(auctionController));
 
         RevertHook revertHook = new RevertHook{salt: salt}(
@@ -473,7 +474,8 @@ contract DeployUnichain is Script {
             positionActions,
             autoLeverageActions,
             autoLendActions,
-            migrationActions
+            migrationActions,
+            dispatchActions
         );
         require(address(revertHook) == expectedHookAddress, "Hook address mismatch");
         console.log("  RevertHook deployed at:", address(revertHook));
@@ -508,8 +510,10 @@ contract DeployUnichain is Script {
         if (USDT != address(0)) {
             vault.setTokenConfig(USDT, CF_STABLECOIN, type(uint32).max);
         }
-        if (DAI != address(0)) {
+        if (enableDai && DAI != address(0)) {
             vault.setTokenConfig(DAI, CF_STABLECOIN, type(uint32).max);
+        } else if (DAI != address(0)) {
+            console.log("  Skipped DAI collateral: held by default (ENABLE_UNICHAIN_DAI=false)");
         }
         if (UNI != address(0)) {
             vault.setTokenConfig(UNI, CF_OTHER, type(uint32).max);

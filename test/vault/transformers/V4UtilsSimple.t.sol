@@ -569,6 +569,11 @@ contract V4UtilsSimpleTest is V4TestBase {
         v4Utils.swapAndIncreaseLiquidity(params);
     }
 
+    function testV4LE228_NativeCompoundHandlesAnExistingManagerBalance() public {
+        vm.deal(address(positionManager), 1 ether);
+        testExecuteCompoundFeesWithETH();
+    }
+
     function testExecuteCompoundFeesWithETH() public {
         console.log("=== Testing COMPOUND_FEES with ETH ===");
         
@@ -1230,6 +1235,44 @@ contract V4UtilsSimpleTest is V4TestBase {
         v4Utils.swapAndIncreaseLiquidity{value: 1 ether}(params);
         
         console.log("InsufficientAmountAdded error correctly thrown for swapAndIncreaseLiquidity with ETH");
+    }
+
+    function testV4LE228_NativeIncreaseLiquiditySucceedsWithStrayEthOnPositionManager() public {
+        uint256 tokenId = _createTestPositionWithETH(user1);
+
+        // Seed unrelated stray ETH on the shared PositionManager before native add-liquidity.
+        vm.deal(address(positionManager), 5 ether);
+
+        V4Utils.SwapAndIncreaseLiquidityParams memory params = V4Utils.SwapAndIncreaseLiquidityParams({
+            tokenId: tokenId,
+            amount0: 1 ether,
+            amount1: 1 ether,
+            recipient: user1,
+            deadline: block.timestamp,
+            swapSourceToken: CurrencyLibrary.ADDRESS_ZERO,
+            amountIn0: 0,
+            amountOut0Min: 0,
+            swapData0: "",
+            amountIn1: 0,
+            amountOut1Min: 0,
+            swapData1: "",
+            amountAddMin0: 0.9 ether,
+            amountAddMin1: 0.9 ether,
+            decreaseLiquidityHookData: "",
+            increaseLiquidityHookData: ""
+        });
+
+        vm.prank(user1);
+        IERC721(address(positionManager)).approve(address(v4Utils), tokenId);
+        vm.prank(user1);
+        token1.approve(address(v4Utils), 1 ether);
+
+        vm.prank(user1);
+        (uint128 addedLiq, uint256 added0, uint256 added1) = v4Utils.swapAndIncreaseLiquidity{value: 1 ether}(params);
+
+        assertGt(addedLiq, 0, "liquidity should increase");
+        assertGe(added0, 0.9 ether, "actual native ETH spent must not be under-reported by stray PM ETH");
+        assertGe(added1, 0.9 ether, "actual token1 spent must meet minimum");
     }
 }
 

@@ -14,8 +14,10 @@ import {IV4Oracle} from "../oracle/interfaces/IV4Oracle.sol";
 import {IHookFeeController} from "./interfaces/IHookFeeController.sol";
 import {IHookAuctionController} from "./interfaces/IHookAuctionController.sol";
 import {RevertHookAutoLendActions} from "./RevertHookAutoLendActions.sol";
+import {RevertHookDispatchActions} from "./RevertHookDispatchActions.sol";
 import {RevertHookMigrationActions} from "./RevertHookMigrationActions.sol";
 import {RevertHookAutoLeverageActions} from "./RevertHookAutoLeverageActions.sol";
+import {RevertHookCollectActions} from "./RevertHookCollectActions.sol";
 import {RevertHookPositionActions} from "./RevertHookPositionActions.sol";
 import {RevertHookLookupBase} from "./RevertHookLookupBase.sol";
 
@@ -32,8 +34,10 @@ abstract contract RevertHookBase is RevertHookLookupBase, BaseHook, IUnlockCallb
     IHookAuctionController internal immutable hookAuctionController;
 
     RevertHookPositionActions internal immutable positionActions;
+    RevertHookCollectActions internal immutable collectActions;
     RevertHookAutoLeverageActions internal immutable autoLeverageActions;
     RevertHookAutoLendActions internal immutable autoLendActions;
+    RevertHookDispatchActions internal immutable dispatchActions;
     RevertHookMigrationActions internal immutable migrationActions;
 
     constructor(
@@ -44,7 +48,8 @@ abstract contract RevertHookBase is RevertHookLookupBase, BaseHook, IUnlockCallb
         RevertHookPositionActions _positionActions,
         RevertHookAutoLeverageActions _autoLeverageActions,
         RevertHookAutoLendActions _autoLendActions,
-        RevertHookMigrationActions _migrationActions
+        RevertHookMigrationActions _migrationActions,
+        RevertHookDispatchActions _dispatchActions
     ) BaseHook(_v4Oracle.poolManager()) {
         if (owner_ == address(0)) {
             revert OwnableInvalidOwner(address(0));
@@ -59,9 +64,11 @@ abstract contract RevertHookBase is RevertHookLookupBase, BaseHook, IUnlockCallb
         hookFeeController = _hookFeeController;
         hookAuctionController = _hookAuctionController;
         positionActions = _positionActions;
+        collectActions = _positionActions.collectActions();
         autoLeverageActions = _autoLeverageActions;
         autoLendActions = _autoLendActions;
         migrationActions = _migrationActions;
+        dispatchActions = _dispatchActions;
     }
 
     function transferOwnership(address newOwner) external payable onlyOwner {

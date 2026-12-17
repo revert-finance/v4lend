@@ -113,13 +113,14 @@ contract LeverageTransformer is Transformer, Swapper, IERC721Receiver {
         uint128 liquidity =
             _calculateLiquidity(positionInfo.tickLower(), positionInfo.tickUpper(), poolKey, amount0, amount1);
 
+        uint256 nativeValue = NativeAssetLib.balanceIfNative(token0, token1);
         (bytes memory actions, bytes[] memory paramsArray) =
-            _buildActionsForIncreasingLiquidity(uint8(Actions.INCREASE_LIQUIDITY), token0, token1);
+            _buildActionsForIncreasingLiquidity(uint8(Actions.INCREASE_LIQUIDITY), token0, token1, nativeValue);
         paramsArray[0] = abi.encode(
             params.tokenId, liquidity, type(uint128).max, type(uint128).max, params.increaseLiquidityHookData
         );
 
-        positionManager.modifyLiquidities{value: NativeAssetLib.balanceIfNative(token0, token1)}(
+        positionManager.modifyLiquidities{value: nativeValue}(
             abi.encode(actions, paramsArray), params.deadline
         );
 
@@ -363,6 +364,7 @@ contract LeverageTransformer is Transformer, Swapper, IERC721Receiver {
     }
 
     /// @notice Creates a leveraged position from a single token
+    /// @dev Send exactly initialAmount for native ETH input and zero ETH for ERC20 input.
     /// @dev Creates a one-sided dummy position, adds it to vault as collateral, then transforms it to the desired position
     /// @param params The parameters for creating the leveraged position
     /// @return tokenId The token ID of the final leveraged position
@@ -404,7 +406,10 @@ contract LeverageTransformer is Transformer, Swapper, IERC721Receiver {
         returns (uint256 tokenId)
     {
         // Transfer initial token from user (must be the non-lend token)
-        if (!otherToken.isAddressZero()) {
+        if (otherToken.isAddressZero()) {
+            if (msg.value != params.initialAmount) revert IncorrectNativeBalance();
+        } else {
+            if (msg.value != 0) revert NoEtherToken();
             SafeERC20.safeTransferFrom(
                 IERC20(Currency.unwrap(otherToken)), msg.sender, address(this), params.initialAmount
             );
@@ -484,8 +489,9 @@ contract LeverageTransformer is Transformer, Swapper, IERC721Receiver {
         uint128 liquidity,
         LeverageInParams calldata params
     ) internal {
+        uint256 nativeValue = NativeAssetLib.balanceIfNative(poolKey.currency0, poolKey.currency1);
         (bytes memory actions, bytes[] memory mintParams) = _buildActionsForIncreasingLiquidity(
-            uint8(Actions.MINT_POSITION), poolKey.currency0, poolKey.currency1
+            uint8(Actions.MINT_POSITION), poolKey.currency0, poolKey.currency1, nativeValue
         );
 
         mintParams[0] = abi.encode(
@@ -499,7 +505,7 @@ contract LeverageTransformer is Transformer, Swapper, IERC721Receiver {
             params.mintHookData
         );
 
-        positionManager.modifyLiquidities{value: NativeAssetLib.balanceIfNative(poolKey.currency0, poolKey.currency1)}(
+        positionManager.modifyLiquidities{value: nativeValue}(
             abi.encode(actions, mintParams), params.deadline
         );
     }
@@ -663,8 +669,9 @@ contract LeverageTransformer is Transformer, Swapper, IERC721Receiver {
         uint128 newLiquidity = _calculateLiquidity(params.tickLower, params.tickUpper, poolKey, amount0, amount1);
 
         // Mint the new position with desired ticks
+        uint256 nativeValue = NativeAssetLib.balanceIfNative(params.token0, params.token1);
         (bytes memory actions, bytes[] memory mintParams) =
-            _buildActionsForIncreasingLiquidity(uint8(Actions.MINT_POSITION), params.token0, params.token1);
+            _buildActionsForIncreasingLiquidity(uint8(Actions.MINT_POSITION), params.token0, params.token1, nativeValue);
 
         mintParams[0] = abi.encode(
             poolKey,
@@ -677,7 +684,7 @@ contract LeverageTransformer is Transformer, Swapper, IERC721Receiver {
             params.mintHookData
         );
 
-        positionManager.modifyLiquidities{value: NativeAssetLib.balanceIfNative(params.token0, params.token1)}(
+        positionManager.modifyLiquidities{value: nativeValue}(
             abi.encode(actions, mintParams), params.deadline
         );
 

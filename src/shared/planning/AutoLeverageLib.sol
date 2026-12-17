@@ -138,10 +138,10 @@ library AutoLeverageLib {
             return 0;
         }
 
+        if (removeValue >= totalValue) return currentLiquidity;
+
+        // The fraction is below one, so the result fits in currentLiquidity's width.
         // forge-lint: disable-next-line(unsafe-typecast)
-        liquidity = uint128(uint256(currentLiquidity) * removeValue / totalValue);
-        if (liquidity > currentLiquidity) {
-            liquidity = currentLiquidity;
-        }
+        liquidity = uint128(Math.mulDiv(currentLiquidity, removeValue, totalValue));
     }
 }

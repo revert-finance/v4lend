@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.30;
 
+import {PredictedHookSidecars, predictHookSidecars} from "script/PredictedHookSidecars.sol";
 import {Script, console} from "forge-std/Script.sol";
 import {Vm} from "forge-std/Vm.sol";
 
@@ -39,6 +40,7 @@ import {RevertHookPositionActions} from "src/hook/RevertHookPositionActions.sol"
 import {RevertHookAutoLeverageActions} from "src/hook/RevertHookAutoLeverageActions.sol";
 import {RevertHookAutoLendActions} from "src/hook/RevertHookAutoLendActions.sol";
 import {RevertHookMigrationActions} from "src/hook/RevertHookMigrationActions.sol";
+import {RevertHookDispatchActions} from "src/hook/RevertHookDispatchActions.sol";
 import {PositionModeFlags} from "src/hook/lib/PositionModeFlags.sol";
 
 import {DemoERC20} from "./support/DemoERC20.sol";
@@ -196,38 +198,31 @@ contract UnichainForkHookathonE2E is Script {
                 MAX_ORACLE_SOURCE_DIFFERENCE
             );
 
-        uint64 hookSidecarNonce = vm.getNonce(deployer);
-        address predictedFeeController = vm.computeCreateAddress(deployer, hookSidecarNonce);
-        address predictedRouteController = vm.computeCreateAddress(deployer, hookSidecarNonce + 1);
-        address predictedSwapActions = vm.computeCreateAddress(deployer, hookSidecarNonce + 2);
-        address predictedPositionActions = vm.computeCreateAddress(deployer, hookSidecarNonce + 3);
-        address predictedAutoLeverageActions = vm.computeCreateAddress(deployer, hookSidecarNonce + 4);
-        address predictedAutoLendActions = vm.computeCreateAddress(deployer, hookSidecarNonce + 5);
-        address predictedMigrationActions = vm.computeCreateAddress(deployer, hookSidecarNonce + 6);
-        address predictedAuctionController = vm.computeCreateAddress(deployer, hookSidecarNonce + 7);
+        PredictedHookSidecars memory predicted = predictHookSidecars(vm, deployer, vm.getNonce(deployer));
 
         bytes memory constructorArgs = abi.encode(
             deployer,
             deployment.oracle,
-            HookFeeController(predictedFeeController),
-            HookAuctionController(predictedAuctionController),
-            RevertHookPositionActions(predictedPositionActions),
-            RevertHookAutoLeverageActions(predictedAutoLeverageActions),
-            RevertHookAutoLendActions(predictedAutoLendActions),
-            RevertHookMigrationActions(predictedMigrationActions)
+            HookFeeController(predicted.feeController),
+            HookAuctionController(predicted.auctionController),
+            RevertHookPositionActions(predicted.positionActions),
+            RevertHookAutoLeverageActions(predicted.autoLeverageActions),
+            RevertHookAutoLendActions(predicted.autoLendActions),
+            RevertHookMigrationActions(predicted.migrationActions),
+            RevertHookDispatchActions(predicted.dispatchActions)
         );
         bytes memory creationCodeWithArgs = abi.encodePacked(type(RevertHook).creationCode, constructorArgs);
         (address expectedHookAddress, bytes32 salt) = findHookSalt(CREATE2_DEPLOYER, creationCodeWithArgs);
 
         HookFeeController feeController =
             new HookFeeController(expectedHookAddress, deployer, PROTOCOL_FEE_BPS, PROTOCOL_FEE_BPS);
-        require(address(feeController) == predictedFeeController, "Demo: fee controller address mismatch");
+        require(address(feeController) == predicted.feeController, "Demo: fee controller address mismatch");
         deployment.routeController = new HookRouteController(expectedHookAddress);
         require(
-            address(deployment.routeController) == predictedRouteController, "Demo: route controller address mismatch"
+            address(deployment.routeController) == predicted.routeController, "Demo: route controller address mismatch"
         );
-        RevertHookSwapActions swapActions = new RevertHookSwapActions(deployment.oracle.poolManager(), feeController);
-        require(address(swapActions) == predictedSwapActions, "Demo: swap actions address mismatch");
+        RevertHookSwapActions swapActions = new RevertHookSwapActions(deployment.oracle.poolManager(), feeController, HookAuctionController(predicted.auctionController));
+        require(address(swapActions) == predicted.swapActions, "Demo: swap actions address mismatch");
 
         deployment.positionActions = new RevertHookPositionActions(
             PERMIT2,
@@ -258,10 +253,12 @@ contract UnichainForkHookathonE2E is Script {
             deployment.routeController,
             swapActions
         );
-        require(address(migrationActions) == predictedMigrationActions, "Demo: migration actions address mismatch");
+        require(address(migrationActions) == predicted.migrationActions, "Demo: migration actions address mismatch");
         HookAuctionController auctionController =
             new HookAuctionController(expectedHookAddress, deployment.oracle.poolManager());
-        require(address(auctionController) == predictedAuctionController, "Demo: auction controller address mismatch");
+        require(address(auctionController) == predicted.auctionController, "Demo: auction controller address mismatch");
+        RevertHookDispatchActions dispatchActions = new RevertHookDispatchActions(deployment.oracle, deployment.positionActions, deployment.autoLeverageActions, deployment.autoLendActions);
+        require(address(dispatchActions) == predicted.dispatchActions, "dispatch actions address mismatch");
 
         deployment.revertHook = new RevertHook{salt: salt}(
             deployer,
@@ -271,7 +268,8 @@ contract UnichainForkHookathonE2E is Script {
             deployment.positionActions,
             deployment.autoLeverageActions,
             deployment.autoLendActions,
-            migrationActions
+            migrationActions,
+            dispatchActions
         );
         deployment.oracle.setHookFeeQuoter(address(deployment.revertHook), address(feeController));
         require(address(deployment.revertHook) == expectedHookAddress, "Demo: hook address mismatch");
